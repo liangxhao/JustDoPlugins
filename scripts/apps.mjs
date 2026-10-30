@@ -5,15 +5,19 @@ import { readFile, readdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { discoverDesktopCompanions } from './desktop-companions.mjs';
+
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Extension App registration only; this is not OpenClaw or MCP capability metadata. */
 export async function discoverApps(root = repositoryRoot) {
   const names = [];
+  const companions = new Set((await discoverDesktopCompanions(root)).map(plugin => plugin.name));
   for (const entry of await readdir(join(root, 'plugins', 'extensions'), {
     withFileTypes: true,
   })) {
     if (!entry.isDirectory()) continue;
+    if (companions.has(entry.name)) continue;
     const directory = join(root, 'plugins', 'extensions', entry.name);
     const pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
     const hasUi = existsSync(join(directory, 'app.ts'));

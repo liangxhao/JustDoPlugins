@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { assertFreshAppBuild, discoverApps } from './apps.mjs';
+import { discoverDesktopCompanions, stageDesktopCompanion } from './desktop-companions.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = join(root, 'dist', 'archives', 'extensions');
@@ -97,5 +98,23 @@ for (const name of await discoverApps()) {
     .digest('hex');
   checksums.push(`${hash}  ${packed.filename}`);
   console.log(`${name}: import directory ${target}; archive ${packed.filename}`);
+}
+for (const plugin of await discoverDesktopCompanions(root)) {
+  const staged = await stageDesktopCompanion(plugin, root);
+  const result = spawnSync(
+    process.execPath,
+    [process.env.npm_execpath, 'pack', '--json', '--ignore-scripts', '--pack-destination', output],
+    { cwd: staged.target, encoding: 'utf8', windowsHide: true },
+  );
+  if (result.status !== 0)
+    throw new Error(result.stderr || result.error?.message || 'Desktop package creation failed.');
+  const [packed] = JSON.parse(result.stdout);
+  const included = new Set(packed.files.map(file => file.path));
+  for (const file of staged.files)
+    assert.ok(included.has(file), `Missing packaged desktop runtime file: ${file}`);
+  assert.ok([...included].every(file => !file.split('/').includes('node_modules')), 'Runtime package must not contain development dependency directories.');
+  const hash = createHash('sha256').update(await readFile(join(output, packed.filename))).digest('hex');
+  checksums.push(`${hash}  ${packed.filename}`);
+  console.log(`${plugin.name}: desktop import directory ${staged.target}; archive ${packed.filename}`);
 }
 await writeFile(join(output, 'SHA256SUMS'), checksums.join('\n') + '\n');

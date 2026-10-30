@@ -7,13 +7,16 @@ import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 
 import { discoverApps, sourceFingerprint } from './apps.mjs';
+import { buildDesktopCompanions, discoverDesktopCompanions } from './desktop-companions.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 const requested = process.argv[2];
 const apps = await discoverApps();
-for (const name of requested ? [requested] : apps) {
-  if (!apps.includes(name)) throw new Error('Unknown registered app.');
+const companions = await discoverDesktopCompanions(root);
+if (requested && !apps.includes(requested) && !companions.some(plugin => plugin.name === requested))
+  throw new Error('Unknown registered app or desktop companion.');
+for (const name of apps.filter(name => !requested || requested === name)) {
   const output = join(root, 'plugins', 'extensions', name, 'dist');
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
@@ -186,3 +189,5 @@ for (const name of requested ? [requested] : apps) {
     `${name}: ${(Buffer.byteLength(html) / 1024 / 1024).toFixed(1)} MiB, standalone server built`,
   );
 }
+for (const result of await buildDesktopCompanions(companions.filter(plugin => !requested || requested === plugin.name), root))
+  console.log(`${result.id}: desktop companion ${result.hash}, complete native package built`);
