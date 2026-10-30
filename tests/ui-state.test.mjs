@@ -71,7 +71,7 @@ globalThis.startFixture = () => mountApp('Univer', async (container, changed) =>
         }));
         builder.onLoad({ filter: /.*/, namespace: 'transport' }, () => ({
           contents:
-            'export const createApp=()=>globalThis.fixtureApp; export const applySharedHeader=()=>{};',
+            'export const createApp=(_info,capabilities)=>{globalThis.declaredCapabilities=capabilities;return globalThis.fixtureApp;}; export const applySharedHeader=()=>{};',
           loader: 'js',
         }));
       },
@@ -85,7 +85,7 @@ const until = async predicate => {
   }
   throw new Error('Fixture did not reach the expected state.');
 };
-async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, contextEnabled = false, holdDescription = false } = {}) {
+async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, contextEnabled = false, holdDescription = false, hostProfile, contextDenied = false, screen = 'document' } = {}) {
   const dom = new JSDOM('<!doctype html>', { url: 'http://127.0.0.1', runScripts: 'outside-only' });
   const w = dom.window;
   w.TextEncoder = TextEncoder;
@@ -102,6 +102,9 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
     selectedCell: 'A1',
     holdDescription,
     sharedContexts: [],
+    hostProfile,
+    contextDenied,
+    contextAttempts: 0,
   });
   w.customElements.define(
     'fixture-editor-lifetime',
@@ -140,16 +143,25 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
       tools.set(name, handler);
     },
     getHostCapabilities() {
-      return contextEnabled ? { updateModelContext: { text: {} } } : {};
+      return {
+        ...(contextEnabled ? { updateModelContext: { text: {} } } : {}),
+        ...(w.hostProfile === undefined ? {} : { experimental: { 'workspace/live-editor': w.hostProfile } }),
+      };
     },
     getHostContext() {
       return { locale: 'zh-CN' };
     },
     async connect() {},
     async updateModelContext(params) {
+      w.contextAttempts++;
+      if (w.contextDenied) throw new Error('Native context grant denied');
       w.sharedContexts.push(JSON.parse(params.content[0].text));
     },
     async callServerTool({ name, arguments: input }) {
+      if (name === 'list_documents') {
+        if (w.holdLibrary) await new Promise(resolve => { w.releaseLibrary = resolve; });
+        return { structuredContent: { documents: [] } };
+      }
       if (name === 'new_document') {
         w.createdDocuments = (w.createdDocuments ?? 0) + 1;
         const { data, ...reference } = second;
@@ -182,12 +194,16 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
   };
   w.eval(bundle.outputFiles[0].text);
   w.startFixture();
-  w.fixtureApp.ontoolresult({ structuredContent: { id: original.id, revision: 1 } });
-  await until(
-    () =>
-      w.document.querySelector('[data-editor]')?.value === 'before' &&
-      !w.document.querySelector('.title').disabled,
-  );
+  if (screen === 'document') {
+    w.fixtureApp.ontoolresult({ structuredContent: { id: original.id, revision: 1 } });
+    await until(
+      () => w.document.querySelector('[data-editor]')?.value === 'before' &&
+        !w.document.querySelector('.title').disabled,
+    );
+  } else if (screen === 'library') {
+    w.fixtureApp.ontoolresult({ structuredContent: { library: true } });
+    await until(() => w.document.querySelector('.title').value === 'Univer');
+  }
   return {
     w,
     tools,
@@ -198,11 +214,92 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
       w.releaseSave?.();
       w.releaseRead?.();
       w.releaseDescription?.();
+      w.releaseLibrary?.();
       await w.fixtureApp.onteardown();
       w.close();
     },
   };
 }
+
+test('the shared UI advertises actual live editor roles and conservative native dependencies', async () => {
+  const f = await fixture();
+  try {
+    const profile = JSON.parse(JSON.stringify(f.w.declaredCapabilities.experimental['workspace/live-editor']));
+    assert.deepEqual(profile, {
+      version: 1,
+      tools: { prepare: 'prepare_document', snapshot: 'spreadsheet_snapshot', apply: 'spreadsheet_apply', save: 'spreadsheet_save' },
+      dependencies: { prepare: [], snapshot: [], apply: ['native-tools'], save: ['native-tools'] },
+    });
+    for (const name of Object.values(profile.tools)) assert.ok(f.tools.has(name));
+  } finally { await f.close(); }
+});
+
+test('snapshot negotiation suppresses only automatic native context publishing while preparing real input locally', async () => {
+  const f = await fixture({
+    draftOnly: true, contextEnabled: true, contextDenied: true,
+    hostProfile: { version: 1, preparation: 'snapshot' },
+  });
+  const { w, tools } = f;
+  try {
+    const input = w.document.querySelector('[data-editor]');
+    const original = input.parentElement;
+    input.value = 'uncommitted draft';
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+    const prepared = await tools.get('prepare_document')({});
+    assert.equal(prepared.structuredContent.status, 'ready');
+    assert.equal(prepared.structuredContent.snapshot.dirty, true);
+    assert.equal(w.document.querySelector('[data-editor]').parentElement, original);
+    assert.ok(w.commitLocks.every(Boolean));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(w.contextAttempts, 0, 'Explicit snapshot mode must not publish background native context');
+    const legacy = await tools.get('prepare_context')({});
+    assert.equal(legacy.isError, true, 'Explicit legacy preparation still waits for a real native acknowledgement');
+    assert.equal(w.contextAttempts, 1);
+    assert.equal(input.value, 'uncommitted draft');
+    assert.equal(w.disconnectedEditors, 0);
+  } finally { await f.close(); }
+});
+
+test('missing and unsupported snapshot negotiations retain default automatic sharing', async () => {
+  for (const hostProfile of [undefined, { version: 2, preparation: 'snapshot' },
+    { version: 1, preparation: 'model-context' }, { version: 1, preparation: 'snapshot', unknown: true }]) {
+    const f = await fixture({ contextEnabled: true, hostProfile });
+    try {
+      await until(() => f.w.contextAttempts > 0);
+      assert.ok(f.w.sharedContexts.length > 0);
+    } finally { await f.close(); }
+  }
+});
+
+test('a pending background description honors an accepted snapshot mode before dispatch', async () => {
+  const f = await fixture({ contextEnabled: true, holdDescription: true });
+  try {
+    await until(() => f.w.releaseDescription);
+    f.w.hostProfile = { version: 1, preparation: 'snapshot' };
+    f.w.releaseDescription();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(f.w.contextAttempts, 0);
+  } finally { await f.close(); }
+});
+
+test('document readiness distinguishes an initialized library from loading and teardown', async () => {
+  const f = await fixture({ screen: 'loading' });
+  const { w, tools } = f;
+  try {
+    assert.equal((await tools.get('prepare_document')({})).isError, true);
+    w.holdLibrary = true;
+    w.fixtureApp.ontoolresult({ structuredContent: { library: true } });
+    await until(() => w.releaseLibrary);
+    assert.equal((await tools.get('prepare_document')({})).isError, true, 'A pending library read is not no-target readiness');
+    w.releaseLibrary();
+    await until(() => w.document.querySelector('.title').value === 'Univer');
+    assert.deepEqual(JSON.parse(JSON.stringify((await tools.get('prepare_document')({})).structuredContent)), {
+      prepared: true, status: 'no-target', snapshot: null,
+    });
+    await w.fixtureApp.onteardown();
+    assert.equal((await tools.get('prepare_document')({})).isError, true);
+  } finally { await f.close(); }
+});
 
 for (const action of ['save', 'saveCopy']) {
   for (const draftOnly of [false, true]) {

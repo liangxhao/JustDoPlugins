@@ -5,7 +5,8 @@ import { build } from 'esbuild';
 const bundle = await build({
   stdin: {
     contents: `export * from './shared/live-app'; export * from './shared/analysis';
-    export * from './shared/contracts'; export * from './shared/spreadsheet';`,
+    export * from './shared/contracts'; export * from './shared/spreadsheet';
+    export * from './shared/live-editor-contract';`,
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -26,7 +27,9 @@ function fixture(options = {}) {
     closed = false,
     synchronizations = 0,
     saves = 0,
-    savedVersion = 0;
+    savedVersion = 0,
+    commits = 0,
+    target = 'document';
   let failSync = false,
     failApply = false,
     syncHook,
@@ -36,6 +39,7 @@ function fixture(options = {}) {
     afterSaveHook,
     failSave = false,
     failSnapshot = false;
+  let commitHook;
   const locks = [];
   let persistedData;
   let data = { rows: [{ count: 1 }], config: {} };
@@ -55,6 +59,8 @@ function fixture(options = {}) {
       if (failApply) throw new Error('Lost application response');
       data.config = { ...data.config, ...patch.config };
     },
+    async query() { return { rows: [], totalRows: 0, totalColumns: 0 }; },
+    async inspect() { return { selection: null }; },
   };
   const app = {
     registerTool(name, config, handler) {
@@ -74,6 +80,10 @@ function fixture(options = {}) {
   const registered = api.registerLiveTools(app, {
     kind: options.kind ?? 'perspective',
     applySchema: api.analysisConfigSchema.pick({ group_by: true }),
+    ...(options.withReadTools ? {
+      querySchema: api.analysisConfigSchema.pick({}), inspectSchema: api.analysisConfigSchema.pick({}),
+    } : {}),
+    target() { return closed ? 'closed' : target; },
     // A bare config patch suffices to exercise generic lifecycle and stamp validation.
     state() {
       if (closed) throw new Error('Closed');
@@ -90,7 +100,7 @@ function fixture(options = {}) {
       locks.push(lockInput);
       return run();
     },
-    async commit() {},
+    async commit() { commits++; await commitHook?.(); },
     changed() {
       version++;
     },
@@ -133,6 +143,9 @@ function fixture(options = {}) {
     close() {
       closed = true;
     },
+    target(value) { target = value; },
+    duringCommit(hook) { commitHook = hook; },
+    commits: () => commits,
     source(writable = false) {
       document.sourceFile = { name: 'Source.xlsx', resourceUri: 'app-file://private-token', etag: 'private-etag', writable };
     },
@@ -181,6 +194,89 @@ test('live tools expose opt-in preparation and wait for real context synchroniza
   assert.equal(f.edits(), 0);
   f.failSync();
   assert.equal((await f.call('prepare_context')).isError, true);
+});
+
+for (const kind of ['univer', 'perspective']) {
+  const prefix = kind === 'univer' ? 'spreadsheet' : 'analysis';
+  test(`${kind}: local document preparation works without native context and retains stamp guards`, async () => {
+    const f = fixture({ kind, textContext: false, withSave: true, withReadTools: true });
+    const profile = f.registered.profile;
+    assert.equal(profile.version, 1);
+    assert.deepEqual(profile.tools, {
+      prepare: 'prepare_document', snapshot: `${prefix}_snapshot`, apply: `${prefix}_apply`,
+      query: `${prefix}_query`, inspect: `${prefix}_inspect`, save: `${prefix}_save`,
+    });
+    for (const [role, name] of Object.entries(profile.tools)) {
+      assert.ok(f.tools.has(name), `Advertised ${role} tool is actually registered`);
+      assert.deepEqual(profile.dependencies[role], ['apply', 'inspect', 'save'].includes(role) ? ['native-tools'] : []);
+    }
+    assert.equal(f.tools.get('prepare_document').config._meta, undefined);
+    assert.equal(f.tools.get('prepare_document').config.annotations.readOnlyHint, true);
+    const prepared = (await f.call('prepare_document')).structuredContent;
+    assert.equal(prepared.prepared, true);
+    assert.equal(prepared.status, 'ready');
+    assert.equal(prepared.snapshot.documentId, f.identity);
+    assert.equal(f.commits(), 1);
+    assert.equal(f.synchronizations(), 0);
+    assert.equal(f.edits(), 0);
+    assert.equal(f.saves(), 0);
+    assert.ok(Buffer.byteLength(JSON.stringify(prepared.snapshot)) <= 16000);
+    f.edit();
+    const stale = await f.call(`${prefix}_apply`, {
+      operationId: 'stale-preparation', documentId: f.identity,
+      baseContentStamp: prepared.snapshot.contentStamp, patch: {},
+    });
+    assert.equal(stale.isError, true);
+    assert.equal(f.edits(), 0);
+    assert.equal((await f.call('prepare_context')).isError, true, 'Legacy preparation still requires native text context');
+  });
+}
+
+test('local preparation does not turn native context rejection into a legacy acknowledgement', async () => {
+  const f = fixture();
+  f.failSync();
+  assert.equal((await f.call('prepare_context')).isError, true);
+  const syncs = f.synchronizations();
+  assert.equal((await f.call('prepare_document')).structuredContent.status, 'ready');
+  assert.equal(f.synchronizations(), syncs);
+  await assert.rejects(() => f.call('prepare_context', { mode: 'snapshot' }));
+});
+
+test('only an explicit initialized library returns no target; loading, closed and read failures reject', async () => {
+  const f = fixture();
+  f.target('library');
+  assert.deepEqual((await f.call('prepare_document')).structuredContent, {
+    prepared: true, status: 'no-target', snapshot: null,
+  });
+  assert.equal(f.commits(), 0);
+  f.target('loading');
+  assert.equal((await f.call('prepare_document')).isError, true);
+  f.target('document');
+  f.failSnapshot();
+  assert.equal((await f.call('prepare_document')).isError, true);
+  f.close();
+  assert.equal((await f.call('prepare_document')).isError, true);
+});
+
+test('document preparation rejects editing, target changes and failed input submission', async () => {
+  const edited = fixture();
+  edited.duringDescribe(() => edited.edit());
+  assert.equal((await edited.call('prepare_document')).isError, true);
+  const changedTarget = fixture();
+  changedTarget.duringCommit(() => changedTarget.target('library'));
+  assert.equal((await changedTarget.call('prepare_document')).isError, true);
+  const failure = fixture();
+  failure.duringCommit(() => { throw new Error('Input submission failed'); });
+  assert.equal((await failure.call('prepare_document')).isError, true);
+});
+
+test('profiles omit absent tools and host snapshot preparation requires an exact supported negotiation', () => {
+  const f = fixture();
+  assert.deepEqual(Object.keys(f.registered.profile.tools).sort(), ['apply', 'prepare', 'snapshot']);
+  assert.equal(api.acceptsSnapshotPreparation({ version: 1, preparation: 'snapshot' }), true);
+  for (const value of [undefined, null, [], {}, { version: 2, preparation: 'snapshot' },
+    { version: 1, preparation: 'model-context' }, { version: 1, preparation: 'snapshot', extra: true }])
+    assert.equal(api.acceptsSnapshotPreparation(value), false);
 });
 
 test('live stamps reject local edits, other documents, generations, and closed editors', async () => {

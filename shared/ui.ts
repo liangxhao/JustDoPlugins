@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { type AppDocument, type Kind, validateData } from './contracts';
 import { applySharedHeader, createApp } from './app-presentation';
 import { registerLiveTools, contextText, type LiveEditor, type LiveSaveMode, type LiveSaveResult } from './live-app';
+import { acceptsSnapshotPreparation, createLiveEditorProfile, LIVE_EDITOR_CAPABILITY } from './live-editor-contract';
 import {
   FILE_DEEP_LINK_PREFIX,
   FILE_RESOURCE_PREFIX,
@@ -148,6 +149,7 @@ export function mountApp(
   let sourceData: Record<string, unknown> | undefined;
   let saveUncertain = false;
   let disposed = false;
+  let initialized = false;
   let idle = Promise.resolve();
   let finishIdle: (() => void) | undefined;
   let incoming = Promise.resolve();
@@ -159,7 +161,15 @@ export function mountApp(
   let libraryQuery = '';
   let libraryLoaded = false;
   const events = new AbortController();
-  const app = createApp({ name: `${label} Offline`, version: '0.1.0' }, { tools: {} });
+  const profile = createLiveEditorProfile(options.kind === 'univer' ? 'spreadsheet' : 'analysis', {
+    query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: true,
+  });
+  const app = createApp({ name: `${label} Offline`, version: '0.1.0' }, {
+    tools: {}, experimental: { [LIVE_EDITOR_CAPABILITY]: profile },
+  });
+  const snapshotPreparation = () => acceptsSnapshotPreparation(
+    app.getHostCapabilities()?.experimental?.[LIVE_EDITOR_CAPABILITY],
+  );
   const t = (key: keyof typeof strings.zh) => strings[locale][key];
   document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button><button data-action="new"></button><button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
   const container = document.querySelector<HTMLElement>('#editor')!;
@@ -343,9 +353,10 @@ export function mountApp(
       library?: boolean;
     };
   }
-  function synchronizeContext(value: Record<string, unknown>, unchanged: () => boolean) {
+  function synchronizeContext(value: Record<string, unknown>, unchanged: () => boolean, automatic = false) {
     contextSequence++;
     const update = contextTail.then(async () => {
+      if (automatic && snapshotPreparation()) return;
       if (disposed || !unchanged()) throw new Error('CONFLICT: Context target changed before synchronization.');
       await app.updateModelContext({ content: [{ type: 'text', text: contextText(value) }] });
       if (disposed || !unchanged()) throw new Error('CONFLICT: Context target changed during synchronization.');
@@ -354,7 +365,7 @@ export function mountApp(
     return update;
   }
   async function shareContext() {
-    if (disposed || !app.getHostCapabilities()?.updateModelContext?.text) return;
+    if (disposed || snapshotPreparation() || !app.getHostCapabilities()?.updateModelContext?.text) return;
     contextRequested = true;
     if (sharingContext) return;
     sharingContext = true;
@@ -380,7 +391,7 @@ export function mountApp(
           ...description,
         } : { app: label, screen: 'library', activeDocument: null };
         // Optional sharing failures must not change a successful file status.
-        await synchronizeContext(value, unchanged).catch(() => undefined);
+        await synchronizeContext(value, unchanged, true).catch(() => undefined);
       }
     } finally { sharingContext = false; }
   }
@@ -759,6 +770,13 @@ export function mountApp(
     applySchema: options.applySchema,
     querySchema: options.querySchema,
     inspectSchema: options.inspectSchema,
+    target() {
+      if (disposed) return 'closed';
+      if (!initialized) return 'loading';
+      if (current && editor && !container.hidden) return 'document';
+      if (libraryLoaded && !current && !editor && container.hidden && !library.hidden) return 'library';
+      return 'loading';
+    },
     // Prevent a new, uncommitted cell edit during asynchronous calculation or
     // context synchronization. The toolbar lock alone does not cover the canvas.
     exclusive: (operation, lockInput = true) => exclusive(() => lockInput ? withInputLocked(operation) : operation()),
@@ -923,6 +941,10 @@ export function mountApp(
   };
   void app
     .connect()
-    .then(applyContext)
+    .then(() => {
+      if (disposed) return;
+      initialized = true;
+      applyContext();
+    })
     .catch(error => notice(String(error), true));
 }

@@ -404,3 +404,8 @@ npm run pack:apps
 能力说明以[Extensions 列表](../plugins/extensions/README.md)及各插件文档为准。新增扩展应只复用需要的能力，并完成[接入 checklist](mcp-app-checklist.md)中的必需项和所选功能项。
 
 本仓库现有文档 ID、revision、当前实例 App 工具和标准初始化可作为对应职责的参考，不表示已实现上述可选历史内容回执适配。当前接口及恢复边界见[能力审查与接口约定](app-capabilities.md)。新增能力只在实际实现、目标版本与验证结果一致后写入插件详细说明。
+
+模型或 harness 变化可能撤销打开时的原生 App 交互授权，不能以 iframe 仍存在推断旧上下文、
+预检或保存仍可用。两个扩展共用的独立准备能力、可选 `workspace/live-editor` v1 协议、
+当前依赖及原生接入用例见[实时文档准备与模型切换接入](live-editor-lifecycle.md)。
+该基础不依赖特定接入方源码，也不代替来源准入、精确 run 绑定或资源生命周期实现。

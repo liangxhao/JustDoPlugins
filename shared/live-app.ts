@@ -2,6 +2,11 @@ import type { App } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 
 import { type AppDocument, boundedQueryResult } from './contracts';
+import {
+  createLiveEditorProfile,
+  type LiveEditorTarget,
+  PREPARE_DOCUMENT_TOOL,
+} from './live-editor-contract';
 
 export interface LiveEditor {
   snapshot(): Promise<Record<string, unknown>>;
@@ -70,6 +75,7 @@ export function registerLiveTools(
     applySchema: z.ZodObject;
     querySchema?: z.ZodObject;
     inspectSchema?: z.ZodObject;
+    target(): LiveEditorTarget;
     state(): LiveState;
     exclusive<T>(operation: () => Promise<T>, lockInput?: boolean): Promise<T>;
     commit(): Promise<void>;
@@ -80,6 +86,9 @@ export function registerLiveTools(
   },
 ) {
   const prefix = options.kind === 'univer' ? 'spreadsheet' : 'analysis';
+  const profile = createLiveEditorProfile(prefix, {
+    query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: Boolean(options.save),
+  });
   const stamps = new Map<string, { generation: number; editVersion: number; json: string }>();
   const operations = new Set<string>();
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -170,6 +179,21 @@ export function registerLiveTools(
     'Commit active editing and read the current document identity, content stamp and bounded preview. Includes unsaved edits; does not save.',
     z.object({}).strict(),
     async () => result((await snapshot()).value),
+  );
+  tool(
+    PREPARE_DOCUMENT_TOOL,
+    'Commit active editing and return a bounded current-document snapshot. An initialized document library has no target. Does not synchronize model context, send, save, or grant native access.',
+    z.object({}).strict(),
+    async () => {
+      const target = options.target();
+      if (target === 'library')
+        return result({ prepared: true, status: 'no-target', snapshot: null });
+      if (target !== 'document') throw new Error('The current document is not ready.');
+      const { value, state } = await snapshot();
+      if (options.target() !== 'document' || !same(state))
+        throw new Error('CONFLICT: The document changed during preparation. Prepare again.');
+      return result({ prepared: true, status: 'ready', snapshot: value });
+    },
   );
   tool(
     'prepare_context',
@@ -335,6 +359,7 @@ export function registerLiveTools(
       },
     );
   return {
+    profile,
     clear() {
       stamps.clear();
       operations.clear();

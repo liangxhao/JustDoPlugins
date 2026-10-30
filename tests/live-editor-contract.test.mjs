@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+import { assertFreshAppBuild, discoverApps } from '../scripts/apps.mjs';
+import { verifySnapshotPreparation } from './live-editor-contract-checks.mjs';
+import { listenLoopback } from './loopback-host.mjs';
+
+const registeredApps = await discoverApps();
+// These two domain fixtures exercise the shared optional profile. Other Apps
+// may implement only the required presentation contract.
+const apps = ['univer', 'perspective'];
+for (const name of apps) assert.ok(registeredApps.includes(name), `Missing live editor fixture: ${name}`);
+const host = (await build({ entryPoints: ['tests/host.ts'], bundle: true, write: false,
+  format: 'esm', platform: 'browser' })).outputFiles[0].text;
+let browser;
+before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+after(async () => { await browser?.close(); });
+
+async function fixture(name, mode) {
+  await assertFreshAppBuild(name);
+  const directory = await mkdtemp(join(tmpdir(), 'live-editor-contract-'));
+  const client = new Client({ name: 'Live editor contract fixture', version: '1' });
+  let server, context;
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath,
+      args: [resolve('plugins', 'extensions', name, 'dist/server.cjs')],
+      env: { ...process.env, MCP_APP_DATA_DIR: directory }, stderr: 'pipe' }));
+    const initial = await client.callTool({ name: 'open_editor', arguments: {} });
+    const resource = await client.readResource({ uri: `ui://${name}/app.html` });
+    const wrapper = resource.contents[0].text;
+    const errors = [], external = [];
+    server = createServer(async (request, response) => {
+      const path = new URL(request.url, 'http://127.0.0.1').pathname;
+      try {
+        if (path === '/host.js') {
+          response.setHeader('Content-Type', 'application/javascript'); response.end(host);
+        } else if (path === '/wrapper') {
+          response.setHeader('Content-Type', 'text/html'); response.end(wrapper);
+        } else if (path === '/context' || path === '/initial') {
+          response.setHeader('Content-Type', 'application/json');
+          response.end(JSON.stringify(path === '/context' ? {} : initial));
+        } else if (path === '/tool' || path === '/resource') {
+          const buffers = [];
+          for await (const chunk of request) buffers.push(chunk);
+          const input = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+          const value = path === '/tool' ? await client.callTool(input) : await client.readResource(input);
+          response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value));
+        } else if (path === '/') {
+          response.setHeader('Content-Type', 'text/html');
+          response.end('<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:720px}</style><iframe sandbox="allow-scripts allow-same-origin"></iframe><script type="module" src="/host.js"></script>');
+        } else response.writeHead(404).end();
+      } catch (error) { response.writeHead(500).end(String(error)); }
+    });
+    await listenLoopback(server);
+    context = await browser.newContext({ viewport: { width: 1360, height: 790 } });
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (['127.0.0.1', 'localhost'].includes(url.hostname) || ['data:', 'blob:'].includes(url.protocol))
+        return route.continue();
+      external.push(url.origin); return route.abort();
+    });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/?liveEditor=${mode}`);
+    await page.waitForFunction(() => globalThis.appCapabilities, undefined, { timeout: 45000 });
+    const frame = page.frameLocator('iframe').frameLocator('iframe');
+    await frame.locator('#library .library-empty').waitFor({ timeout: 45000 });
+    return { page, frame, client, errors, external, close: async () => {
+      await context.close();
+      await new Promise(resolve => server.close(resolve));
+      await client.close();
+      await rm(directory, { recursive: true, force: true });
+    } };
+  } catch (error) {
+    await context?.close();
+    if (server) await new Promise(resolve => server.close(resolve));
+    await client.close();
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function openDocument(f, name) {
+  const document = await f.client.callTool(name === 'univer'
+    ? { name: 'create_spreadsheet', arguments: { title: 'Live contract workbook',
+      columns: ['项目', '数量'], rows: [['baseline', 5], ['next', 10]] } }
+    : { name: 'analyze_data', arguments: { title: 'Live contract analysis',
+      rows: [{ 项目: 'baseline', 金额: 5 }, { 项目: 'next', 金额: 10 }] } });
+  assert.ok(!document.isError, JSON.stringify(document));
+  await f.page.evaluate(result => globalThis.bridge.sendToolResult(result), document);
+  await f.frame.locator('#editor:not([hidden])').waitFor({ timeout: 45000 });
+  await f.frame.locator('.title:not(:disabled)').waitFor();
+  return document;
+}
+
+for (const name of apps) {
+  test(`${name}: negotiated local preparation preserves real unsaved content after native grants are revoked`, { timeout: 150000 }, async () => {
+    const f = await fixture(name, 'snapshot');
+    try {
+      const library = await f.page.evaluate(() => globalThis.bridge.callTool({ name: 'prepare_document', arguments: {} }));
+      assert.deepEqual(library.structuredContent, { prepared: true, status: 'no-target', snapshot: null });
+      await openDocument(f, name);
+      await verifySnapshotPreparation(f.page, f.frame, f.client, name);
+      assert.deepEqual(f.errors, []);
+      assert.deepEqual(f.external, []);
+    } finally { await f.close(); }
+  });
+
+  test(`${name}: missing native text context keeps legacy preparation strict and local preparation available`, { timeout: 120000 }, async () => {
+    const f = await fixture(name, 'missing-context');
+    try {
+      await openDocument(f, name);
+      await f.frame.locator('.title').fill('No native context draft');
+      const local = await f.page.evaluate(() => globalThis.bridge.callTool({ name: 'prepare_document', arguments: {} }));
+      assert.ok(!local.isError, JSON.stringify(local));
+      assert.equal(local.structuredContent.snapshot.title, 'No native context draft');
+      const legacy = await f.page.evaluate(() => globalThis.bridge.callTool({ name: 'prepare_context', arguments: {} }));
+      assert.equal(legacy.isError, true);
+      assert.match(legacy.content[0].text, /does not support text context/);
+      assert.equal(await f.page.evaluate(() => globalThis.modelContextAttempts), 0);
+      assert.equal(await f.frame.locator('.title').inputValue(), 'No native context draft');
+      assert.deepEqual(f.errors, []);
+      assert.deepEqual(f.external, []);
+    } finally { await f.close(); }
+  });
+}

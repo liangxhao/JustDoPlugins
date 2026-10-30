@@ -127,6 +127,17 @@ Arrow 支持 IPC stream/file、字典、多个批次及 LZ4/ZSTD 缓冲压缩。
 
 返回文档库后向当前上下文同步 `screen: library`、`activeDocument: null`。后台摘要与显式准备串行，旧描述及迟到回包不能覆盖新目标；首页不会继续向 Agent 暴露上一文档作为当前编辑对象。
 
+另提供只读 App 工具 `prepare_document({})`：在当前实例提交输入并返回
+`{prepared:true,status:"ready",snapshot:{…}}`；明确已经初始化的文档库返回
+`{prepared:true,status:"no-target",snapshot:null}`。加载中、已关闭或读取失败仍为错误。
+它不调用原生模型上下文，不保存、不发送消息。可选实验协议 `workspace/live-editor` v1
+公告实际工具名和依赖；宿主精确接受 snapshot 模式后，关闭自动原生摘要，旧
+`prepare_context` 的真实上下文 ACK 条件不变。
+
+当前仅独立准备、snapshot 和 query 无需原生工具；所有 apply 仍需原生预检，保存、
+部分 inspect 及文档库也依赖原生工具，编辑资源仍归 MCP 服务进程。完整模型切换后继续
+修改和保存需要接入方补齐来源准入、当前权限、运行绑定及资源生命周期，不能仅凭能力声明认为已经支持。
+
 多图示例（`workspace.panels` 为完整面板集合，各面板共用本地源表，不传 `table`）：
 
 ```json

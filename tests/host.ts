@@ -3,15 +3,19 @@ import { z } from 'zod';
 
 const frame = document.querySelector<HTMLIFrameElement>('iframe')!;
 const hostContext = await (await fetch('/context')).json();
+const mode = new URLSearchParams(window.location.search).get('liveEditor');
+const liveEditor = mode === 'snapshot' ? { version: 1, preparation: 'snapshot' }
+  : mode === 'unknown' ? { version: 2, preparation: 'snapshot' } : undefined;
 const bridge = new AppBridge(
   null,
   { name: 'Offline test host', version: '1.0.0' },
   {
     serverTools: {},
     serverResources: {},
-    updateModelContext: { text: {} },
+    ...(mode === 'missing-context' ? {} : { updateModelContext: { text: {} } }),
     downloadFile: {},
-    experimental: { 'ui/shared-header': { version: 1 } },
+    experimental: { 'ui/shared-header': { version: 1 },
+      ...(liveEditor ? { 'workspace/live-editor': liveEditor } : {}) },
   },
   {
     hostContext: {
@@ -23,10 +27,23 @@ const bridge = new AppBridge(
     },
   },
 );
-const fixture = window as unknown as { businessCalls: number; inspectionCalls: number };
+const fixture = window as unknown as {
+  businessCalls: number;
+  inspectionCalls: number;
+  nativeToolAttempts: number;
+  modelContextAttempts: number;
+  fixtureGrants: { nativeTools: boolean; modelContext: boolean };
+  appCapabilities: unknown;
+};
 fixture.businessCalls = 0;
 fixture.inspectionCalls = 0;
+fixture.nativeToolAttempts = 0;
+fixture.modelContextAttempts = 0;
+fixture.fixtureGrants = { nativeTools: true, modelContext: true };
 bridge.oncalltool = async params => {
+  fixture.nativeToolAttempts++;
+  if (!fixture.fixtureGrants.nativeTools)
+    return { isError: true, content: [{ type: 'text', text: 'Native App tool authority is unavailable.' }] };
   if (['inspect_analysis', 'list_visualizations', 'preview_spreadsheet_edit', 'inspect_spreadsheet'].includes(params.name)) fixture.inspectionCalls++;
   else fixture.businessCalls++;
   const response = await fetch('/tool', { method: 'POST', body: JSON.stringify(params) });
@@ -50,6 +67,9 @@ bridge.setRequestHandler(
   },
 );
 bridge.onupdatemodelcontext = async params => {
+  fixture.modelContextAttempts++;
+  if (!fixture.fixtureGrants.modelContext)
+    throw new Error('MCP App session runtime selection changed; reopen the App');
   (window as unknown as { context: unknown }).context = params;
   return {};
 };
@@ -59,6 +79,7 @@ bridge.ondownloadfile = async params => {
   return {};
 };
 bridge.oninitialized = async () => {
+  fixture.appCapabilities = bridge.getAppCapabilities();
   const result = await (await fetch('/initial')).json();
   await bridge.sendToolInput({ arguments: {} });
   await bridge.sendToolResult(result);

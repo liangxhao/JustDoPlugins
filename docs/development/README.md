@@ -87,5 +87,6 @@ npm run pack:apps
 - [MCP App 开发与宿主接入](mcp-app-development.md)：界面协议、身份与来源、入口元数据、稳定回执和可选恢复。
 - [MCP App 接入 checklist](mcp-app-checklist.md)：区分必需项、按需项和真实宿主验收。
 - [MCP App 能力审查与接口约定](app-capabilities.md)：两个插件的能力补齐、当前内容查询、修改确认及发送前准备。
+- [实时文档准备与模型切换接入](live-editor-lifecycle.md)：可复用准备协议、来源/运行/资源边界及模型切换回归用例。
 - [测试与验收](testing.md)：自动测试、浏览器验证、状态保留、历史投影与权限验收。
 - [插件分类与列表](../plugins/README.md)：四类插件的范围、当前实现与文档入口。
