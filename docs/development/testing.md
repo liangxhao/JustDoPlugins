@@ -4,6 +4,8 @@
 
 MCP App 发布使用[接入 checklist](mcp-app-checklist.md)记录必需项和所选能力。认证来源、入口元数据和资源权限在匹配的 OpenClaw 环境中验收；没有选择的文件、连续编辑或恢复能力不作为发布门槛。
 
+桌面伴随插件的发现、构建委托和完整包校验由 `npm test` 中的合成测试覆盖，具体范围见[独立构建](desktop-companion-builds.md)。当前尚无真实桌面伴随插件，MCP App 的浏览器检查不能替代该协议的实际运行验收。
+
 ## 自动验证
 
 ```sh

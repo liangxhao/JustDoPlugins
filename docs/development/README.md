@@ -63,18 +63,17 @@ npm run pack:apps
 先从[插件分类与列表](../plugins/README.md)选择独立交付类型，再在 `plugins/<type>/<name>/` 添加源码和元数据，并在 `docs/plugins/<type>/<name>/README.md` 维护详细说明。需要 npm 依赖的插件使用根目录锁文件。
 
 新增 extensions 插件时，在 `plugins/extensions/<name>/` 中添加包信息、清单、入口与说明。
-带有 `app.ts` 的插件必须在包信息中注册 `mcpApp.contractVersion: 1`，实现本仓库的共享标题栏规范。
-当前构建、App 规范测试和打包只扫描 `plugins/extensions/`，自动发现其中全部注册 App，无需另增插件名单；漏注册会报错。普通扩展没有 App 时不进入该流程。skills、mcp-servers、hooks 按各自入口组织，当前扩展流程不处理这些目录。
+MCP App 插件必须在包信息中注册 `mcpApp.contractVersion: 1`，实现本仓库的共享标题栏规范；发现 `app.ts` 而未注册时会报错。
+当前构建与打包扫描 `plugins/extensions/`，自动发现其中注册的 MCP App，并另行处理桌面伴随插件；两种协议不能在同一包中混合声明。桌面伴随分支的准备、发现和交付限制见[独立构建](desktop-companion-builds.md)，不适用 MCP App 的共享标题栏检查。普通扩展没有这两类声明时不进入该流程。skills、mcp-servers、hooks 按各自入口组织，当前扩展流程不处理这些目录。
 `npm test` 包含该规范测试，也可运行 `npm run test:apps` 单独排查。业务专有能力仍需增加相应测试。
 只有确实被多个插件使用的实现才放入 `shared/`。
 
-日常开发在 `dev` 分支进行，
-`main` 暂仅保留仓库简介。首次推送开发分支可执行 `git push -u origin dev`。源码和锁文件纳入版本控制，
-依赖、构建产物、交付包和测试报告均由本地命令生成。
+日常开发在 `dev` 分支进行，`main` 暂仅保留仓库简介。源码和锁文件纳入版本控制，依赖、构建产物、交付包和测试报告均由本地命令生成。
 
 ## 文档维护
 
 根 `README.md` 仅介绍项目定位、总体结构和文档入口；文档导航位于 `docs/README.md`。
+未实现方向的状态与取舍统一维护在 `docs/plans/README.md`，带核查日期的来源和选型分析放入 `docs/plans/research/`，不与已实现能力或开发规范混写。
 四类插件导航位于 `docs/plugins/README.md`，类型列表位于 `docs/plugins/<type>/README.md`，每个插件的详细说明统一维护在 `docs/plugins/<type>/<name>/README.md`。
 插件源码目录的 README 只保留简介和文档链接；`npm run pack:apps` 会将对应的详细说明复制为交付包根 README，离线使用时无需访问源码仓库。
 
@@ -83,10 +82,13 @@ npm run pack:apps
 
 ## 继续阅读
 
+- [App 插件与 SDK 开发](app-plugin-development.md)：SDK 选择、源码声明、Native/Main/Browser、纯展示与接入验收；当前无实际示例。
+- [桌面伴随插件的独立构建](desktop-companion-builds.md)：独立协议的发现、工具准备、构建与打包；当前尚无此类插件。
 - [架构与隔离边界](architecture.md)：MCP Apps、数据存储、并发与离线资源。
 - [MCP App 开发与宿主接入](mcp-app-development.md)：界面协议、身份与来源、入口元数据、稳定回执和可选恢复。
 - [MCP App 接入 checklist](mcp-app-checklist.md)：区分必需项、按需项和真实宿主验收。
 - [MCP App 能力审查与接口约定](app-capabilities.md)：两个插件的能力补齐、当前内容查询、修改确认及发送前准备。
 - [实时文档准备与模型切换接入](live-editor-lifecycle.md)：可复用准备协议、来源/运行/资源边界及模型切换回归用例。
+- [后续计划与调研](../plans/README.md)：轻量 MCP App 的建议验证项、条件候选、暂缓专项与来源证据。
 - [测试与验收](testing.md)：自动测试、浏览器验证、状态保留、历史投影与权限验收。
 - [插件分类与列表](../plugins/README.md)：四类插件的范围、当前实现与文档入口。

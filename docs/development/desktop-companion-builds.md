@@ -2,6 +2,8 @@
 
 桌面伴随插件与 MCP Apps 是两种独立协议。现有 MCP Apps 的注册、浏览器规范检查和打包流程继续运行；桌面伴随插件通过已安装的公开 `@app-plugin/build` 工具构建，不进入 MCP App 的 `ui/shared-header` 规范检查。
 
+作者接入、SDK 入口、清单与生命周期见[App 插件与 SDK 开发](app-plugin-development.md)。本仓库目前尚无实际开发示例；下述合成测试只验证构建适配。
+
 本仓库尚未迁入任何桌面伴随插件。脚本按 `plugins/extensions/<name>/` 中同时存在的 `package.json.app` 与 `app.plugin.json` 发现它们，清单 ID 必须匹配目录名称。只提供其中一份声明、清单损坏或同时声明 `mcpApp` 会直接失败。普通扩展和其他插件分类不进入此流程。
 
 引入这类插件时，在准备阶段显式安装兼容的 `@app-plugin/build`、`@app-plugin/sdk`、插件声明的依赖及对应的公开 OpenClaw SDK；依赖与根锁文件一起审核。没有桌面伴随插件时，不要求安装新工具。脚本不会自动下载工具、SDK 或运行时，不从其他仓库、宿主源码或固定目录回退加载实现。
@@ -15,7 +17,7 @@ npm run build -- example
 npm run pack:apps
 ```
 
-`check` 在旧 TypeScript 项目的根输入中排除桌面伴随插件目录，再逐包调用公开类型检查器，分别检查 Native、Main、Browser 和可选的纯展示入口。`OPENCLAW_SDK_ROOT` 显式指定与插件兼容的公开声明；构建成功不证明目标运行时具有插件所需的执行能力、权限或可信安装身份。
+`check` 在 MCP App TypeScript 项目的根输入中排除桌面伴随插件目录，再逐包调用公开类型检查器，分别检查 Native、Main、Browser 和可选的纯展示入口。`OPENCLAW_SDK_ROOT` 显式指定与插件兼容的公开声明；构建成功不证明目标运行时具有插件所需的执行能力、权限或可信安装身份。
 
 `build` 分别调用两类工具，支持按发现的目录名称单独构建。桌面伴随产物位于根目录 `dist/desktop-companions/`：内容身份目录及 `packages/<id>/<hash>/` 均保留公开工具的原始结构，`receipts/` 记录源码指纹和完整交付文件哈希。源码指纹覆盖插件包内的文件和根包元数据，排除依赖目录、构建目录及测试报告。原生入口保持为工具生成的 `index.js`，不能改名或只复制界面目录。
 

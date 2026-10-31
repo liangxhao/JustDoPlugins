@@ -1,6 +1,6 @@
 # 离线构建与交付
 
-本文覆盖 `plugins/extensions/` 中已注册 MCP App 的原生扩展。其他类型的独立插件尚未提供构建与打包流程，分类见[插件分类与列表](../plugins/README.md)。
+本文覆盖 `plugins/extensions/` 中已注册 MCP App 的原生扩展。桌面伴随插件使用[独立构建与打包分支](desktop-companion-builds.md)，其产物结构不适用下文 MCP App 清单。其他类型的独立插件尚未提供构建与打包流程，分类见[插件分类与列表](../plugins/README.md)。
 
 ## 准备条件
 
@@ -36,8 +36,7 @@ App 列表由仓库注册自动发现；`npm test` 包含 App 规范检查，`np
 | `dist/plugins/extensions/<name>/` | 干净的扩展交付目录，可直接导入                           |
 | `dist/archives/extensions/`       | 每个扩展的 `.tgz` 压缩包与 `SHA256SUMS`                  |
 
-当前压缩包为 `local-mcp-univer-app-0.1.0.tgz` 和 `local-mcp-perspective-app-0.1.0.tgz`。
-包名和版本取自各插件的 `package.json`，升级版本后文件名随之变化。
+压缩包文件名由各插件 `package.json` 中的包名和版本生成，实际交付文件及校验和以 `dist/archives/extensions/` 为准。
 
 每个交付目录包含包信息、原生清单、编译后的 `dist/extension.cjs`、原生声明的 `skills/`、完整 `dist/`，以及从 `docs/plugins/extensions/<name>/README.md` 复制的详细使用说明。
 JS、CSS、WASM 和字体内嵌于 `dist/app.html`；`dist/server.cjs` 是无 npm 运行依赖的 stdio 服务。
@@ -46,6 +45,18 @@ Perspective 另带 `dist/validation-worker.mjs`、`dist/perspective-js.wasm` 和
 
 交付包不含开发依赖、公共源码、测试或仓库专用的 `mcpApp` 注册字段，复制到另一台机器后仍可独立导入。
 运行使用宿主提供的 Node 24，不使用 `npx`、不访问 registry、不执行安装脚本或首次启动资源下载。
+
+## 离线验收
+
+离线可用以最终交付包在禁止公网、干净状态和空缓存下首次启动并完成业务流程为准。准备阶段允许下载锁定的依赖，运行阶段不能依赖准备机缓存、源码仓库或开发依赖。
+
+- 将独立交付目录或解压后的包放入隔离环境，验证打开、核心操作、保存/导出及重开；按插件实际支持的能力执行。
+- 同时检查浏览器与 MCP 进程的网络行为。主动请求公网即判失败，即使请求被拦截后界面仍能显示。
+- JS 动态 chunks、Worker、WASM、字体、格式解析器及所需 schema 均从包内提供，不能依赖先前联网形成的 Service Worker 缓存。
+- 检查引擎的默认联网行为，包括扩展自动下载、在线校验、公共包索引回退和远程资源引用；未实现候选的资源与接入限制见[计划与调研](../plans/README.md)，实际交付范围以插件详细说明为准。
+- 记录插件版本、上游版本、包哈希、所测格式和实际结果；上游支持本地部署不等于本插件已经完成交付验收。
+
+插件若另有内网 API 请求能力，单独记录其允许目标和连接要求；本地文档查看及数据计算仍需独立通过离线验证。模型推理服务的内网部署由接入环境保证。
 
 ## 分发与安装
 

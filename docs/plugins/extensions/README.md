@@ -29,7 +29,7 @@
 
 ## 后续开发方向
 
-[官方 MCP App 选型与离线开发路线](../../development/mcp-app-roadmap.md)优先选择产品维护者已提供 App 的工程工具，区分官方支持、近期发布、离线资源与内网服务依赖。当前优先比较 Flint/Unovis 工程图表、LikeC4 架构模型和 Grafana 指标与追踪 App；候选完成本仓适配和交付验收后再加入插件列表。
+新增 MCP App 优先复用可嵌入的前端组件；具体验证项、条件候选和暂缓专项见[后续计划与调研](../../plans/README.md)。需要原生集成或 App 的实现归入 extensions，独立服务归入 mcp-servers；候选完成实际开发和相应验收后再加入本列表。
 
 ## 源码与交付
 

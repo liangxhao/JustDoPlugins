@@ -68,6 +68,7 @@ npm run pack:apps
 
 - 根 `README.md` 只描述项目定位、总体结构和文档入口，不承载单个插件的使用或实现细节。
 - `docs/README.md` 是文档导航；`docs/development/` 保存开发、架构、测试及交付指南，`docs/guides/` 保存通用使用说明。
+- `docs/plans/README.md` 统一维护未实现方向的状态与取舍，`docs/plans/research/` 保存注明核查日期的调研材料；候选不计入已实现插件列表。
 - `docs/plugins/README.md` 维护四类插件导航，`docs/plugins/<type>/README.md` 维护对应类型的插件列表，`docs/plugins/<type>/<name>/README.md` 是各插件详细说明的唯一维护源。
 - 插件源码目录的 README 仅保留简介与导航；打包脚本将对应的详细说明复制为交付包 README。详细说明需能独立阅读，不能依赖交付包之外的仓库链接。
 - 新增插件或变更能力时，同步更新文档导航、插件列表和受影响的详细说明。
