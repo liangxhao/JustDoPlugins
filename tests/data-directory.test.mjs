@@ -11,7 +11,7 @@ const { prepareAppDataDirectory, resolveAppDataDirectory } = await import(
   'data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].text).toString('base64'));
 
 test('all extension manifests declare the same managed directory interface', async () => {
-  for (const kind of ['univer', 'perspective']) {
+  for (const kind of ['univer', 'perspective', 'knowledge-wiki']) {
     const manifest = JSON.parse(await readFile(`plugins/extensions/${kind}/openclaw.plugin.json`, 'utf8'));
     assert.equal(manifest.mcpServers[kind].env.PLUGIN_DATA, '${PLUGIN_DATA}');
     const data = manifest.configSchema.properties.dataDirectory;
@@ -24,7 +24,7 @@ test('all extension manifests declare the same managed directory interface', asy
 });
 
 test('all extensions require an explicit persistent binding with standalone override priority', () => {
-  for (const kind of ['univer', 'perspective']) {
+  for (const kind of ['univer', 'perspective', 'knowledge-wiki']) {
     const managed = resolve('synthetic-managed', kind), custom = resolve('synthetic-custom', kind);
     assert.equal(resolveAppDataDirectory(kind, { PLUGIN_DATA: managed }), managed);
     assert.equal(resolveAppDataDirectory(kind, { PLUGIN_DATA: managed, MCP_APP_DATA_DIR: custom }), custom);
@@ -40,7 +40,7 @@ test('all extensions require an explicit persistent binding with standalone over
 test('preparation creates only the bound root and preserves its existing files', async () => {
   const temporary = await mkdtemp(join(tmpdir(), 'plugin-data-test-'));
   try {
-    for (const kind of ['univer', 'perspective']) {
+    for (const kind of ['univer', 'perspective', 'knowledge-wiki']) {
       const directory = join(temporary, kind), environment = { PLUGIN_DATA: directory };
       const prepared = await Promise.all(Array.from({ length: 4 }, () => prepareAppDataDirectory(kind, environment)));
       assert.ok(prepared.every(value => value === directory));
@@ -51,7 +51,7 @@ test('preparation creates only the bound root and preserves its existing files',
       assert.deepEqual(await readdir(directory), ['existing.sqlite']);
     }
     const environment = { PLUGIN_DATA: join(temporary, 'cancelled') };
-    await assert.rejects(prepareAppDataDirectory('univer', environment, () => { throw new Error('stale invocation'); }), /stale/);
+    await assert.rejects(prepareAppDataDirectory('knowledge-wiki', environment, () => { throw new Error('stale invocation'); }), /stale/);
     assert.ok(!(await readdir(temporary)).includes('cancelled'));
   } finally {
     assert.equal(dirname(resolve(temporary)), resolve(tmpdir()));
@@ -65,10 +65,10 @@ test('preparation canonicalizes parent aliases and rejects a linked or non-direc
   try {
     const elsewhere = join(temporary, 'elsewhere'), linked = join(temporary, 'linked');
     await mkdir(elsewhere); await symlink(elsewhere, linked, process.platform === 'win32' ? 'junction' : 'dir');
-    await assert.rejects(prepareAppDataDirectory('univer', { PLUGIN_DATA: linked }), /real directory/);
-    assert.equal(await prepareAppDataDirectory('univer', { PLUGIN_DATA: join(linked, 'library') }), join(elsewhere, 'library'));
+    await assert.rejects(prepareAppDataDirectory('knowledge-wiki', { PLUGIN_DATA: linked }), /real directory/);
+    assert.equal(await prepareAppDataDirectory('knowledge-wiki', { PLUGIN_DATA: join(linked, 'library') }), join(elsewhere, 'library'));
     const file = join(temporary, 'file'); await writeFile(file, 'not a directory');
-    await assert.rejects(prepareAppDataDirectory('univer', { PLUGIN_DATA: file }), /real directory/);
+    await assert.rejects(prepareAppDataDirectory('knowledge-wiki', { PLUGIN_DATA: file }), /real directory/);
   } finally {
     assert.equal(dirname(resolve(temporary)), resolve(tmpdir()));
     assert.ok(basename(temporary).startsWith('plugin-data-root-test-'));

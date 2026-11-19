@@ -4,13 +4,13 @@
 
 | 类型 | 范围 | 源码（相对仓库根目录） | 当前实现 |
 | ---- | ---- | ---------------------- | -------- |
-| [extensions](extensions/README.md) | OpenClaw 原生扩展，可附带 MCP 服务、MCP App、Skill 或 Hook | `plugins/extensions/<name>/` | Univer、Perspective |
+| [extensions](extensions/README.md) | OpenClaw 原生扩展，可附带 MCP 服务、MCP App、Skill 或 Hook | `plugins/extensions/<name>/` | Univer、Perspective、Knowledge Wiki |
 | [skills](skills/README.md) | 独立分发的技能说明及配套资源 | `plugins/skills/<name>/` | 暂无 |
 | [mcp-servers](mcp-servers/README.md) | 独立配置与运行的 MCP 服务 | `plugins/mcp-servers/<name>/` | 暂无 |
 | [hooks](hooks/README.md) | 独立分发的事件钩子 | `plugins/hooks/<name>/` | 暂无 |
 
-当前两个插件通过原生扩展安装，因此归入 extensions；它们内含的 MCP 服务和 MCP App 仍属于各自扩展，不另算独立 MCP 服务。
-两个扩展附带的任务 Skill 同样随所属扩展交付，不列为独立 skills 插件。
+当前插件通过原生扩展安装，因此归入 extensions；它们内含的 MCP 服务和 MCP App 仍属于各自扩展，不另算独立 MCP 服务。
+扩展附带的任务 Skill 同样随所属扩展交付，不列为独立 skills 插件。
 
 未实现方向的状态、取舍与来源统一见[后续计划与调研](../plans/README.md)。新增方向以可嵌入的轻量 MCP App 为主，按独立交付单元选择类型；候选完成实际开发与相应验收后再加入本列表。
 

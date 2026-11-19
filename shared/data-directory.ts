@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-export type AppDataKind = 'univer' | 'perspective';
+export type AppDataKind = 'univer' | 'perspective' | 'knowledge-wiki';
 type Environment = Readonly<Record<string, string | undefined>>;
 
 function environmentValue(environment: Environment, name: string): string | undefined {

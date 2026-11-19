@@ -4,7 +4,7 @@
 
 ## 扩展与 MCP App
 
-Univer 和 Perspective 是独立的 OpenClaw 原生扩展，通过 `openclaw.plugin.json` 声明附带的 stdio MCP 服务。
+Univer、Perspective 和 Knowledge Wiki 是独立的 OpenClaw 原生扩展，通过 `openclaw.plugin.json` 声明附带的 stdio MCP 服务。
 OpenClaw 管理相对安装路径、服务启动与停止；卸载或停用扩展会撤下相应的服务和应用入口。
 业务工具由 MCP 服务提供，共享服务与界面代码集中在仓库的 `shared/` 目录。
 
@@ -16,11 +16,11 @@ OpenClaw 管理相对安装路径、服务启动与停止；卸载或停用扩�
 
 ## 数据与并发
 
-两个扩展在 MCP 清单中用 `env.PLUGIN_DATA: "${PLUGIN_DATA}"` 声明持久目录需求。接入方通过自己的插件数据 SDK 准备目录，使用公开配置把同一绝对目录提供给 MCP 子进程的 `PLUGIN_DATA` 和原生扩展的 `config.dataDirectory`。原生代码从公开实时接口 `api.runtime.config.current()` 的自身 `api.id` 条目 `plugins.entries[id].config.dataDirectory` 读取，不使用注册时的静态配置快照，也不猜测宿主目录。目录和配置可在线准备，不因准备目录停止或重启 Gateway；MCP 连接使用已展开配置，不把占位符原样交给子进程，无需运行时补丁。
-两个服务共用目录选择规则：显式 `MCP_APP_DATA_DIR` 优先，其次使用 `PLUGIN_DATA`。两者都缺少时明确拒绝启动；独立运行必须配置绝对数据目录。原生文件操作会校验当前有效 MCP 启动定义及其最终目录与 SDK 配置一致，不把 MCP 名字或插件归属元数据当作权限证明。Univer 和 Perspective 保存 `documents.sqlite`；Univer 源文件备份保存在自身目录的 `backups/`。这里保存应用文档，不保存聊天、模型凭据或原生执行状态。
+三个扩展在 MCP 清单中用 `env.PLUGIN_DATA: "${PLUGIN_DATA}"` 声明持久目录需求。接入方通过自己的插件数据 SDK 准备目录，使用公开配置把同一绝对目录提供给 MCP 子进程的 `PLUGIN_DATA` 和原生扩展的 `config.dataDirectory`。原生代码从公开实时接口 `api.runtime.config.current()` 的自身 `api.id` 条目 `plugins.entries[id].config.dataDirectory` 读取，不使用注册时的静态配置快照，也不猜测宿主目录。目录和配置可在线准备，不因准备目录停止或重启 Gateway；MCP 连接使用已展开配置，不把占位符原样交给子进程，无需运行时补丁。
+三个服务共用目录选择规则：显式 `MCP_APP_DATA_DIR` 优先，其次使用 `PLUGIN_DATA`。两者都缺少时明确拒绝启动；独立运行必须配置绝对数据目录。原生文件操作会校验当前有效 MCP 启动定义及其最终目录与 SDK 配置一致，不把 MCP 名字或插件归属元数据当作权限证明。Univer 和 Perspective 保存 `documents.sqlite`，Knowledge Wiki 保存 `knowledge.sqlite` 与原件对象；Univer 源文件备份保存在自身目录的 `backups/`。这里保存应用文档，不保存聊天、模型凭据或原生执行状态。
 文档库是当前用户的跨会话文件集合，并非当前对话的消息列表。
 
-本次按新的持久目录契约接入，不兼容旧默认目录，也不自动读取、复制或删除旧文件。接入方需要给当前 MCP 服务提供正确的插件专属数据根。
+本次按新的持久目录契约接入，不兼容旧默认目录，也不自动读取、复制或删除旧文件。接入方需要给当前 MCP 服务提供正确的插件专属数据根。原件通过当前授权的资源引用交给宿主只读预览，插件不生成预览磁盘副本，正式原件始终归插件持久目录管理。
 
 保存使用 SQLite 原子更新和 revision 比较；不同窗口或模型的旧版本保存会被拒绝，
 不会覆盖较新数据。遇到冲突，先复制/导出尚未保存的内容，再按重新读取。
@@ -32,17 +32,17 @@ Perspective 的全部持久化入口先在离线 Worker 中建立真实引擎视
 
 ## 离线与隔离
 
-两个应用都通过标准 MCP Apps `ui://` 和 AppBridge 交互。各应用按实际能力声明文件、手动或工具结果入口。
+三个应用都通过标准 MCP Apps `ui://` 和 AppBridge 交互。各应用按实际能力声明文件、手动或工具结果入口。
 
-应用的 JS、CSS、WASM 和字体均随交付包提供。`shared/assets.ts` 核对完整性，再通过同一 `ui://` 资源接口返回页面。Univer 和 Perspective 的 WASM 界面由 MCP 进程中的受限回环服务提供。它监听随机端口，并检查 Host、请求方法和随机路径。资源声明只放行该本机 frame origin。
+应用的 JS、CSS、WASM 和字体均随交付包提供。`shared/assets.ts` 核对完整性，再通过同一 `ui://` 资源接口返回页面。Knowledge Wiki 直接交付内嵌页面，使用禁止外部网络的 CSP。Univer 和 Perspective 的 WASM 界面由 MCP 进程中的受限回环服务提供。它监听随机端口，并检查 Host、请求方法和随机路径。资源声明只放行该本机 frame origin。
 该页面自己的 CSP 只允许内嵌脚本、Blob 模块/Worker 和 WASM，禁止网络连接和表单提交。
 外层桥只在确切的父窗口与该编辑 frame 之间转发 JSON-RPC，不改变 OpenClaw 的 CSP。
 原生 opaque 内容的后代 frame 同样具有 opaque origin，因此 App 内部 relay 允许该
 精确子窗口的 `null` origin，并使用 opaque receiver 必需的通配 target；宿主通道保持精确 origin。
-进程退出后表格应用的本机静态服务关闭。
+进程退出后表格应用的本机静态服务关闭。Knowledge Wiki 已交付的页面独立于静态服务，后续业务调用仍需当前授权的 MCP 连接。
 发布本机资源 origin 前筛选浏览器禁用端口，关闭不合适的监听后有界重试；不会重放创建或保存工具。
 
-需要向聊天分享状态的应用共用 `shared/app-context.ts`。后台摘要和主动分享使用同一发布通道，发送前等待宿主确认。Univer 和 Perspective 同步当前表格或分析状态。
+需要向聊天分享状态的应用共用 `shared/app-context.ts`。后台摘要和主动分享使用同一发布通道，发送前等待宿主确认。Univer 和 Perspective 同步当前表格或分析状态。Knowledge Wiki 只会准备用户明确分享过的文章或来源引用。
 上下文同步、文件操作和保存各有各的确认。同步被拒绝时，当前文件状态继续由应用自己的业务操作管理。
 本地文件仅通过用户选择、原生会话授权的文件资源或模型明确传入的数据进入工具，不开放任意本机文件路径读取。
 外部网络受 CSP 阻止不等于所有上游功能都可离线，未支持的地图/外链不应作为市场能力宣传。

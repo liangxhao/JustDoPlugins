@@ -11,18 +11,25 @@
 | [Skills 技能](plugins/skills/README.md) | 独立技能的目录约定，当前暂无实现 |
 | [MCP Servers 独立服务](plugins/mcp-servers/README.md) | 独立 MCP 服务的目录约定，当前暂无实现 |
 | [Hooks 事件钩子](plugins/hooks/README.md) | 独立钩子的目录约定，当前暂无实现 |
-| [扩展安装与使用](guides/install-and-use.md) | 当前两个扩展的安装、启停、打开应用与本地文档 |
+| [扩展安装与使用](guides/install-and-use.md) | 扩展的安装、启停、打开应用与本地文档 |
 | [Univer](plugins/extensions/univer/README.md) | 表格编辑、文件预览、源文件保存、MCP 工具与限制 |
 | [Perspective](plugins/extensions/perspective/README.md) | 数据导入、分析视图、MCP 工具与限制 |
+| [Knowledge Wiki](plugins/extensions/knowledge-wiki/README.md) | 资料归档、固定整理批次、知识版本、引用检索与图谱 |
 
 ## 开发与交付
+
+总体设计：[个人领域知识库扩展方案](development/knowledge-wiki-design.md)；当前实现能力与限制以插件详细说明为准。
+
+场景补充：[知识组织、查询与跨插件协作](development/knowledge-wiki-scenarios.md)，明确Wiki核心流程、证据包和下游职责。
+
+对标记录：[Knowledge Wiki 业界对标与验收](development/knowledge-wiki-benchmark.md)，列出核验来源、实际差距、实现目标与验证边界。
 
 | 文档                                                         | 内容                                                 |
 | ------------------------------------------------------------ | ---------------------------------------------------- |
 | [开发指南](development/README.md)                            | 环境、SDK、目录职责、开发命令、分支和新增插件        |
 | [MCP App 开发与宿主接入](development/mcp-app-development.md) | 必需与可选能力、身份来源、共享标题栏、稳定回执和恢复 |
 | [MCP App 接入 checklist](development/mcp-app-checklist.md)   | 必需项、按需功能及真实宿主交付验收                   |
-| [MCP App 能力审查与接口约定](development/app-capabilities.md) | 两个插件的补齐项、当前内容接口、连续修改及接入边界 |
+| [MCP App 能力审查与接口约定](development/app-capabilities.md) | Univer 与 Perspective 的补齐项、当前内容接口、连续修改及接入边界 |
 | [实时文档准备与模型切换接入](development/live-editor-lifecycle.md) | 共用本地准备协议、当前原生依赖、宿主职责及模型切换回归用例 |
 | [App 插件与 SDK 开发](development/app-plugin-development.md) | SDK 分工、清单与入口、Main/Browser 生命周期、信任与验证边界 |
 | [桌面伴随插件的独立构建](development/desktop-companion-builds.md) | 独立协议的发现、工具准备、构建回执、打包与验证限制 |

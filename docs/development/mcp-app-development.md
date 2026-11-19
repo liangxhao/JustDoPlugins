@@ -2,7 +2,7 @@
 
 本指南用于开发需要交互界面的 OpenClaw 扩展，重点是让界面在宿主中正确显示，并保留可信的应用身份、会话归属和打开来源。普通工具、Hook 或 Skill 插件无需实现 MCP App。
 
-开发环境沿用[开发指南](README.md)，使用匹配所选能力的 OpenClaw 公开 SDK，具体兼容约束见各插件说明。MCP Apps SDK 版本由根目录 `package.json` 和锁文件确定。完成实现后使用[接入 checklist](mcp-app-checklist.md)逐项验收。
+开发环境沿用[开发指南](README.md)，使用匹配所选能力的 OpenClaw 公开 SDK；包含 Knowledge Wiki 原生工具 v2 上下文的当前全仓验证使用 2026.10.7，具体兼容约束见各插件说明。MCP Apps SDK 版本由根目录 `package.json` 和锁文件确定。完成实现后使用[接入 checklist](mcp-app-checklist.md)逐项验收。
 
 ## 1 先确定需要的能力
 
@@ -353,6 +353,8 @@ const app = new App(
 使用现有构建流程将 JS、CSS、WASM、Worker、字体及许可材料打入交付包。`shared/assets.ts` 校验完整性并返回标准 MCP App UI 资源。可在原生单资源容量及 CSP 允许时交付自包含 HTML。需要 WASM 或超出容量时，使用小型 UI wrapper 引用受限的本机资源。工具结果只携带界面所需的数据或引用。
 
 若需要 loopback 服务，只监听 `127.0.0.1`，限制 Host、精确路径和请求方法，不提供任意文件、配置读取或代理。发布 URL 和 CSP 前检查端口是否被 Chromium/WHATWG 禁止，例如 `6000`；操作系统分配成功不保证浏览器能访问。`shared/assets.ts` 通过 `shared/loopback.ts` 筛选随机端口，被禁止时先关闭再重新分配，最多 32 次；不会为此重放业务工具。
+
+轻量内容 App 可通过 `serveEditor(directory, { fitContainer: true })` 让内层页面跟随实际分配高度，避免沿用工作簿的固定初始高度；未传选项的既有编辑器保留原行为。此选项只改变插件自身资源包装的尺寸，不推断宿主展示位置或调整业务状态。
 
 资源 `_meta.ui.csp` 仅放行实际需要的本机资源、frame 和连接来源。使用标准 AppBridge 保持宿主来源检查；自建内层 iframe relay 时核对确切 WindowProxy 和消息格式。opaque sandbox 必需的通配 target 只适用于已绑定的父子窗口，不能放宽为接受任意窗口消息。不要通过关闭沙箱或扩大公网 CSP 修复白屏。
 

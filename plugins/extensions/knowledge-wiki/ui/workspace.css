@@ -1,0 +1,61 @@
+[data-app-content].wiki-workspace-layout { --wiki-content-inset:4px; }
+.wiki-workspace {
+  display:grid; flex:1; min-width:0; min-height:0; position:relative; overflow:hidden;
+  grid-template-columns:var(--workspace-catalog-width,240px) var(--workspace-divider) minmax(var(--workspace-center-min),1fr) var(--workspace-divider) var(--workspace-detail-width,340px);
+  border:1px solid var(--line); border-radius:8px; background:var(--surface);
+}
+.wiki-workspace[data-catalog-open=false] { grid-template-columns:36px 0 minmax(var(--workspace-center-min),1fr) var(--workspace-divider) var(--workspace-detail-width,340px); }
+.wiki-workspace[data-detail-open=false] { grid-template-columns:var(--workspace-catalog-width,240px) var(--workspace-divider) minmax(var(--workspace-center-min),1fr) 0 0; }
+.wiki-workspace[data-catalog-open=false][data-detail-open=false] { grid-template-columns:36px 0 minmax(var(--workspace-center-min),1fr) 0 0; }
+.wiki-workspace-catalog { grid-column:1; }
+.wiki-workspace-center { grid-column:3; }
+.wiki-workspace-detail { grid-column:5; }
+.wiki-workspace-catalog,.wiki-workspace-center,.wiki-workspace-detail { min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:var(--surface); }
+.wiki-workspace-panel-header { display:flex; align-items:center; gap:8px; min-height:38px; padding:4px 8px 4px 9px; border-bottom:1px solid var(--line); flex:none; }
+.wiki-workspace-heading { flex:1; min-width:0; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:650; color:var(--muted); }
+.wiki-workspace-detail-heading { flex:1; min-width:0; }
+.wiki-workspace-catalog .wiki-workspace-panel-header { padding-inline-end:6px; gap:4px; }
+.wiki-workspace-panel-header .tool,.wiki-workspace .wiki-graph-heading .tool { height:28px; min-width:28px; }
+.wiki-workspace[data-catalog-open=false] .wiki-workspace-catalog .wiki-workspace-panel-header { padding:4px 2px; border-bottom:0; }
+.workspace-detail-close svg { transform:rotate(180deg); }
+.wiki-workspace-catalog-content,.wiki-workspace-detail-content { --wiki-content-inset:8px; flex:1; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; padding:var(--wiki-content-inset) 9px; }
+.wiki-workspace-detail-content,.wiki-compact-reading { overflow-anchor:none; }
+.wiki-workspace-center-content { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
+.wiki-workspace-divider { width:var(--workspace-divider); min-height:0; cursor:col-resize; touch-action:none; user-select:none; position:relative; z-index:3; }
+.wiki-workspace-divider::before { content:''; position:absolute; inset-block:0; inset-inline-start:50%; width:1px; background:var(--line); pointer-events:none; }
+.wiki-workspace-divider::after { content:''; position:absolute; inset:0 -3px; }
+.wiki-workspace-divider[data-workspace-resize=catalog] { grid-column:2; }
+.wiki-workspace-divider[data-workspace-resize=detail] { grid-column:4; }
+.wiki-workspace-divider:hover,.wiki-workspace-divider:focus-visible { background:var(--tint); outline:0; }
+.wiki-workspace-divider:hover::before,.wiki-workspace-divider:focus-visible::before { background:var(--accent); }
+.wiki-workspace-divider:focus-visible::after { border:1px solid var(--accent); border-radius:2px; }
+.wiki-workspace.workspace-resizing { cursor:col-resize; user-select:none; }
+.wiki-workspace.workspace-resizing .wiki-workspace-center-content,.wiki-workspace.workspace-resizing .wiki-workspace-detail-content { pointer-events:none; }
+.wiki-workspace[data-mode=drawer] { grid-template-columns:var(--workspace-catalog-width,240px) var(--workspace-divider) minmax(0,1fr); }
+.wiki-workspace[data-mode=drawer][data-catalog-open=false] { grid-template-columns:36px 0 minmax(0,1fr); }
+.wiki-workspace[data-mode=drawer] .wiki-workspace-detail { position:absolute; inset-block:0; inset-inline-end:0; width:var(--workspace-detail-width,340px); z-index:5; box-shadow:-12px 0 35px #11182724; }
+.wiki-workspace[data-mode=drawer] .wiki-workspace-divider[data-workspace-resize=detail] { position:absolute; inset-block:0; inset-inline-end:var(--workspace-detail-width,340px); z-index:6; }
+.graph-view-host { display:flex; flex:1; min-height:0; flex-direction:column; }
+.wiki-workspace .graph-view,.wiki-workspace .graph-panel { min-height:0; }
+.wiki-workspace .graph-panel { border:0; border-radius:0; box-shadow:none; }
+.wiki-workspace .graph-panel>.graph { flex:1; min-height:0; }
+.wiki-workspace .reader:not(.source-reader-view) { padding:12px; margin:0; }
+.wiki-workspace .reader-heading { gap:5px; }
+.wiki-workspace .reader-actions { gap:3px; }
+.wiki-workspace .row { padding:8px; gap:6px; }
+.wiki-workspace .row .meta { white-space:nowrap; }
+.wiki-catalog-header-content { display:flex; flex:1; min-width:0; align-items:center; gap:6px; }
+.wiki-catalog-header-count { margin-inline-start:auto; white-space:nowrap; }
+.wiki-catalog-tabs { display:flex; gap:3px; }
+.wiki-catalog-tabs button { min-height:27px; padding:3px 8px; white-space:nowrap; color:var(--muted); background:transparent; }
+.wiki-catalog-tabs button:hover { background:var(--graph); }
+.wiki-catalog-tabs button[aria-pressed=true] { color:var(--accent); background:var(--tint); }
+.wiki-workspace .row[aria-current=true] { background:var(--tint); border-color:var(--accent); }
+.wiki-graph-heading { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; padding:4px 10px 4px 14px; min-height:42px; border-bottom:1px solid var(--line); }
+.wiki-workspace .wiki-graph-heading { min-height:38px; padding-inline-start:9px; }
+.wiki-graph-heading h2 { font-size:14px; margin:0; }
+.wiki-graph-heading .tool { margin-inline-start:auto; }
+.wiki-graph-options { flex:none; position:relative; z-index:3; background:var(--surface); }
+.wiki-workspace .graph-explorer-controls { flex-wrap:nowrap; }
+.compact-graph-options { position:absolute; inset-inline:10px; inset-block-start:35px; border:1px solid var(--line); border-radius:9px; }
+.graph-filter-empty { position:absolute; inset:48% 12px auto; text-align:center; pointer-events:none; }

@@ -121,6 +121,19 @@ for (const name of apps) {
           const fixture = await open(html);
           try {
             await verifyAppContract(fixture.page, fixture.frame);
+            if (name === 'knowledge-wiki') {
+              assert.deepEqual(content._meta.ui.csp, {
+                connectDomains: [], resourceDomains: [], frameDomains: [],
+              });
+              assert.equal(fixture.frame.url(), new URL('/wrapper', fixture.page.url()).href);
+              assert.equal(await fixture.frame.evaluate(async () => {
+                const blocked = new Promise(resolve => {
+                  document.addEventListener('securitypolicyviolation', event =>
+                    resolve(event.effectiveDirective), { once: true });
+                });
+                return await fetch('/tool').then(() => 'allowed', () => blocked);
+              }), 'connect-src');
+            }
             assert.deepEqual(fixture.errors, []);
           } finally {
             await fixture.close();

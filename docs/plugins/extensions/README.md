@@ -1,11 +1,12 @@
 # Extensions 原生扩展
 
-本目录收录通过 OpenClaw 原生扩展机制安装的插件。当前两个扩展均附带 stdio MCP 服务及 MCP App，这些能力随扩展维护。下表描述当前实现的范围，宿主内集成仍需在匹配版本中按开发文档验收。
+本目录收录通过 OpenClaw 原生扩展机制安装的插件。当前扩展均附带 stdio MCP 服务及 MCP App，这些能力随扩展维护。下表描述当前实现的范围，宿主内集成仍需在匹配版本中按开发文档验收。
 
 | 插件                                 | 扩展 ID           | MCP 服务      | 版本  | 用途                           |
 | ------------------------------------ | ----------------- | ------------- | ----- | ------------------------------ |
 | [Univer](univer/README.md)           | `univer-app`      | `univer`      | 0.1.0 | 离线表格、agent 样式与结构操作、文件预览及源文件写回 |
 | [Perspective](perspective/README.md) | `perspective-app` | `perspective` | 0.1.0 | 14 种离线视图、多面板与点击联动；[覆盖边界](perspective/README.md#图表覆盖与上游边界) |
+| [Knowledge Wiki](knowledge-wiki/README.md) | `knowledge-wiki-app` | `knowledge-wiki` | 0.3.0 | 文件归档与提取、知识审核、正文反链与断链检查、图谱工作台 |
 
 ## 能力对比
 
@@ -27,6 +28,8 @@
 具体容量、格式兼容性、MCP 工具和未支持能力见各插件详细文档，不能将上游产品的全部能力视为本扩展已经支持。
 两层接口及补齐范围见[能力审查](../../development/app-capabilities.md)。
 
+Knowledge Wiki 使用独立知识存储与工具，不属于上述工作簿接口：支持授权工作区下载导入、有限格式提取、固定整理批次、知识候选/CAS提交、本地字面检索与图谱。复杂格式、容量、证据与实际接入限制见其[唯一详细说明](knowledge-wiki/README.md)。
+
 ## 后续开发方向
 
 新增 MCP App 优先复用可嵌入的前端组件；具体验证项、条件候选和暂缓专项见[后续计划与调研](../../plans/README.md)。需要原生集成或 App 的实现归入 extensions，独立服务归入 mcp-servers；候选完成实际开发和相应验收后再加入本列表。
@@ -37,6 +40,7 @@
 | ----------- | ---------------------- | ------------------------------------ |
 | Univer      | `plugins/extensions/univer/`      | `dist/plugins/extensions/univer/`               |
 | Perspective | `plugins/extensions/perspective/` | `dist/plugins/extensions/perspective/`          |
+| Knowledge Wiki | `plugins/extensions/knowledge-wiki/` | `dist/plugins/extensions/knowledge-wiki/` |
 
 压缩包与 `SHA256SUMS` 位于 `dist/archives/extensions/`，版本来自插件包信息。
 安装方式见[安装与使用](../../guides/install-and-use.md)，交付流程见[离线构建与交付](../../development/offline-delivery.md)。全部类型见[插件分类与列表](../README.md)。

@@ -1,0 +1,7 @@
+.wiki-inline-image {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+  vertical-align: middle;
+}

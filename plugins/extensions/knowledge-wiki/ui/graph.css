@@ -1,0 +1,72 @@
+.graph {
+  --graph-surface:#f8fafc;
+  --graph-page:#6798df;
+  --graph-source:#e5a267;
+  --graph-ink:#334155;
+  --graph-edge:#a6b6cb;
+  background:var(--graph-surface);
+}
+:root[data-theme=dark] .graph {
+  --graph-surface:#18212e;
+  --graph-page:#81a9eb;
+  --graph-source:#e6b181;
+  --graph-ink:#dbe4f0;
+  --graph-edge:#657992;
+}
+.graph-canvas { height:100%; }
+.graph-canvas > svg { display:block; width:100%; height:100%; touch-action:pan-y; }
+.graph-controls {
+  position:absolute; inset-block-end:8px; inset-inline-end:8px; display:flex; gap:2px; padding:2px;
+  border:1px solid var(--line); border-radius:8px; background:var(--surface);
+}
+.graph-controls .tool { width:24px; height:24px; min-width:0; padding:0; border-radius:5px; }
+.graph-controls .tool > svg { width:16px; height:16px; }
+.graph-controls .tool:focus-visible { outline-offset:-2px; }
+@media (pointer:coarse) {
+  .graph-controls .tool { width:30px; height:30px; }
+}
+.graph .graph-node .graph-mark { fill:var(--graph-page); stroke:var(--graph-surface); stroke-width:2; }
+.graph .graph-node.source .graph-mark { fill:var(--graph-source); }
+.graph .graph-node .graph-halo { stroke:transparent; fill:none; filter:none; }
+.graph .graph-node.selected .graph-halo,
+.graph .graph-node.highlighted .graph-halo,
+.graph .graph-node:focus-visible .graph-halo { stroke:var(--graph-page); filter:none; }
+.graph .graph-node.source.selected .graph-halo,
+.graph .graph-node.source.highlighted .graph-halo,
+.graph .graph-node.source:focus-visible .graph-halo { stroke:var(--graph-source); }
+.graph .graph-node:focus { outline:none; }
+.graph .graph-node:focus-visible .graph-halo { stroke-dasharray:2 2; }
+.graph .graph-node.muted { opacity:.5; }
+.graph .graph-node text { fill:var(--graph-ink); stroke:var(--graph-surface); font-weight:500; }
+.graph .graph-node .graph-label-background { fill:var(--surface); stroke:var(--line); stroke-width:1; }
+.graph .graph-node .graph-label text { stroke:var(--graph-surface); stroke-width:3px; }
+.graph .graph-node .graph-label.emphasized text { stroke:none; }
+.graph .graph-edge { stroke:var(--graph-edge); stroke-width:1; opacity:.45; }
+.graph .graph-edge.related { stroke-dasharray:4 5; }
+.graph .graph-edge.supports { stroke:#6ca99b; stroke-width:1.3; }
+.graph .graph-edge.contradicts { stroke:#c18896; stroke-width:1.3; stroke-dasharray:5 4; }
+.graph .graph-edge.active { stroke:var(--graph-page); stroke-width:1.7; opacity:.85; }
+.graph .graph-edge.muted { opacity:.1; }
+.graph .graph-key-page:before { background:var(--graph-page); }
+.graph .graph-key-source:before { background:var(--graph-source); }
+.graph .graph-node .graph-label-leader { stroke:var(--graph-edge); stroke-width:1; stroke-dasharray:3 3; fill:none; opacity:.8; pointer-events:none; }
+.graph [data-tone="type-overview"] { --node-tone:#cc963e; }
+.graph [data-tone="type-entity"] { --node-tone:var(--graph-page); }
+.graph [data-tone="type-other"] { --node-tone:#899ebd; }
+.graph [data-tone="type-concept"] { --node-tone:#a084e2; }
+.graph [data-tone="type-synthesis"] { --node-tone:#65a898; }
+.graph [data-tone="type-source"] { --node-tone:var(--graph-source); }
+.graph [data-tone="community-0"] { --node-tone:#5793d9; }
+.graph [data-tone="community-1"] { --node-tone:#b282db; }
+.graph [data-tone="community-2"] { --node-tone:#66aa97; }
+.graph [data-tone="community-3"] { --node-tone:#e0a05a; }
+.graph [data-tone="community-4"] { --node-tone:#d47e9b; }
+.graph [data-tone="community-5"] { --node-tone:#839c53; }
+.graph [data-tone="community-6"] { --node-tone:#8895e2; }
+.graph [data-tone="community-7"] { --node-tone:#60a7ba; }
+.graph .graph-node[data-tone] .graph-mark { fill:var(--node-tone); }
+.graph .graph-node[data-tone]:is(.selected,.highlighted,:focus-visible) .graph-halo { stroke:var(--node-tone); }
+.graph .graph-node.insight-mark { opacity:1; }
+.graph .graph-node.insight-mark .graph-halo { stroke:var(--accent); stroke-width:2; stroke-dasharray:3 2; }
+.graph-key-panel { max-height:min(270px,36dvh); overflow:auto; }
+.graph-node-key::before { content:''; display:inline-block; width:8px; height:8px; margin-inline-end:6px; border-radius:50%; background:var(--node-tone); }

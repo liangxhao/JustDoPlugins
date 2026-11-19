@@ -1,0 +1,23 @@
+{
+  "id": "knowledge-wiki-app",
+  "name": "Knowledge Wiki",
+  "version": "0.3.0",
+  "description": "Local source archives, versioned Wiki knowledge, retrieval and relationship graphs.",
+  "enabledByDefault": false,
+  "categories": ["productivity"],
+  "skills": ["./skills"],
+  "contracts": { "tools": ["knowledge_import_download", "knowledge_source_file"] },
+  "mcpServers": {
+    "knowledge-wiki": { "command": "node", "args": ["./dist/server.cjs"], "env": { "PLUGIN_DATA": "${PLUGIN_DATA}" } }
+  },
+  "configSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "dataDirectory": {
+        "type": "string", "minLength": 1, "maxLength": 4096,
+        "pattern": "^(?:[A-Za-z]:[\\\\/]|/|\\\\\\\\)",
+        "description": "Absolute persistent directory supplied by the host plugin data SDK."
+      }
+    }
+  }
+}

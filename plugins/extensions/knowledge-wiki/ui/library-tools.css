@@ -1,0 +1,24 @@
+.health-filter[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--tint);
+}
+
+.health-finding-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.health-finding-heading h3,
+.health-handoff-status {
+  margin: 0;
+}
+
+.health-handoff {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+}

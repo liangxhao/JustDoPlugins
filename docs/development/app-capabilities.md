@@ -106,8 +106,8 @@ snapshot；只有已经初始化的文档库返回 `status: no-target`，加载�
 
 这只是模型切换接入基础：两插件所有 apply 仍需原生 MCP 预检，save、部分 inspect 和文档库
 也有原生依赖，静态服务仍随 MCP 进程退出。不能把本地准备通过写成完整模型切换已支持。
-接入方能够在兼容模型之间保留同一原生会话、视图和 MCP 运行时时，Univer 和 Perspective
-可继续沿同一 AppBridge 分享已选内容。待消费的上下文由下一条模型请求
+接入方能够在兼容模型之间保留同一原生会话、视图和 MCP 运行时时，Univer、Perspective 和
+Knowledge Wiki 可继续沿同一 AppBridge 分享已选内容。待消费的上下文由下一条模型请求
 使用一次；后续工具仍按当前的原生策略和审批执行。
 协议、职责分工及可执行/待接入用例见[实时文档准备与模型切换接入](live-editor-lifecycle.md)。
 
