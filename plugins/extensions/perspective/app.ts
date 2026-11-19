@@ -366,10 +366,15 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
         return { blob: base64FromBytes(new Uint8Array(output)), extension: 'arrow', mimeType: 'application/vnd.apache.arrow.file' };
       }
       const rows = await view.to_json() as Record<string, unknown>[];
-      const columns = Array.from(new Set(rows.flatMap(row => Object.keys(row))));
+      const headers = rows.length ? [] : (await view.column_paths()).at(-1) ?? [];
+      const columns = (rows.length
+        ? Array.from(new Set(rows.flatMap(row => Object.keys(row))))
+        : headers.length ? headers.map(String)
+          : activeAnalysisConfig(data, panel).columns ?? Object.keys(await view.schema()))
+        .filter((name): name is string => typeof name === 'string');
       let output: { text: string; extension: string; mimeType: string };
       if (format === 'json') output = { text: JSON.stringify(rows, null, 2), extension: 'json', mimeType: 'application/json' };
-      else if (format === 'ndjson') output = { text: rows.map(row => JSON.stringify(row)).join('\n'), extension: 'ndjson', mimeType: 'application/x-ndjson' };
+      else if (format === 'ndjson') output = { text: rows.map(row => JSON.stringify(row)).join('\n') + '\n', extension: 'ndjson', mimeType: 'application/x-ndjson' };
       else if (format === 'html') {
         const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
         output = { text: `<!doctype html><meta charset="utf-8"><title>Analysis</title><table><thead><tr>${columns.map(name => `<th>${escape(name)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${columns.map(name => `<td>${escape(typeof row[name] === 'object' ? JSON.stringify(row[name]) : row[name])}</td>`).join('')}</tr>`).join('')}</tbody></table>`, extension: 'html', mimeType: 'text/html' };

@@ -6,7 +6,7 @@ import ExcelJS from 'exceljs';
 import { spreadsheetFixture } from './xlsx-fixture.mjs';
 
 const output = await build({
-  entryPoints: ['plugins/extensions/univer/xlsx.ts'],
+  stdin: { contents: "export * from './plugins/extensions/univer/xlsx'; export { createWorkbook } from './shared/contracts';", resolveDir: process.cwd(), loader: 'ts' },
   bundle: true,
   platform: 'node',
   format: 'cjs',
@@ -19,7 +19,18 @@ new Function('require', 'module', 'exports', output.outputFiles[0].text)(
   compiled,
   compiled.exports,
 );
-const { importXlsx, exportXlsx, validateXlsxArchive } = compiled.exports;
+const { importXlsx, exportXlsx, validateXlsxArchive, createWorkbook } = compiled.exports;
+
+test('generated workbook titles retain their identity while worksheet names remain exportable', async () => {
+  for (const title of ['预算[2026]:汇总', "'引用标题'", 'History', '*?:[]/', 'a'.repeat(30) + "'尾部"]) {
+    const data = createWorkbook(title, ['Item'], [['Fixture']]);
+    assert.equal(data.name, title);
+    const bytes = await exportXlsx(data);
+    const restored = await importXlsx(bytes, 'Restored.xlsx');
+    assert.equal(restored.sheets[restored.sheetOrder[0]].cellData[1][0].v, 'Fixture');
+    assert.equal(restored.sheets[restored.sheetOrder[0]].name, data.sheets.sheet1.name);
+  }
+});
 
 test('real XLSX preserves sheets, formulas, cached values, merges, styles, sizes and dates', async () => {
   for (const date1904 of [false, true]) {

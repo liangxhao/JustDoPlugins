@@ -80,7 +80,9 @@ Perspective 的 patch 支持 `{ "panelId": "overview", "config": { "group_by": [
 
 ### 文档库状态
 
-手动入口首页提供文字新建、导入、格式说明和文档搜索。无当前文档时标题只读，保存、导出和重读禁用。返回文档库时清除上下文的活动目标，发送 `{ app, screen: 'library', activeDocument: null }`。后台摘要合并最新请求，和显式 prepare 共用串行发送通道；请求代次让迟到的旧描述失效。该信息仍只是上下文，不能充当宿主授权。
+手动入口首页提供文字新建、导入、格式说明和文档搜索。无当前文档时标题只读，保存、导出和重读禁用。回到已初始化的文档库时，App 通过 `updateModelContext` 发送显式空内容 `{ content: [] }`，清除该视图的旧文档上下文。后台摘要合并最新请求，与显式准备共用串行发送通道，请求代次让迟到的旧描述失效。上下文仍须与宿主的目标授权分别核验。
+
+Univer 与 Perspective 的文档库按最近修改顺序分页，每页最多 100 份，首页可继续加载更早的文档。搜索匹配当前已加载条目，尚有分页时界面明确标注该范围。`list_documents` 接受 `offset`、`limit`，返回 `documents`、`offset` 与 `hasMore`，调用方使用返回偏移加条目数继续读取。
 
 ### 当前结果查询
 
@@ -93,6 +95,8 @@ Perspective 的 patch 支持 `{ "panelId": "overview", "config": { "group_by": [
 
 宿主从 App 工具发现 `_meta['workspace/prepare-context'] === true` 的 `prepare_context`，通过当前桥调用并等待完成。它只提交输入、生成有界内容并同步上下文，不保存、不创建文档、不执行 MCP 业务工具，也不发送消息。
 
+已初始化的文档库没有活动文档。此时 `prepare_context` 发送 `{ content: [] }`，等待宿主确认已接受清空，再返回 `status: no-target` 和 `snapshot: null`。清空被拒绝或准备期间目标改变时，准备失败。
+
 缺少 text context 能力、当前编辑器未就绪、同步被拒绝、关闭或同步期间又发生手改时，准备失败。调用方保留原草稿并处理失败，不能把发出了异步通知视为准备完成。此 metadata 是可选集成约定，不是所有 MCP 客户端都会执行的行为。
 
 独立 `prepare_document` 不使用该原生上下文约定：提交输入后返回 `status: ready` 与有界
@@ -102,6 +106,9 @@ snapshot；只有已经初始化的文档库返回 `status: no-target`，加载�
 
 这只是模型切换接入基础：两插件所有 apply 仍需原生 MCP 预检，save、部分 inspect 和文档库
 也有原生依赖，静态服务仍随 MCP 进程退出。不能把本地准备通过写成完整模型切换已支持。
+接入方能够在兼容模型之间保留同一原生会话、视图和 MCP 运行时时，Univer 和 Perspective
+可继续沿同一 AppBridge 分享已选内容。待消费的上下文由下一条模型请求
+使用一次；后续工具仍按当前的原生策略和审批执行。
 协议、职责分工及可执行/待接入用例见[实时文档准备与模型切换接入](live-editor-lifecycle.md)。
 
 ## 恢复和集成边界

@@ -102,6 +102,32 @@ async function openDocument(f, name) {
 }
 
 for (const name of apps) {
+  test(`${name}: the initialized library acknowledges neutral send preparation`, { timeout: 120000 }, async () => {
+    const f = await fixture(name, 'legacy');
+    try {
+      const callPreparation = () => f.page.evaluate(() =>
+        globalThis.bridge.callTool({ name: 'prepare_context', arguments: {} }));
+      const initial = await callPreparation();
+      assert.deepEqual(initial.structuredContent, { prepared: true, status: 'no-target', snapshot: null });
+      assert.deepEqual((await f.page.evaluate(() => globalThis.context)).content, []);
+      await openDocument(f, name);
+      const prepared = await callPreparation();
+      assert.equal(prepared.structuredContent.prepared, true);
+      assert.ok(prepared.structuredContent.documentId);
+      assert.ok((await f.page.evaluate(() => globalThis.context)).content.length);
+      await f.frame.locator('[data-action="library"]').click();
+      await f.frame.locator('#library:not([hidden])').waitFor();
+      await f.frame.locator('.title:not(:disabled)').waitFor();
+      const returned = await callPreparation();
+      assert.deepEqual(returned.structuredContent, { prepared: true, status: 'no-target', snapshot: null });
+      assert.deepEqual((await f.page.evaluate(() => globalThis.context)).content, []);
+      await f.page.evaluate(() => { globalThis.fixtureGrants.modelContext = false; });
+      assert.equal((await callPreparation()).isError, true);
+      assert.deepEqual(f.errors, []);
+      assert.deepEqual(f.external, []);
+    } finally { await f.close(); }
+  });
+
   test(`${name}: negotiated local preparation preserves real unsaved content after native grants are revoked`, { timeout: 150000 }, async () => {
     const f = await fixture(name, 'snapshot');
     try {

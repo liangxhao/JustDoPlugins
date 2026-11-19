@@ -2,7 +2,7 @@
 
 本指南用于开发需要交互界面的 OpenClaw 扩展，重点是让界面在宿主中正确显示，并保留可信的应用身份、会话归属和打开来源。普通工具、Hook 或 Skill 插件无需实现 MCP App。
 
-开发环境沿用[开发指南](README.md)。本仓库匹配 OpenClaw 2026.10.4 公开 SDK，MCP Apps SDK 版本由根目录 `package.json` 和锁文件确定。完成实现后使用[接入 checklist](mcp-app-checklist.md)逐项验收。
+开发环境沿用[开发指南](README.md)，使用匹配所选能力的 OpenClaw 公开 SDK，具体兼容约束见各插件说明。MCP Apps SDK 版本由根目录 `package.json` 和锁文件确定。完成实现后使用[接入 checklist](mcp-app-checklist.md)逐项验收。
 
 ## 1 先确定需要的能力
 
@@ -15,10 +15,11 @@
 | 应用图标             | 按需             | 在工具或服务的 `icons` 中声明内嵌图片                          |
 | 单行共享标题栏       | 本仓 App 必需    | 协商 `ui/shared-header`，仅让自身顶部工具栏按尺寸避让         |
 | 文件预览             | 按需             | 声明 `file` 入口、支持的扩展名及文件访问约束                   |
-| 上下文同步与继续修改 | 按需             | 同步当前内容；读写指定实例时校验对象身份和内容代次             |
+| 对话上下文           | 按需             | 分享当前界面的有界摘要、选区或引用，等待宿主确认               |
+| 继续修改当前内容     | 按需             | 读写确切实例时校验对象身份、权限和内容代次                     |
 | 持久保存与重启恢复   | 按需             | 定义存储、冲突和恢复范围，不重放原业务调用                     |
 
-`_meta.ui`、标准 App 初始化和 AppBridge 属于 MCP Apps 接入。`_meta['openai/ui'].entrypoints` 是本指南使用的 OpenClaw 入口扩展。额外文件写回或内容关联适配需明确协议与支持版本，不能视为所有 MCP 客户端都会提供的能力。本指南只描述插件需要声明、处理和验证的部分。
+`_meta.ui`、标准 App 初始化和 AppBridge 属于 MCP Apps 接入。`_meta['openai/ui'].entrypoints` 是本指南使用的 OpenClaw 入口扩展。额外文件写回、原件预览或内容关联适配需明确协议与支持版本，不能视为所有 MCP 客户端都会提供的能力。本指南只描述插件需要声明、处理和验证的部分。
 
 仅需显示一段交互结果的插件，不必同时建设文档库、连续编辑、文件写回或历史版本系统。手动入口也可以是唯一的业务使用入口；其界面协议仍与聊天工具结果相同。
 
@@ -241,15 +242,17 @@ const icons = [
 
 此对象放入工具的 `_meta`，工具 schema 接受原生传入的 `file` 对象。原生文件入口传递文件名及视图绑定的 `openclaw-file://` 资源，由 App 通过标准桥读取，不能让 MCP 进程按任意路径打开本机文件。插件仅处理声明支持的文件类型与合法资源。
 
+插件还可按需请求宿主打开自身归档的原件。宿主通过 `experimental['ui/preview-resource'] = { version: 1 }` 公告能力。App 发送同名请求，参数为 `{ name, mimeType, sha256, resources: [{ uri, byteLength }] }`，按原始字节顺序提供最多四个 MCP 资源；单段最多 8 MiB，总计最多 32 MiB。宿主通过当前 App 视图读取资源，核对 URI、MIME、每段长度和完整哈希后用现有文件查看器打开。插件提供安全的文件名和资源引用，不提供本机路径，不将原件传入模型上下文。用户离开资料、切换归档版本或关闭 App 时取消尚未完成的请求。宿主未公告能力时，App 保持原有阅读功能。
+
 需要更大的快照或源文件写回时，可实现宿主支持的 `mcp-app-files.open.<serverName>` 和 `mcp-app-files.resource.<serverName>` 约定。它们是额外适配，不是所有 MCP App 的必需项。文件大小、格式、路径边界、视图权限、ETag 冲突、备份和写入回执由插件负责；源文件写回不等于通过保存对话框导出。
 
-### 上下文同步和当前内容修改
+### 对话上下文和当前内容修改
 
 需要模型理解 App 当前内容时，先检查宿主公告的 `updateModelContext` 能力，再同步有界内容或引用。同步成功不代表文件已经保存，也不会自动发起模型回复。App 发起后续消息时沿宿主确认与草稿流程，由用户发送。
 
-需要发送前取得未保存编辑时，按宿主支持的 App 工具约定声明 `_meta['workspace/prepare-context'] = true`，提交正在输入的文字、取得快照并等待同步完成；没有实现此可选约定，就不能承诺快速发送包含未保存内容。本仓库提供有界的身份、版本、选区及内容摘要，以及独立的当前实例查询、修改和本地保存接口；摘要不等于完整编辑快照。
+需要发送前确认当前界面状态时，复用 `shared/app-context.ts` 注册现有 App-only `prepare_context`。宿主通过 `_meta['workspace/prepare-context'] = true` 发现此可选能力。插件决定哪些状态可以分享，例如已提交的表格输入、仪表盘筛选或用户明确选择的资料引用。仅当本实例的同步收到宿主确认后才报告准备成功。明确无目标时可以返回 `no-target`，此前在同一实例发布过的旧目标应先清除。确认后目标已变化时报告失败，保留草稿。
 
-后台更新与显式准备共用串行通道，并淘汰旧异步描述；回到文档库时同步无活动目标，避免模型继续操作旧文档。当前实例保存仍需新的内容戳和唯一操作 ID，复用界面保存及冲突处理，不能从预览拼出完整内容覆盖保存。源文件写回沿原有审批流程，实时保存仅支持本地文档或明确副本。完整契约见[能力审查](app-capabilities.md)。
+同一 App 实例的后台更新、用户分享与发送前准备使用同一串行通道。关闭视图时取消仍在等待的发布，发布前后重验目标。主动分享的插件只准备用户已选择的引用。只有具备文档编辑能力的插件才需要提交当前输入并取得内容戳。当前实例保存仍需新的内容戳和唯一操作 ID，复用界面保存及冲突处理。源文件写回沿原有审批流程，实时保存仅支持本地文档或明确副本。完整契约见[能力审查](app-capabilities.md)。
 
 需要模型继续修改同一文档时，另行实现确切业务对象的读写工具：明确引用优先，其次使用宿主在发送时绑定的实例，歧义时询问；应用前核对内容代次，保留并行手改，一次修改尽量对应一次撤销。只有实际应用回执才能确认当前界面已更新；修改数据库成功不能直接证明未保存的界面内容已改变。不要为修改再创建重复编辑器，也不默认要求建设历史版本库。
 
@@ -347,7 +350,7 @@ const app = new App(
 
 ## 7 离线资源和交付
 
-使用现有构建流程将 JS、CSS、WASM、Worker、字体及许可材料打入交付包。原生 UI HTML 有容量限制，大编辑器可由小型 UI wrapper 引用受限的本机资源；不要把完整编辑器塞进工具结果或聊天上下文。当前两个插件通过 `shared/assets.ts` 提供本机静态页面。
+使用现有构建流程将 JS、CSS、WASM、Worker、字体及许可材料打入交付包。`shared/assets.ts` 校验完整性并返回标准 MCP App UI 资源。可在原生单资源容量及 CSP 允许时交付自包含 HTML。需要 WASM 或超出容量时，使用小型 UI wrapper 引用受限的本机资源。工具结果只携带界面所需的数据或引用。
 
 若需要 loopback 服务，只监听 `127.0.0.1`，限制 Host、精确路径和请求方法，不提供任意文件、配置读取或代理。发布 URL 和 CSP 前检查端口是否被 Chromium/WHATWG 禁止，例如 `6000`；操作系统分配成功不保证浏览器能访问。`shared/assets.ts` 通过 `shared/loopback.ts` 筛选随机端口，被禁止时先关闭再重新分配，最多 32 次；不会为此重放业务工具。
 
@@ -393,11 +396,13 @@ npm run pack:apps
 | `shared/server.ts`                    | MCP 工具 schema、global/file 元数据、UI resource、结构化结果和失败处理 |
 | `shared/ui.ts`                        | 标准 App 初始化、工具结果、资源读取、下载及可选上下文摘要              |
 | `shared/app-presentation.ts`          | 共享标题栏能力合并、尺寸校验与独立布局恢复 |
+| `shared/app-context.ts`               | 可选的 App-only 发送准备、串行上下文发布、确认与关闭处理 |
 | `shared/live-app.ts`                 | 标准 App snapshot/query/apply、发送前准备、内容戳及重复操作拒绝 |
 | `scripts/apps.mjs`                   | 仓库 App 注册发现、源码指纹与构建完整性检查 |
 | `tests/app-contract.test.mjs`         | 自动发现全部 App，以真实构建页面验证必需展示规范与反例拒绝 |
-| `shared/assets.ts`                    | 完整性核对、本机静态页面与内层 frame relay；端口约束见第 7 节          |
-| `plugins/extensions/univer/workspace-files.ts`   | 原生认证请求、会话与服务归属核对、文件授权和资源适配                   |
+| `shared/assets.ts`                    | 完整性核对、标准 UI 资源和受限回环资源策略 |
+| `shared/data-directory.ts`、`shared/native-data-directory.ts` | 显式持久目录、SDK 配置与当前 MCP 启动绑定一致性核对 |
+| `plugins/extensions/univer/workspace-files.ts`   | 原生认证请求、会话与服务启动绑定核对、文件授权和资源适配                   |
 | `tests/server.test.mjs`               | 真实 stdio 服务、元数据、资源及业务结果验证                            |
 | `tests/host.ts`、`tests/ui-smoke.mjs` | 独立 AppBridge 与真实浏览器验证                                        |
 
@@ -406,6 +411,6 @@ npm run pack:apps
 本仓库现有文档 ID、revision、当前实例 App 工具和标准初始化可作为对应职责的参考，不表示已实现上述可选历史内容回执适配。当前接口及恢复边界见[能力审查与接口约定](app-capabilities.md)。新增能力只在实际实现、目标版本与验证结果一致后写入插件详细说明。
 
 模型或 harness 变化可能撤销打开时的原生 App 交互授权，不能以 iframe 仍存在推断旧上下文、
-预检或保存仍可用。两个扩展共用的独立准备能力、可选 `workspace/live-editor` v1 协议、
+预检或保存仍可用。Univer 与 Perspective 共用的独立准备能力、可选 `workspace/live-editor` v1 协议、
 当前依赖及原生接入用例见[实时文档准备与模型切换接入](live-editor-lifecycle.md)。
 该基础不依赖特定接入方源码，也不代替来源准入、精确 run 绑定或资源生命周期实现。

@@ -1,6 +1,7 @@
 import type { App } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 
+import { registerAppContextPreparation } from './app-context';
 import { type AppDocument, boundedQueryResult } from './contracts';
 import {
   createLiveEditorProfile,
@@ -67,6 +68,10 @@ export function contextText(value: Record<string, unknown>) {
   });
 }
 
+function contextUpdate(value: Record<string, unknown> | null) {
+  return { content: value === null ? [] : [{ type: 'text' as const, text: contextText(value) }] };
+}
+
 /** Standard App tools. The authenticated host selects the admitted AppBridge instance. */
 export function registerLiveTools(
   app: App,
@@ -82,7 +87,7 @@ export function registerLiveTools(
     changed(): void;
     notice(text: string, error?: boolean): void;
     save?(mode: LiveSaveMode, beforeSave: () => Promise<void>): Promise<LiveSaveResult>;
-    syncContext?(value: Record<string, unknown>, unchanged: () => boolean): Promise<void>;
+    syncContext?(value: Record<string, unknown> | null, unchanged: () => boolean, signal?: AbortSignal): Promise<void>;
   },
 ) {
   const prefix = options.kind === 'univer' ? 'spreadsheet' : 'analysis';
@@ -108,6 +113,16 @@ export function registerLiveTools(
   const json = (state: LiveState, data: Record<string, unknown>) =>
     JSON.stringify({ title: state.title, data });
   const result = (value: Record<string, unknown>) => ({ content: [], structuredContent: value });
+  async function syncContext(value: Record<string, unknown> | null, unchanged: () => boolean, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (!unchanged())
+      throw new Error('CONFLICT: The editor changed before context synchronization. Prepare again.');
+    if (options.syncContext) await options.syncContext(value, unchanged, signal);
+    else await app.updateModelContext(contextUpdate(value));
+    signal?.throwIfAborted();
+    if (!unchanged())
+      throw new Error('CONFLICT: The editor changed during context synchronization. Prepare again.');
+  }
   async function snapshot() {
     await options.commit();
     const state = options.state();
@@ -146,7 +161,6 @@ export function registerLiveTools(
     schema: z.ZodObject,
     handler: (input: Record<string, unknown>) => Promise<ReturnType<typeof result>>,
     write = false,
-    meta?: Record<string, unknown>,
     lockInput = true,
   ) {
     app.registerTool(
@@ -155,7 +169,6 @@ export function registerLiveTools(
         description,
         inputSchema: schema,
         annotations: { ...annotations, readOnlyHint: !write },
-        ...(meta ? { _meta: meta } : {}),
       },
       async input => {
         try {
@@ -195,32 +208,27 @@ export function registerLiveTools(
       return result({ prepared: true, status: 'ready', snapshot: value });
     },
   );
-  tool(
-    'prepare_context',
-    'Commit active editing and wait for current document context to reach the conversation. Does not save or send a message.',
-    z.object({}).strict(),
-    async () => {
+  registerAppContextPreparation(
+    app,
+    'Commit active editing and synchronize the current document. An initialized document library clears the prior document context. Waits for host acknowledgement without saving or sending a message.',
+    signal => options.exclusive(async () => {
+      signal?.throwIfAborted();
       if (!app.getHostCapabilities()?.updateModelContext?.text)
         throw new Error('The host does not support text context updates.');
+      const target = options.target();
+      if (target === 'library') {
+        await syncContext(null, () => options.target() === 'library', signal);
+        return { prepared: true, status: 'no-target', snapshot: null };
+      }
+      if (target !== 'document') throw new Error('The current document is not ready.');
       const { value, state } = await snapshot();
-      if (!same(state))
-        throw new Error(
-          'CONFLICT: The editor changed before context synchronization. Prepare again.',
-        );
-      if (options.syncContext) await options.syncContext(value, () => same(state));
-      else await app.updateModelContext({ content: [{ type: 'text', text: contextText(value) }] });
-      if (!same(state))
-        throw new Error(
-          'CONFLICT: The editor changed during context synchronization. Prepare again.',
-        );
-      return result({
+      await syncContext(value, () => options.target() === 'document' && same(state), signal);
+      return {
         prepared: true,
         documentId: value.documentId,
         contentStamp: value.contentStamp,
-      });
-    },
-    false,
-    { 'workspace/prepare-context': true },
+      };
+    }, true),
   );
   const operationFields = {
     operationId: z.string().min(1).max(128),
@@ -319,7 +327,6 @@ export function registerLiveTools(
         }
       },
       true,
-      undefined,
       false,
     );
   }

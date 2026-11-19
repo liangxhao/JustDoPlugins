@@ -25,18 +25,24 @@ export async function verifySnapshotPreparation(page, frame, client, name) {
   const saved = (await client.callTool({ name: 'read_document', arguments: { id: before.documentId } })).structuredContent;
   await page.evaluate(() => { globalThis.originalLiveFrame = document.querySelector('iframe'); });
   await frame.locator('#editor').evaluate(element => { globalThis.originalLiveEditor = element.firstElementChild; });
-  await frame.locator('.title').fill('Negotiated unsaved draft');
   if (name === 'univer') {
+    await frame.locator('.title').fill('Negotiated unsaved draft');
     const nameBox = frame.locator('[data-u-comp="defined-name"] input');
     await nameBox.fill('B2');
     await nameBox.press('Enter');
     await page.keyboard.type('345');
   } else {
+    assert.equal(before.dirty, false, 'The source-table edit starts from a saved document');
     await frame.locator('perspective-viewer').evaluate(async element => {
       const table = await element.getTable();
       await table.update([{ __INDEX__: 0, 金额: 345 }]);
       await element.flush();
     });
+    // The viewer can finish rendering before the App receives its source-view
+    // update callback. Observe that acknowledgement before introducing a title
+    // edit, which would otherwise make the same status appear prematurely.
+    await frame.locator('#status').filter({ hasText: /^(?:未保存|Unsaved)$/ }).waitFor({ timeout: 5000 });
+    await frame.locator('.title').fill('Negotiated unsaved draft');
   }
   const queryInput = name === 'univer'
     ? { sheetId: 'sheet1', startRow: 1, startColumn: 1, rowCount: 1, columnCount: 1 }

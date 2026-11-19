@@ -50,6 +50,10 @@ test('Perspective parses local NDJSON, columns and JSON without losing string id
   assert.equal(ndjson.schema.count, 'integer');
   assert.deepEqual((await parseAnalysisInput({ format: 'columns', text: JSON.stringify({ id: ['001', '002'], count: [2, 3] }) })).rows, rows);
   assert.deepEqual((await parseAnalysisInput({ format: 'json', text: JSON.stringify(rows) })).rows, rows);
+  assert.deepEqual((await parseAnalysisInput({ format: 'tsv', text: 'City, State\nBoston, MA' })).rows,
+    [{ 'City, State': 'Boston, MA' }]);
+  assert.deepEqual((await parseAnalysisInput({ format: 'csv', text: 'Label\tCode\nNorth\t001' })).rows,
+    [{ 'Label\tCode': 'North\t001' }]);
   const blob = base64FromBytes(new TextEncoder().encode(JSON.stringify(rows)));
   assert.deepEqual((await parseAnalysisInput({ format: 'json', blob })).rows, rows);
   await assert.rejects(parseAnalysisInput({ format: 'ndjson', text: '{}\n\n{' }), /line 3/);

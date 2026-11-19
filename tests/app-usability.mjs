@@ -119,17 +119,11 @@ try {
       };
       const snapshot = () => read(`${prefix}_snapshot`);
       const readSaved = async id => (await call('read_document', { id })).structuredContent;
-      const modelContext = () => page.evaluate(() => {
-        const text = globalThis.context?.content?.find(item => item.type === 'text')?.text;
-        return text ? JSON.parse(text) : null;
-      });
-      const libraryContext = async () => {
-        const value = await eventually(modelContext, value => value?.screen === 'library' && value.activeDocument === null,
-          'The model must see the library with no active document');
-        assert.equal(value.documentId, undefined);
-        assert.equal(value.preview, undefined);
-        return value;
-      };
+      const libraryContext = () => eventually(
+        () => page.evaluate(() => globalThis.context),
+        value => Array.isArray(value?.content) && value.content.length === 0 && value.structuredContent === undefined,
+        'The document library must clear the prior document context',
+      );
       const openLibrary = async () => {
         await frame.locator('[data-action="library"]').click();
         await frame.locator('#library').waitFor({ state: 'visible', timeout: 60000 });
@@ -411,7 +405,8 @@ try {
         globalThis.bridge.onupdatemodelcontext = async params => {
           const probe = globalThis.contextProbe;
           probe.active++; probe.maxActive = Math.max(probe.maxActive, probe.active);
-          const value = JSON.parse(params.content.find(item => item.type === 'text').text);
+          const text = params.content.find(item => item.type === 'text')?.text;
+          const value = text ? JSON.parse(text) : null;
           probe.events.push({ phase: 'start', value });
           await new Promise(resolve => setTimeout(resolve, 350));
           globalThis.context = params;
@@ -432,21 +427,21 @@ try {
       const dialog = frame.getByRole('dialog');
       await dialog.getByRole('button', { name: locale === 'zh-CN' ? '放弃修改' : 'Discard', exact: true }).click();
       await frame.locator('#library').waitFor({ state: 'visible' });
-      await ready(); await libraryContext();
+      await ready();
+      assert.deepEqual(await read('prepare_context'), { prepared: true, status: 'no-target', snapshot: null });
+      await libraryContext();
       await page.waitForTimeout(800);
-      const finalContext = await libraryContext();
+      await libraryContext();
       result.contextProbe = await page.evaluate(() => ({
         maxActive: globalThis.contextProbe.maxActive,
-        completed: globalThis.contextProbe.events.filter(event => event.phase === 'end').map(event => ({
-          screen: event.value.screen, activeDocument: event.value.activeDocument,
+        completed: globalThis.contextProbe.events.filter(event => event.phase === 'end').map(event => event.value && ({
           documentId: event.value.documentId, title: event.value.title, contentStamp: event.value.contentStamp,
         })),
       }));
       assert.equal(result.contextProbe.maxActive, 1);
-      const libraryIndex = result.contextProbe.completed.findIndex(value => value.screen === 'library');
+      const libraryIndex = result.contextProbe.completed.indexOf(null);
       assert.ok(libraryIndex >= 0, 'Leaving must publish a completed library context');
-      assert.ok(result.contextProbe.completed.slice(libraryIndex).every(value => value.documentId === undefined), 'A delayed document context must not replace the library');
-      assert.equal(finalContext.activeDocument, null);
+      assert.ok(result.contextProbe.completed.slice(libraryIndex).every(value => value === null), 'A delayed document context must not replace the library');
       assert.equal((await readSaved(documentId)).title, created.structuredContent.title, 'Discarded titles must not leak into persistence');
       result.steps.push('serialized-background-and-prepared-context-with-library-handoff');
 

@@ -6,7 +6,7 @@ const bundle = await build({
   stdin: {
     contents: `export * from './shared/live-app'; export * from './shared/analysis';
     export * from './shared/contracts'; export * from './shared/spreadsheet';
-    export * from './shared/live-editor-contract';`,
+    export * from './shared/live-editor-contract'; export * from './shared/app-context';`,
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -18,6 +18,109 @@ const bundle = await build({
 const api = await import(
   `data:text/javascript;base64,${Buffer.from(`${bundle.outputFiles[0].text}\n//# sourceURL=live-app-test-bundle.mjs`).toString('base64')}`
 );
+
+test('App context publications wait for acknowledgement and clear a superseded reference in order', async () => {
+  const calls = [];
+  let release;
+  let current = true;
+  const publisher = api.createAppContextPublisher({
+    getHostCapabilities: () => ({ updateModelContext: { text: {} } }),
+    updateModelContext(value) {
+      calls.push(value.content);
+      return calls.length === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve({});
+    },
+  });
+
+  const first = publisher.publish('Selected reference', () => current);
+  await Promise.resolve();
+  const stale = assert.rejects(first, /target changed/);
+  current = false;
+  const clear = publisher.publish(null, () => true);
+  assert.deepEqual(calls, [[{ type: 'text', text: 'Selected reference' }]]);
+  release({});
+  await stale;
+  await clear;
+  assert.deepEqual(calls, [[{ type: 'text', text: 'Selected reference' }], []]);
+});
+
+test('closing an App aborts the current publication and rejects queued updates before dispatch', async () => {
+  const calls = [];
+  const publisher = api.createAppContextPublisher({
+    getHostCapabilities: () => ({ updateModelContext: { text: {} } }),
+    updateModelContext(value, { signal }) {
+      calls.push(value.content);
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+
+  const active = assert.rejects(publisher.publish('Active reference', () => true), { name: 'AbortError' });
+  await Promise.resolve();
+  const queued = assert.rejects(publisher.publish(null, () => true), { name: 'AbortError' });
+  publisher.close();
+  await Promise.all([active, queued]);
+  assert.deepEqual(calls, [[{ type: 'text', text: 'Active reference' }]]);
+});
+
+test('canceling a queued App tool call does not publish its context or prevent later preparation', async () => {
+  const calls = [];
+  let release;
+  let prepare;
+  const app = {
+    getHostCapabilities: () => ({ updateModelContext: { text: {} } }),
+    updateModelContext(value) {
+      calls.push(value.content);
+      return calls.length === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve({});
+    },
+    registerTool(_name, _config, handler) { prepare = handler; },
+  };
+  const publisher = api.createAppContextPublisher(app);
+  api.registerAppContextPreparation(app, 'Prepare an explicit reference.', async signal => {
+    await publisher.publish('Ready reference', () => true, signal);
+    return { prepared: true };
+  });
+
+  const active = publisher.publish('Active reference', () => true);
+  await Promise.resolve();
+  const controller = new AbortController();
+  const canceled = prepare({}, { mcpReq: { signal: controller.signal } });
+  controller.abort();
+  release({});
+  await active;
+  assert.equal((await canceled).isError, true);
+  assert.deepEqual(calls, [[{ type: 'text', text: 'Active reference' }]]);
+
+  assert.equal((await prepare({})).structuredContent.prepared, true);
+  assert.deepEqual(calls.at(-1), [{ type: 'text', text: 'Ready reference' }]);
+});
+
+test('canceling an already dispatched request keeps later updates behind its wire acknowledgement', async () => {
+  const calls = [];
+  let release;
+  const publisher = api.createAppContextPublisher({
+    getHostCapabilities: () => ({ updateModelContext: { text: {} } }),
+    updateModelContext(value, { signal }) {
+      calls.push(value.content);
+      if (calls.length > 1) return Promise.resolve({});
+      return new Promise((resolve, reject) => {
+        release = resolve;
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  const caller = new AbortController();
+  const canceled = assert.rejects(publisher.publish('Old reference', () => true, caller.signal), { name: 'AbortError' });
+  await Promise.resolve();
+  const next = publisher.publish('New reference', () => true);
+  caller.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1, 'Cancel is not a native acknowledgement');
+  release({});
+  await canceled;
+  await next;
+  assert.deepEqual(calls.at(-1), [{ type: 'text', text: 'New reference' }]);
+});
 
 function fixture(options = {}) {
   const tools = new Map();
@@ -71,9 +174,11 @@ function fixture(options = {}) {
     },
     async updateModelContext(params) {
       synchronizations++;
-      assert.ok(Buffer.byteLength(params.content[0].text) <= 16000);
-      JSON.parse(params.content[0].text);
-      syncHook?.();
+      if (params.content.length) {
+        assert.ok(Buffer.byteLength(params.content[0].text) <= 16000);
+        JSON.parse(params.content[0].text);
+      }
+      await syncHook?.(params);
       if (failSync) throw new Error('Context denied');
     },
   };
@@ -256,6 +361,47 @@ test('only an explicit initialized library returns no target; loading, closed an
   assert.equal((await f.call('prepare_document')).isError, true);
   f.close();
   assert.equal((await f.call('prepare_document')).isError, true);
+});
+
+test('an initialized library waits for an empty context acknowledgement without committing an editor', async () => {
+  const f = fixture();
+  f.target('library');
+  let release;
+  f.duringSync(params => {
+    assert.deepEqual(params, { content: [] });
+    return new Promise(resolve => { release = resolve; });
+  });
+  let acknowledged = false;
+  const preparing = f.call('prepare_context').then(result => {
+    acknowledged = true;
+    return result;
+  });
+  assert.equal(f.synchronizations(), 1);
+  assert.equal(f.commits(), 0);
+  await Promise.resolve();
+  assert.equal(acknowledged, false);
+  release();
+  assert.deepEqual((await preparing).structuredContent, {
+    prepared: true, status: 'no-target', snapshot: null,
+  });
+  f.duringSync(() => f.close());
+  assert.equal((await f.call('prepare_context')).isError, true);
+});
+
+test('legacy preparation refuses loading and an unacknowledged library context clear', async () => {
+  const f = fixture();
+  f.target('loading');
+  assert.equal((await f.call('prepare_context')).isError, true);
+  assert.equal(f.synchronizations(), 0);
+  f.target('library');
+  f.failSync();
+  assert.equal((await f.call('prepare_context')).isError, true);
+  assert.equal(f.synchronizations(), 1);
+  assert.equal(f.commits(), 0);
+  const unsupported = fixture({ textContext: false });
+  unsupported.target('library');
+  assert.equal((await unsupported.call('prepare_context')).isError, true);
+  assert.equal(unsupported.synchronizations(), 0);
 });
 
 test('document preparation rejects editing, target changes and failed input submission', async () => {

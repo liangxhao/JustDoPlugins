@@ -117,8 +117,8 @@ for (const name of apps) {
               typeof item.text === 'string',
           );
           assert.ok(content, 'App resource must return matching HTML content and MIME');
-          const wrapper = content.text;
-          const fixture = await open(wrapper);
+          const html = content.text;
+          const fixture = await open(html);
           try {
             await verifyAppContract(fixture.page, fixture.frame);
             assert.deepEqual(fixture.errors, []);
@@ -126,7 +126,7 @@ for (const name of apps) {
             await fixture.close();
           }
           for (const hostVersion of ['none', '2']) {
-            const legacy = await open(wrapper, `?hostVersion=${hostVersion}`);
+            const legacy = await open(html, `?hostVersion=${hostVersion}`);
             try {
               await legacy.page.evaluate(() =>
                 globalThis.updateContext({

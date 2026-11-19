@@ -162,7 +162,7 @@ for (const name of apps.filter(name => !requested || requested === name)) {
     JSON.stringify(
       {
         app: name,
-        version: '0.1.0',
+        version: JSON.parse(await readFile(join(root, 'plugins', 'extensions', name, 'package.json'), 'utf8')).version,
         sourceFiles,
         sourceHash: await sourceFingerprint(sourceFiles),
         assets: Object.fromEntries(

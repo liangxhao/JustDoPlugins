@@ -122,6 +122,9 @@ export function validateData(kind: Kind, data: unknown): Record<string, unknown>
 }
 
 export function createWorkbook(title: string, columns: string[], rows: Scalar[][]) {
+  let sheetName = title.replace(/[\\/*?:\[\]\u0000-\u001f]/g, '_').trim()
+    .replace(/^'+|'+$/g, '').slice(0, 31).replace(/[\uD800-\uDBFF]$/, '').replace(/'+$/, '') || 'Sheet';
+  if (sheetName.toLowerCase() === 'history') sheetName += '_';
   const cellData: Record<number, Record<number, { v: Scalar; t?: number }>> = {};
   const matrix = columns.length ? [columns, ...rows] : rows;
   matrix.forEach((row, r) => {
@@ -140,7 +143,7 @@ export function createWorkbook(title: string, columns: string[], rows: Scalar[][
     sheets: {
       sheet1: {
         id: 'sheet1',
-        name: title.slice(0, 31),
+        name: sheetName,
         rowCount: Math.min(MAX_ROWS + 1, Math.max(200, matrix.length + 1)),
         columnCount: Math.max(26, columns.length, ...rows.map(row => row.length)),
         cellData,

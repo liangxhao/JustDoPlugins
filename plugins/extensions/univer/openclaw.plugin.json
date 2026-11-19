@@ -9,7 +9,16 @@
   "categories": ["productivity"],
   "skills": ["./skills"],
   "mcpServers": {
-    "univer": { "command": "node", "args": ["./dist/server.cjs"] }
+    "univer": { "command": "node", "args": ["./dist/server.cjs"], "env": { "PLUGIN_DATA": "${PLUGIN_DATA}" } }
   },
-  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+  "configSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "dataDirectory": {
+        "type": "string", "minLength": 1, "maxLength": 4096,
+        "pattern": "^(?:[A-Za-z]:[\\\\/]|/|\\\\\\\\)",
+        "description": "Absolute persistent directory supplied by the host plugin data SDK."
+      }
+    }
+  }
 }

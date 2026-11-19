@@ -43,6 +43,12 @@ test('quoted commas and newlines do not change a TSV delimiter', () => {
     ['A,B', '7'],
   ]);
   assert.throws(() => parseCsv('x,'.repeat(101)), /100 columns/);
+  assert.deepEqual(csvRecords('City, State\nBoston, MA', '\t'), [
+    { 'City, State': 'Boston, MA' },
+  ]);
+  assert.deepEqual(csvRecords('Label\tCode\nNorth\t001', ','), [
+    { 'Label\tCode': 'North\t001' },
+  ]);
 });
 
 test('analysis CSV keeps unsafe numeric identifiers exact and rejects surplus fields', () => {

@@ -118,7 +118,8 @@ export async function parseAnalysisInput(
         try { return JSON.parse(line.text); }
         catch { throw new Error(`Invalid NDJSON record on line ${line.index + 1}.`); }
       }) };
-    } else if (input.format === 'csv' || input.format === 'tsv') data = { rows: csvRecords(source) };
+    } else if (input.format === 'csv' || input.format === 'tsv')
+      data = { rows: csvRecords(source, input.format === 'tsv' ? '\t' : ',') };
     else {
       const value: unknown = JSON.parse(source);
       if (input.format === 'columns') data = { rows: columnRecords(value) };

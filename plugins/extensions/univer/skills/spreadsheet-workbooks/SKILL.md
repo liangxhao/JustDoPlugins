@@ -58,3 +58,5 @@ or assume the plugin is enabled. Use real user data and clearly label examples.
 - Structural and rule changes cannot be written back to the original XLSX.
   Preserve the draft and save a local copy or full JSON. Never retry an uncertain
   source-file write or describe a local-document save as a source-file update.
+- CSV/TSV source Save writes values only and rejects formulas, formatting and
+  rules that would be lost. Save a local copy or full workbook JSON to retain them.

@@ -316,6 +316,41 @@ try {
         assert.deepEqual((await workspace()).masters, ['regions'], 'Export must not demote a master');
         result.downloads = downloads;
         result.steps.push('decoded-app-exports');
+        const originalDetail = (await workspace()).panels.detail;
+        await apply({ panelId: 'detail', config: {
+          plugin: 'Datagrid', group_by: [], split_by: [], columns: ['编号', '数量'],
+          filter: [['数量', '>', 1000000000]],
+        } });
+        assert.deepEqual((await query('detail')).rows, []);
+        for (const format of ['csv', 'html', 'ndjson']) {
+          await frame.locator('[data-export-format]').selectOption(format);
+          await page.evaluate(() => { globalThis.download = undefined; });
+          await frame.locator('[data-action="export"]').click();
+          const downloaded = await eventually(() => page.evaluate(() => globalThis.download), Boolean,
+            `Empty ${format} export must reach the host download handler`);
+          await ready();
+          const resource = downloaded.contents[0].resource;
+          assert.ok(Buffer.byteLength(resource.text) > 0,
+            'An empty result must still produce a nonempty downloadable file');
+          if (format === 'ndjson') assert.equal(resource.text.trim(), '');
+          else for (const name of ['编号', '数量']) assert.ok(resource.text.includes(name));
+        }
+        await apply({ panelId: 'detail', config: { columns: ['数量'], split_by: ['区域'] } });
+        assert.deepEqual((await query('detail')).rows, []);
+        await frame.locator('[data-export-format]').selectOption('csv');
+        await page.evaluate(() => { globalThis.download = undefined; });
+        await frame.locator('[data-action="export"]').click();
+        const emptyPivot = await eventually(() => page.evaluate(() => globalThis.download), Boolean,
+          'An empty split-by view must still export its selected measure header');
+        await ready();
+        assert.equal(emptyPivot.contents[0].resource.text, '\uFEFF"数量"');
+        await apply({ panelId: 'detail', config: {
+          ...originalDetail, group_by: originalDetail.group_by ?? [],
+          split_by: originalDetail.split_by ?? [], filter: originalDetail.filter ?? [],
+        } });
+        assert.deepEqual((await query('detail')).rows, expectedRows,
+          'Exporting an empty filter result must preserve source records and allow restoring the view');
+        result.steps.push('empty-result-export-headers');
         await apply({ panelId: 'regions', config: {
           group_by: ['区域别名'], columns: ['数量'], expressions: { 区域别名: 'upper("区域")' }, aggregates: { 数量: 'sum' },
         } });

@@ -1,4 +1,3 @@
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -11,10 +10,11 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import { serveEditor } from './assets';
+import { createAppUiResource } from './assets';
 import { type AppDocument, idSchema, type Kind, revisionSchema, titleSchema } from './contracts';
 import { DocumentStore } from './store';
 import { appIcons } from './icons';
+import { prepareAppDataDirectory } from './data-directory';
 
 export interface DomainTool {
   name: string;
@@ -41,14 +41,14 @@ export async function startServer(
     close?: () => void;
   },
 ) {
-  const assets = await serveEditor(__dirname);
-  const dataDir = process.env.MCP_APP_DATA_DIR || join(homedir(), '.local-mcp-apps', kind);
+  const uri = `ui://${kind}/app.html`;
+  const dataDir = await prepareAppDataDirectory(kind);
+  const assets = await createAppUiResource(__dirname, uri);
   const store = new DocumentStore(
     join(dataDir, 'documents.sqlite'),
     kind,
     options?.validateDocument,
   );
-  const uri = `ui://${kind}/app.html`;
   const icons = appIcons(kind);
   const metadata = (manual = false) => ({
     ui: { resourceUri: uri, ...(manual ? { visibility: ['app'] } : {}) },
@@ -78,10 +78,17 @@ export async function startServer(
     },
     {
       name: 'list_documents',
-      description: `List the latest 100 local ${label} documents.`,
-      schema: z.object({}),
+      description: `List saved local ${label} documents, newest first. Follow hasMore with the returned offset plus document count to read older documents.`,
+      schema: z.object({
+        offset: z.number().int().nonnegative().default(0),
+        limit: z.number().int().min(1).max(100).default(100),
+      }),
       readOnly: true,
-      run: () => ({ documents: store.list() }),
+      run: input => {
+        const offset = Number(input.offset), limit = Number(input.limit);
+        const documents = store.list(offset, limit + 1);
+        return { documents: documents.slice(0, limit), offset, hasMore: documents.length > limit };
+      },
     },
     {
       name: 'open_document',
@@ -178,34 +185,20 @@ export async function startServer(
     }
   });
   server.setRequestHandler(ListResourcesRequestSchema, async () => ({
-    resources: [{ uri, name: label, mimeType: 'text/html;profile=mcp-app' }],
+    resources: [{ ...assets.descriptor, name: label }],
   }));
   server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
     const resource = options?.readResource?.(params.uri);
     if (resource)
       return resource as { contents: { uri: string; mimeType: string; blob: string }[] };
     if (params.uri !== uri) throw new Error('Unknown resource.');
-    return {
-      contents: [
-        {
-          uri,
-          mimeType: 'text/html;profile=mcp-app',
-          text: assets.wrapper,
-          _meta: {
-            ui: {
-              csp: { connectDomains: [], resourceDomains: [], frameDomains: [assets.origin] },
-              prefersBorder: true,
-            },
-          },
-        },
-      ],
-    };
+    return assets.read();
   });
   let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
-    assets.close();
+    void assets.close();
     options?.close?.();
     store.close();
     void server.close();

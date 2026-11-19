@@ -17,8 +17,8 @@ import { budgetColumns, budgetFormulaCells, budgetRows, sourceWorkbookFixture } 
 
 await assertFreshAppBuild('univer');
 const requested = process.argv[2];
-const modes = ['document', 'reduce', 'source'];
-assert.ok(!requested || modes.includes(requested), 'Expected document, reduce or source.');
+const modes = ['document', 'reduce', 'source', 'csv', 'tsv'];
+assert.ok(!requested || modes.includes(requested), 'Expected document, reduce, source, csv or tsv.');
 const output = resolve('test-results/ui/univer-offline');
 await mkdir(output, { recursive: true });
 const directory = await mkdtemp(join(tmpdir(), 'univer-offline-'));
@@ -30,9 +30,8 @@ const report = {
   build: JSON.parse(await readFile('plugins/extensions/univer/dist/integrity.json', 'utf8')).sourceHash,
   cases: [],
 };
-let server, wrapper, initial, hostContext = {}, sourceBytes;
+let server, wrapper, initial, hostContext = {}, sourceBytes, sourceUri;
 const sourceWrites = [];
-const token = 'e'.repeat(64), sourceUri = `app-file://${token}`;
 const etag = () => createHash('sha256').update(sourceBytes).digest('hex');
 async function call(name, input = {}) {
   const result = await client.callTool({ name, arguments: input });
@@ -100,11 +99,14 @@ try {
   const origin = await listenLoopback(server);
   for (const mode of requested ? [requested] : modes) {
     const result = { mode, steps: [] }, errors = [], external = [];
+    const delimited = mode === 'csv' || mode === 'tsv';
     let context, page;
     try {
-      if (mode === 'source') {
-        sourceBytes = await sourceWorkbookFixture();
-        await call('stage_workspace_file', { token, name: '原始预算.xlsx', blob: sourceBytes.toString('base64') });
+      if (mode === 'source' || delimited) {
+        const token = (mode === 'source' ? 'e' : mode === 'csv' ? 'c' : 'd').repeat(64);
+        sourceUri = `app-file://${token}`;
+        sourceBytes = delimited ? Buffer.from(mode === 'tsv' ? '项目\t数量\t计算\r\n记录\t4\t\r\n' : '项目,数量,计算\r\n记录,4,\r\n') : await sourceWorkbookFixture();
+        await call('stage_workspace_file', { token, name: delimited ? `源数据.${mode}` : '原始预算.xlsx', blob: sourceBytes.toString('base64') });
         hostContext = { 'openai/deepLink': { url: `/workspace-file/${token}` } };
         initial = await call('open_editor');
       } else {
@@ -183,7 +185,34 @@ try {
       const initialSheets = await sheets(), main = initialSheets[0].id;
       const documentId = (await snapshot()).documentId;
 
-      if (mode === 'source') {
+      if (delimited) {
+        const beforeWrites = sourceWrites.length;
+        await apply({ type: 'cells', sheetId: main, cells: [{ row: 1, column: 1, value: 7 }] });
+        await save();
+        assert.equal(sourceWrites.length, beforeWrites + 1);
+        await frame.locator('[data-action="reload"]').click(); await ready();
+        assert.equal((await query(main, 1, 1, 1, 1)).cells[0][0].value, '7');
+        for (const operation of [
+          { type: 'cells', sheetId: main, cells: [{ row: 1, column: 2, formula: '=1+2' }] },
+          { type: 'format_range', sheetId: main, range: range(1, 0), style: { bl: 1 } },
+          { type: 'set_filter', sheetId: main, range: range(0, 0, 1, 2) },
+        ]) {
+          await apply(operation); await save();
+          assert.match(await frame.locator('#status').innerText(), /values only|仅支持保存单元格值/);
+          assert.equal(sourceWrites.length, beforeWrites + 1, 'Unsupported changes must fail before source write');
+          assert.equal((await snapshot()).dirty, true);
+          if (operation.type === 'cells') {
+            const exported = await download(mode);
+            assert.match(exported.bytes.toString('utf8'), /"3"/, 'Explicit value-only export remains available');
+            assert.equal((await query(main, 1, 2, 1, 1)).cells[0][0].formula, '=1+2');
+          }
+          await keyboardUndo(false);
+        }
+        await frame.locator('[data-action="saveCopy"]').click(); await ready();
+        const copy = await snapshot();
+        assert.notEqual(copy.documentId, documentId);
+        result.steps.push('plain-values-save-reopen-and-lossless-source-save-guard');
+      } else if (mode === 'source') {
         const originalBytes = sourceBytes, originalEtag = etag();
         await apply({ type: 'cells', sheetId: main, cells: [{ row: 1, column: 1, value: 4 }] });
         await apply({ type: 'format_range', sheetId: main, range: range(1, 0), style: { bl: 1, bg: { rgb: '#FFD166' } } });

@@ -1,17 +1,17 @@
 # 安装与使用
 
-本文介绍 extensions 类别中两个扩展共用的安装和文档操作流程。插件特有的功能、格式、工具和容量限制见[Extensions 列表](../plugins/extensions/README.md)中的详细文档。其他类型见[插件分类与列表](../plugins/README.md)。
+本文介绍 extensions 类别中扩展共用的安装流程，以及表格和分析文档的操作边界。插件特有的功能、格式、工具和容量限制见[Extensions 列表](../plugins/extensions/README.md)中的详细文档。其他类型见[插件分类与列表](../plugins/README.md)。
 
 ## 安装准备
 
-使用支持相应原生扩展、MCP 服务和 MCP Apps 能力的 OpenClaw 环境。开发时匹配的公开 SDK 版本为 2026.10.4。
+使用支持相应原生扩展、MCP 服务和 MCP Apps 能力的 OpenClaw 环境。公开 SDK 与运行接口需匹配各插件所选能力，当前验证版本及兼容约束见[开发指南](../development/README.md)和各插件详细说明。
 
 从交付方取得单个插件的完整目录或 `.tgz`，不要导入整个开发仓库或只有源码的目录。自行生成交付包时，先按[离线构建与交付](../development/offline-delivery.md)完成准备和验证。
 
 ## 导入与启用
 
 1. 在宿主的扩展导入入口选择对应插件的独立目录或压缩包。
-2. 按宿主的审查流程完成导入并启用父扩展。
+2. 导入完成后，按宿主支持的流程启用父扩展。
 3. 确认扩展声明的 MCP 服务已发现，再从应用入口或模型创建工具打开。
 
 可导入生成的 `dist/plugins/extensions/univer/`、`dist/plugins/extensions/perspective/` 或 `dist/archives/extensions/` 下对应的压缩包。以上路径均以仓库根目录为基准。
@@ -21,7 +21,7 @@
 
 ## 打开与保存
 
-插件提供本地文档库，支持新建、导入和重新打开文档，也提供供模型调用的创建工具。具体支持范围见各插件说明。
+Univer 与 Perspective 提供本地文档库，支持新建、导入和重新打开文档，也提供供模型调用的创建工具。下述文档保存和当前实例准备流程适用于这两个扩展，具体支持范围见各插件说明。
 
 普通文档的修改需主动点击“保存”，导出操作则通过宿主文件保存接口写入用户选择的位置。Univer 直接打开工作区文件时，“保存”写回该源文件，具体备份和冲突规则以 Univer 文档为准。
 Perspective 可直接探索宿主授权的 CSV/TSV/JSON 文件，并用“保存副本”保存数据和当前分析配置；该操作创建本地文档，不修改原文件。Univer 文件预览也提供保存文档副本。
@@ -32,9 +32,9 @@ Perspective 可直接探索宿主授权的 CSV/TSV/JSON 文件，并用“保存
 
 ## 停用、卸载与数据
 
-停用或卸载父扩展会撤下 MCP 服务和应用入口，用户文档保留。默认数据位于用户目录下的 `.local-mcp-apps/<name>/documents.sqlite`，也可通过 `MCP_APP_DATA_DIR` 指定数据目录。
+两个扩展声明需要持久插件目录，宿主通过插件数据 SDK 准备目录，并把同一绝对路径提供给 MCP 的 `PLUGIN_DATA` 和扩展的 `config.dataDirectory`。插件通过 SDK 实时配置读取自身目录，不猜宿主路径，也不依赖注册时快照；目录和配置可在线准备，不因目录准备停止或重启 Gateway。缺少配置时明确拒绝运行；本次不兼容旧默认目录，不自动读取、复制或删除旧文件。停用或卸载父扩展时，接入方须撤下它生成的 MCP 配置及应用入口，按数据保留策略处理用户文档。
 
-备份数据前先停用服务，再复制整个数据目录，包括 SQLite WAL。各插件的具体数据位置和源文件备份规则见对应详细文档。
+备份文档库前先停用相关扩展并确认写入已结束，再复制整个 SDK 提供的数据目录，包括 SQLite WAL 和 Univer 的 `backups/`。独立调试 MCP 可用 `MCP_APP_DATA_DIR` 显式指定绝对目录；原生源文件操作仍须校验 SDK 提供目录与当前有效 MCP 服务目录一致，不以 MCP 名字或归属字段代替权限。
 
 ## 常见问题
 
@@ -55,5 +55,5 @@ node plugins/extensions/univer/dist/server.cjs
 node plugins/extensions/perspective/dist/server.cjs
 ```
 
-以上是两个服务各自的启动命令，按需单独运行。手动配置 stdio 客户端时，将对应入口解析为本地实际路径后填入参数。
+以上是各服务独立的启动命令，按需单独运行。手动配置 stdio 客户端时，将对应入口解析为本地实际路径后填入参数。
 独立 stdio 调试没有加载原生扩展的额外文件接口；完整接入与验证要求见[开发指南](../development/README.md)。

@@ -85,7 +85,7 @@ const until = async predicate => {
   }
   throw new Error('Fixture did not reach the expected state.');
 };
-async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, contextEnabled = false, holdDescription = false, hostProfile, contextDenied = false, screen = 'document' } = {}) {
+async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, contextEnabled = false, holdDescription = false, holdContextUpdate = false, hostProfile, contextDenied = false, screen = 'document' } = {}) {
   const dom = new JSDOM('<!doctype html>', { url: 'http://127.0.0.1', runScripts: 'outside-only' });
   const w = dom.window;
   w.TextEncoder = TextEncoder;
@@ -101,6 +101,7 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
     disconnectedEditors: 0,
     selectedCell: 'A1',
     holdDescription,
+    holdContextUpdate,
     sharedContexts: [],
     hostProfile,
     contextDenied,
@@ -155,12 +156,24 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
     async updateModelContext(params) {
       w.contextAttempts++;
       if (w.contextDenied) throw new Error('Native context grant denied');
-      w.sharedContexts.push(JSON.parse(params.content[0].text));
+      w.sharedContexts.push(params.content.length ? JSON.parse(params.content[0].text) : null);
+      if (w.holdContextUpdate) {
+        w.holdContextUpdate = false;
+        await new Promise(resolve => { w.releaseContextUpdate = resolve; });
+      }
+    },
+    async downloadFile(params) {
+      w.downloadAttempts = (w.downloadAttempts ?? 0) + 1;
+      w.lastDownload = params;
+      return w.downloadResult;
     },
     async callServerTool({ name, arguments: input }) {
       if (name === 'list_documents') {
         if (w.holdLibrary) await new Promise(resolve => { w.releaseLibrary = resolve; });
-        return { structuredContent: { documents: [] } };
+        if (w.failLibrary)
+          return { isError: true, content: [{ type: 'text', text: 'Library read failed' }] };
+        const page = w.libraryPages?.find(page => page.offset === (input.offset ?? 0));
+        return { structuredContent: page ?? { documents: [] } };
       }
       if (name === 'new_document') {
         w.createdDocuments = (w.createdDocuments ?? 0) + 1;
@@ -283,21 +296,59 @@ test('a pending background description honors an accepted snapshot mode before d
 });
 
 test('document readiness distinguishes an initialized library from loading and teardown', async () => {
-  const f = await fixture({ screen: 'loading' });
+  const f = await fixture({ screen: 'loading', contextEnabled: true });
   const { w, tools } = f;
   try {
     assert.equal((await tools.get('prepare_document')({})).isError, true);
+    assert.equal((await tools.get('prepare_context')({})).isError, true);
+    w.failLibrary = true;
+    w.fixtureApp.ontoolresult({ structuredContent: { library: true } });
+    await until(() => w.document.querySelector('#status').textContent.includes('Library read failed'));
+    assert.equal((await tools.get('prepare_context')({})).isError, true);
+    w.failLibrary = false;
     w.holdLibrary = true;
     w.fixtureApp.ontoolresult({ structuredContent: { library: true } });
     await until(() => w.releaseLibrary);
     assert.equal((await tools.get('prepare_document')({})).isError, true, 'A pending library read is not no-target readiness');
+    assert.equal((await tools.get('prepare_context')({})).isError, true);
+    assert.equal(w.contextAttempts, 0);
     w.releaseLibrary();
     await until(() => w.document.querySelector('.title').value === 'Univer');
-    assert.deepEqual(JSON.parse(JSON.stringify((await tools.get('prepare_document')({})).structuredContent)), {
-      prepared: true, status: 'no-target', snapshot: null,
-    });
+    for (const name of ['prepare_document', 'prepare_context']) {
+      const result = await tools.get(name)({});
+      assert.deepEqual(JSON.parse(JSON.stringify(result.structuredContent)), {
+        prepared: true, status: 'no-target', snapshot: null,
+      });
+    }
+    assert.equal(w.sharedContexts.at(-1), null);
     await w.fixtureApp.onteardown();
     assert.equal((await tools.get('prepare_document')({})).isError, true);
+    assert.equal((await tools.get('prepare_context')({})).isError, true);
+  } finally { await f.close(); }
+});
+
+test('closing the export dialog preserves the status and only actual failures report an error', async () => {
+  const f = await fixture();
+  const { w } = f;
+  try {
+    const button = w.document.querySelector('[data-action="export"]');
+    const status = w.document.querySelector('#status');
+    const title = w.document.querySelector('.title');
+    title.value = 'Unsaved edit';
+    title.dispatchEvent(new w.Event('input'));
+    const before = status.textContent;
+    w.downloadResult = { isError: true, _meta: { canceled: true } };
+    button.click();
+    await until(() => w.downloadAttempts === 1 && !button.disabled);
+    assert.equal(status.textContent, before);
+    assert.equal(status.classList.contains('error'), false);
+    assert.equal(title.value, 'Unsaved edit');
+    w.downloadResult = { isError: true };
+    button.click();
+    await until(() => w.downloadAttempts === 2 && !button.disabled);
+    assert.equal(status.textContent, '导出失败');
+    assert.equal(status.classList.contains('error'), true);
+    assert.equal(title.value, 'Unsaved edit');
   } finally { await f.close(); }
 });
 
@@ -429,6 +480,27 @@ test('a late background description cannot replace explicitly prepared context a
   } finally { await f.close(); }
 });
 
+test('a queued automatic update cannot overwrite the explicit preparation after its acknowledgement', async () => {
+  const f = await fixture({ contextEnabled: true, holdContextUpdate: true }), { w, tools } = f;
+  try {
+    await until(() => w.releaseContextUpdate);
+    const input = w.document.querySelector('[data-editor]');
+    input.value = 'edit while context is in flight';
+    input.dispatchEvent(new w.Event('input'));
+    // Wait for the change's debounce to request an automatic update while the first is held.
+    await new Promise(resolve => w.setTimeout(resolve, 351));
+    assert.equal(w.sharedContexts.length, 1);
+    const preparing = tools.get('prepare_context')({});
+    await new Promise(resolve => setTimeout(resolve, 0));
+    w.releaseContextUpdate();
+    const prepared = await preparing;
+    assert.ok(!prepared.isError);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(w.sharedContexts.length, 2);
+    assert.equal(w.sharedContexts.at(-1).contentStamp, prepared.structuredContent.contentStamp);
+  } finally { await f.close(); }
+});
+
 test('a confirmed copy reports its failed opening while retaining the previous editor', async () => {
   const f = await fixture(), { w, tools } = f;
   try {
@@ -460,6 +532,44 @@ test('manual creation resolves a view reference without replaying the creation t
     const current = (await tools.get('spreadsheet_snapshot')({})).structuredContent;
     assert.equal(current.documentId, f.second.id);
     assert.equal(current.dirty, false);
+  } finally { await f.close(); }
+});
+
+test('the saved document library loads older pages and preserves a typed filter', async () => {
+  const f = await fixture(), { w } = f;
+  try {
+    w.libraryPages = [
+      { offset: 0, hasMore: true, documents: [{ id: 'recent', title: 'Recent report', updatedAt: new Date().toISOString() }] },
+      { offset: 1, hasMore: false, documents: [{ id: 'older', title: 'Older budget', updatedAt: new Date().toISOString() }] },
+    ];
+    w.fixtureApp.ontoolresult({ structuredContent: { library: true } });
+    await until(() => w.document.querySelector('[data-library-action="loadMore"]') &&
+      !w.document.querySelector('[data-action="library"]').disabled);
+    const search = w.document.querySelector('[data-document-search]');
+    search.value = 'Older';
+    search.dispatchEvent(new w.Event('input', { bubbles: true }));
+    assert.equal(w.document.querySelectorAll('.document').length, 0);
+    w.document.querySelector('[data-library-action="loadMore"]').click();
+    await until(() => w.document.querySelector('[data-document-id="older"]'));
+    assert.equal(w.document.querySelector('[data-document-search]').value, 'Older');
+    assert.equal(w.document.querySelector('[data-document-id="recent"]'), null);
+    assert.equal(w.document.querySelector('[data-library-action="loadMore"]'), null);
+  } finally { await f.close(); }
+});
+
+test('export uses a safe filename for Windows device names and trims source suffixes', async () => {
+  const f = await fixture(), { w } = f;
+  try {
+    w.downloadResult = {};
+    const title = w.document.querySelector('.title');
+    for (const [input, expected] of [['CON', 'Univer.csv'], ['预算. ', '预算.csv'], ['分析.json', '分析.csv']]) {
+      title.value = input;
+      const attempts = w.downloadAttempts ?? 0;
+      w.document.querySelector('[data-action="export"]').click();
+      await until(() => w.downloadAttempts === attempts + 1 && !title.disabled);
+      const resource = w.lastDownload.contents[0].resource;
+      assert.equal(decodeURIComponent(new URL(resource.uri).pathname).split('/').pop(), expected);
+    }
   } finally { await f.close(); }
 });
 

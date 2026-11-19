@@ -18,7 +18,7 @@ import { exportXlsx, importXlsx } from './xlsx';
 import { writebackXlsx } from './xlsx-writeback';
 import { ViewStorage } from './view-storage';
 import { offlineLocales, offlinePresets, withOfflineSheetLimits } from './offline-presets';
-import { usedSheetBounds } from './text-exchange';
+import { assertDelimitedSourceSupport, usedSheetBounds } from './text-exchange';
 import { offlineFormulaFunctions } from './offline-formulas';
 import { univerApplySchema, spreadsheetInspectSchema, normalizeSpreadsheetOperation, executeSpreadsheetOperation, inspectSpreadsheet, materializeWorkbook } from './operations';
 import {
@@ -248,8 +248,7 @@ mountApp(
           source.bytes,
         );
         const before = source.data.workbook as IWorkbookData;
-        if (current.sheetOrder.length !== 1 || before.sheetOrder.length !== 1)
-          throw new Error('CSV and TSV support one worksheet.');
+        assertDelimitedSourceSupport(before, current);
         const sheet = current.sheets[current.sheetOrder[0]];
         const separator = /\.tsv$/i.test(source.name) ? '\t' : csvDelimiter(original);
         const line = original.includes('\r\n') ? '\r\n' : original.includes('\r') ? '\r' : '\n';

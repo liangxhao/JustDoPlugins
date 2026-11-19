@@ -73,8 +73,8 @@ export function csvDelimiter(text: string): ',' | '\t' {
   return tabs > commas ? '\t' : ',';
 }
 
-export function csvRecords(text: string): Record<string, string | number | null>[] {
-  const [headers, ...matrix] = parseCsv(text);
+export function csvRecords(text: string, separator = csvDelimiter(text)): Record<string, string | number | null>[] {
+  const [headers, ...matrix] = parseCsv(text, undefined, separator);
   if (
     !headers?.length ||
     new Set(headers).size !== headers.length ||

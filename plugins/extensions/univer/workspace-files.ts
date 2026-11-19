@@ -17,6 +17,7 @@ import {
   MAX_FILE_BYTES,
   STAGE_FILE_TOOL,
 } from '../../../shared/file-contracts';
+import { resolveNativeAppDataDirectory } from '../../../shared/native-data-directory';
 
 const PLUGIN_ID = 'univer-app';
 const SERVER = 'univer';
@@ -58,14 +59,71 @@ function scopeOf(params: Record<string, unknown>): Scope {
   return { sessionKey, sessionId, agentId };
 }
 
+function readEntry(scope: Scope) {
+  return getSessionEntry({
+    sessionKey: scope.sessionKey,
+    agentId: scope.agentId,
+    readConsistency: 'latest',
+  });
+}
+
+function sourceWriteInput(params: Record<string, unknown>) {
+  const { ifMatch, blob } = params;
+  if (
+    typeof ifMatch !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(ifMatch) ||
+    typeof blob !== 'string' ||
+    blob.length > Math.ceil(MAX_FILE_BYTES / 3) * 4
+  )
+    throw new Error('A matching file revision and file content are required.');
+  const bytes = Buffer.from(blob, 'base64');
+  if (!bytes.length || bytes.length > MAX_FILE_BYTES || bytes.toString('base64') !== blob)
+    throw new Error('Invalid spreadsheet content (maximum 10 MiB).');
+  return { ifMatch, blob, bytes };
+}
+
+function watchSaveSelection(api: OpenClawPluginApi, scope: Scope) {
+  const readSelection = () => {
+    const entry = readEntry(scope);
+    if (!entry || entry.sessionId !== scope.sessionId)
+      throw new Error('Spreadsheet session changed.');
+    return JSON.stringify([
+      entry.lifecycleRevision,
+      entry.providerOverride,
+      entry.modelOverride,
+      entry.modelOverrideSource,
+      entry.modelOverrideRouteResolution,
+      entry.modelOverrideFallbackOriginProvider,
+      entry.modelOverrideFallbackOriginModel,
+      entry.agentRuntimeOverride,
+      entry.modelSelectionLocked,
+      entry.modelSelectionLocked ? entry.agentHarnessId : undefined,
+      entry.authProfileOverride,
+      entry.authProfileOverrideSource,
+    ]);
+  };
+  const selection = readSelection();
+  let changed = false;
+  const assertCurrent = () => {
+    if (changed || readSelection() !== selection) {
+      changed = true;
+      throw new Error('Spreadsheet model selection changed before saving.');
+    }
+  };
+  const unsubscribe = api.runtime.gateway.subscribeSessionChanges(({ agentId, sessionKey }) => {
+    if (agentId !== scope.agentId || sessionKey !== scope.sessionKey || changed) return;
+    try {
+      assertCurrent();
+    } catch {
+      // A return to the original selection cannot renew an observed stale save.
+      changed = true;
+    }
+  });
+  return { assertCurrent, unsubscribe };
+}
+
 async function access(api: OpenClawPluginApi, request: Request, scope: Scope, expected?: Entry) {
-  const readEntry = () =>
-    getSessionEntry({
-      sessionKey: scope.sessionKey,
-      agentId: scope.agentId,
-      readConsistency: 'latest',
-    });
-  const initial = expected ?? readEntry();
+  const initial = expected ?? readEntry(scope);
   if (!initial || initial.sessionId !== scope.sessionId)
     throw new Error('Spreadsheet session changed.');
   const permissionState = () => {
@@ -82,11 +140,8 @@ async function access(api: OpenClawPluginApi, request: Request, scope: Scope, ex
   let boundDirectory: string | undefined;
   const assertCurrent = () => {
     const cfg = api.runtime.config.current(),
-      entry = readEntry();
+      entry = readEntry(scope);
     const override = cfg.mcp?.servers?.[SERVER];
-    const executable =
-      override &&
-      ['command', 'args', 'url', 'env', 'cwd', 'headers'].some(key => Object.hasOwn(override, key));
     if (
       request.signal?.aborted ||
       request.client?.connectionSignal?.aborted ||
@@ -96,7 +151,6 @@ async function access(api: OpenClawPluginApi, request: Request, scope: Scope, ex
       cfg.plugins?.enabled === false ||
       cfg.plugins?.entries?.[PLUGIN_ID]?.enabled === false ||
       override?.enabled === false ||
-      executable ||
       entry?.sessionId !== scope.sessionId ||
       entry.lifecycleRevision !== initial.lifecycleRevision ||
       entry.spawnedCwd !== initial.spawnedCwd ||
@@ -139,22 +193,27 @@ async function access(api: OpenClawPluginApi, request: Request, scope: Scope, ex
   };
   const directory = await workspace();
   boundDirectory = directory;
-  const assertOwner = async () => {
+  let dataDirectory: string | undefined;
+  const assertBinding = async () => {
     const loaded = await loadAgentHarnessMcpConfig({
       workspaceDir: directory,
       cfg: structuredClone(api.runtime.config.current()) as OpenClawConfig,
+      toolOverrides: initial.toolOverrides,
     });
     assertCurrent();
-    if (loaded.pluginIdsByServer?.[SERVER] !== PLUGIN_ID)
-      throw new Error('The spreadsheet MCP server must belong to the Univer extension.');
+    const currentDataDirectory = resolveNativeAppDataDirectory(api, SERVER, loaded);
+    if (dataDirectory && currentDataDirectory !== dataDirectory)
+      throw new Error('Spreadsheet library binding changed.');
+    dataDirectory = currentDataDirectory;
   };
-  await assertOwner();
+  await assertBinding();
   const boundary = await root(directory, {
     maxBytes: MAX_FILE_BYTES,
     hardlinks: 'reject',
     symlinks: 'reject',
   });
-  return { initial, directory, boundary, dispatch, assertCurrent, assertOwner, workspace };
+  return { initial, directory, boundary, dispatch, assertCurrent, assertBinding, workspace,
+    dataDirectory: dataDirectory! };
 }
 
 export function registerWorkspaceFiles(api: OpenClawPluginApi) {
@@ -215,7 +274,7 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
       deepLink: `${FILE_DEEP_LINK_PREFIX}${token}`,
     });
     if (typeof launch.viewId !== 'string') throw new Error('Spreadsheet view is unavailable.');
-    await ctx.assertOwner();
+    await ctx.assertBinding();
     const staged = await ctx.dispatch('mcp.app.callTool', {
       sessionKey: scope.sessionKey,
       agentId: scope.agentId,
@@ -253,115 +312,120 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
     )
       throw new Error('Spreadsheet access expired. Close this tab and open the file again.');
     const uri = `${FILE_RESOURCE_PREFIX}${grant.token}`;
+    const action = params.action;
     if (
-      !['describe', 'read', 'write'].includes(String(params.action)) ||
-      (params.action !== 'describe' && params.uri !== uri)
+      (action !== 'describe' && action !== 'read' && action !== 'write') ||
+      (action !== 'describe' && params.uri !== uri)
     )
       throw new Error('Invalid spreadsheet resource.');
-    const ctx = await access(api, request, scope, grant.entry);
-    if (ctx.directory !== grant.directory) throw new Error('Spreadsheet workspace changed.');
-    // Native validates requester ownership and current interaction authority.
-    const view = await ctx.dispatch('mcp.app.view', {
-      sessionKey: scope.sessionKey,
-      agentId: scope.agentId,
-      viewId: grant.viewId,
-    });
-    if (view.messageSupported !== true) throw new Error('Spreadsheet is no longer interactive.');
-    if (params.action === 'describe') return { uri, name: grant.name, writable: true };
-    if (params.action === 'read') {
-      const file = await ctx.boundary.read(grant.relative);
-      ctx.assertCurrent();
-      return {
-        contents: [
-          {
-            uri,
-            mimeType: 'application/octet-stream',
-            blob: file.buffer.toString('base64'),
-            _meta: { 'openai/resource': { writable: true, etag: hash(file.buffer) } },
-          },
-        ],
-      };
-    }
-    if (
-      typeof params.ifMatch !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(params.ifMatch) ||
-      typeof params.blob !== 'string' ||
-      params.blob.length > Math.ceil(MAX_FILE_BYTES / 3) * 4
-    )
-      throw new Error('A matching file revision and file content are required.');
-    const bytes = Buffer.from(params.blob, 'base64');
-    if (!bytes.length || bytes.length > MAX_FILE_BYTES || bytes.toString('base64') !== params.blob)
-      throw new Error('Invalid spreadsheet content (maximum 10 MiB).');
-    // A read grant alone cannot write: native MCP approval covers this exact intent.
-    const authorized = await ctx.dispatch('mcp.app.callTool', {
-      sessionKey: scope.sessionKey,
-      agentId: scope.agentId,
-      viewId: grant.viewId,
-      toolName: AUTHORIZE_FILE_SAVE_TOOL,
-      arguments: {
-        token: grant.token,
-        name: grant.name,
-        ifMatch: params.ifMatch,
-        blob: params.blob,
-      },
-    });
-    if (
-      authorized.isError ||
-      (authorized.structuredContent as { authorized?: boolean })?.authorized !== true
-    )
-      throw new Error('Spreadsheet save was not authorized.');
-    const write = async () => {
+    const save =
+      action === 'write'
+        ? { ...sourceWriteInput(params), selection: watchSaveSelection(api, scope) }
+        : undefined;
+    try {
+      const ctx = await access(api, request, scope, grant.entry);
+      save?.selection.assertCurrent();
+      if (ctx.directory !== grant.directory) throw new Error('Spreadsheet workspace changed.');
+      // Native validates requester ownership and current interaction authority.
+      const view = await ctx.dispatch('mcp.app.view', {
+        sessionKey: scope.sessionKey,
+        agentId: scope.agentId,
+        viewId: grant.viewId,
+      });
+      if (view.messageSupported !== true) throw new Error('Spreadsheet is no longer interactive.');
+      if (!save) {
+        if (action === 'describe') return { uri, name: grant.name, writable: true };
+        const file = await ctx.boundary.read(grant.relative);
+        ctx.assertCurrent();
+        return {
+          contents: [
+            {
+              uri,
+              mimeType: 'application/octet-stream',
+              blob: file.buffer.toString('base64'),
+              _meta: { 'openai/resource': { writable: true, etag: hash(file.buffer) } },
+            },
+          ],
+        };
+      }
+      const { selection, ifMatch, blob, bytes } = save;
       const assertWritable = () => {
         ctx.assertCurrent();
+        selection.assertCurrent();
         if (grant.expires <= Date.now()) throw new Error('Spreadsheet access expired.');
       };
       assertWritable();
-      await ctx.assertOwner();
-      if ((await ctx.workspace()) !== grant.directory)
-        throw new Error('Spreadsheet workspace changed.');
-      const before = await ctx.boundary.read(grant.relative);
-      ctx.assertCurrent();
-      if (hash(before.buffer) !== params.ifMatch) return { outcome: 'conflict' };
-      const state = await root(api.runtime.state.resolveStateDir());
-      const backup = `plugin-data/univer/backups/${randomUUID()}/${grant.name}`;
-      await state.write(backup, before.buffer, {
-        mkdir: true,
-        overwrite: false,
-        mode: 0o600,
-        assertBeforeMutation: assertWritable,
+      // A read grant alone cannot write: native MCP approval covers this exact intent.
+      const authorized = await ctx.dispatch('mcp.app.callTool', {
+        sessionKey: scope.sessionKey,
+        agentId: scope.agentId,
+        viewId: grant.viewId,
+        toolName: AUTHORIZE_FILE_SAVE_TOOL,
+        arguments: {
+          token: grant.token,
+          name: grant.name,
+          ifMatch,
+          blob,
+        },
       });
-      await state.write(
-        `${backup}.json`,
-        JSON.stringify({ file: path.join(grant.directory, grant.relative), etag: params.ifMatch }),
-        { overwrite: false, mode: 0o600, assertBeforeMutation: assertWritable },
-      );
-      const latest = await ctx.boundary.read(grant.relative);
-      if (hash(latest.buffer) !== params.ifMatch) return { outcome: 'conflict' };
-      ctx.assertCurrent();
-      try {
-        await ctx.boundary.write(grant.relative, bytes, {
-          renameIdentity: 'strict',
-          assertBeforeMutation: () => {
-            assertWritable();
-            // Root checks ancestry and identity around this synchronous fence.
-            // Recheck bytes immediately before staging/publication, not only
-            // before asynchronous backup and write preparation.
-            const current = readRegularFileSync({
-              filePath: path.join(grant.directory, grant.relative),
-              maxBytes: MAX_FILE_BYTES,
-            });
-            if (hash(current.buffer) !== params.ifMatch) throw new SourceFileConflict();
-          },
-          ...(before.stat ? { mode: before.stat.mode & 0o777 } : {}),
+      assertWritable();
+      if (
+        authorized.isError ||
+        (authorized.structuredContent as { authorized?: boolean })?.authorized !== true
+      )
+        throw new Error('Spreadsheet save was not authorized.');
+      const write = async () => {
+        assertWritable();
+        await ctx.assertBinding();
+        if ((await ctx.workspace()) !== grant.directory)
+          throw new Error('Spreadsheet workspace changed.');
+        const before = await ctx.boundary.read(grant.relative);
+        assertWritable();
+        if (hash(before.buffer) !== ifMatch) return { outcome: 'conflict' };
+        const state = await root(ctx.dataDirectory);
+        const backup = `backups/${randomUUID()}/${grant.name}`;
+        await state.write(backup, before.buffer, {
+          mkdir: true,
+          overwrite: false,
+          mode: 0o600,
+          assertBeforeMutation: assertWritable,
         });
-      } catch (error) {
-        if (error instanceof SourceFileConflict) return { outcome: 'conflict' };
-        throw error;
-      }
-      return { outcome: 'saved', etag: hash(bytes) };
-    };
-    const pending = saving.then(write, write);
-    saving = pending.catch(() => undefined);
-    return pending;
+        await state.write(
+          `${backup}.json`,
+          JSON.stringify({ file: path.join(grant.directory, grant.relative), etag: ifMatch }),
+          { overwrite: false, mode: 0o600, assertBeforeMutation: assertWritable },
+        );
+        const latest = await ctx.boundary.read(grant.relative);
+        assertWritable();
+        if (hash(latest.buffer) !== ifMatch) return { outcome: 'conflict' };
+        try {
+          await ctx.boundary.write(grant.relative, bytes, {
+            renameIdentity: 'strict',
+            assertBeforeMutation: () => {
+              assertWritable();
+              // Root checks ancestry and identity around this synchronous fence.
+              // Recheck bytes immediately before staging/publication, not only
+              // before asynchronous backup and write preparation.
+              const current = readRegularFileSync({
+                filePath: path.join(grant.directory, grant.relative),
+                maxBytes: MAX_FILE_BYTES,
+              });
+              if (hash(current.buffer) !== ifMatch) throw new SourceFileConflict();
+            },
+            ...(before.stat ? { mode: before.stat.mode & 0o777 } : {}),
+          });
+        } catch (error) {
+          if (!(error instanceof SourceFileConflict)) throw error;
+          assertWritable();
+          return { outcome: 'conflict' };
+        }
+        return { outcome: 'saved', etag: hash(bytes) };
+      };
+      const pending = saving.then(write, write);
+      saving = pending.catch(() => undefined);
+      return await pending;
+    } finally {
+      save?.selection.unsubscribe();
+    }
   });
 }

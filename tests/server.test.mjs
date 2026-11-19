@@ -3,6 +3,7 @@ import { mkdtemp, rm, readFile, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -119,6 +120,28 @@ for (const name of ['univer', 'perspective']) {
           arguments: { id: result.structuredContent.id },
         })
       ).structuredContent;
+      const libraryPage = await client.callTool({ name: 'list_documents', arguments: { limit: 1 } });
+      assert.equal(libraryPage.isError, undefined);
+      assert.equal(libraryPage.structuredContent.offset, 0);
+      assert.equal(libraryPage.structuredContent.hasMore, false);
+      assert.deepEqual(libraryPage.structuredContent.documents.map(item => item.id), [document.id]);
+      const endOfLibrary = await client.callTool({ name: 'list_documents', arguments: { offset: 1, limit: 1 } });
+      assert.deepEqual(endOfLibrary.structuredContent.documents, []);
+      assert.equal(endOfLibrary.structuredContent.hasMore, false);
+      const invalidWindow = await client.callTool({ name: 'list_documents', arguments: { offset: -1 } });
+      assert.equal(invalidWindow.isError, true);
+      const database = new DatabaseSync(join(dir, 'documents.sqlite'));
+      const insert = database.prepare('INSERT INTO documents VALUES (?,?,?,?,?,?)');
+      for (let index = 0; index < 101; index++) {
+        insert.run(crypto.randomUUID(), name, `Archive ${index}`, 1,
+          new Date(Date.UTC(2020, 0, 1, 0, index)).toISOString(), JSON.stringify(document.data));
+      }
+      database.close();
+      const first = (await client.callTool({ name: 'list_documents' })).structuredContent;
+      const older = (await client.callTool({ name: 'list_documents', arguments: { offset: first.documents.length } })).structuredContent;
+      assert.equal(first.hasMore, true);
+      assert.equal(older.hasMore, false);
+      assert.equal(new Set([...first.documents, ...older.documents].map(item => item.id)).size, 102);
       if (name === 'univer') {
         document.data.workbook.styles = { currency: { n: { pattern: '¥#,##0.00' } } };
         document.data.workbook.sheets.sheet1.cellData[3] = { 1: { v: 0, s: 'currency' } };

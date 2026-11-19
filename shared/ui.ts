@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { type AppDocument, type Kind, validateData } from './contracts';
 import { applySharedHeader, createApp } from './app-presentation';
+import { createAppContextPublisher } from './app-context';
 import { registerLiveTools, contextText, type LiveEditor, type LiveSaveMode, type LiveSaveResult } from './live-app';
 import { acceptsSnapshotPreparation, createLiveEditorProfile, LIVE_EDITOR_CAPABILITY } from './live-editor-contract';
 import {
@@ -64,9 +65,12 @@ const strings = {
     searchDocuments: '搜索文档',
     noDocuments: '还没有已保存的文档',
     noMatches: '没有匹配的文档',
+    loadMore: '加载更早的文档',
+    searchLoaded: '搜索已加载的文档',
     supportedFormats: '支持格式',
     savedDraftUnchecked: '已保存，当前编辑状态未能核对；请检查后继续',
     copyDraftUnchecked: '副本已保存，当前内容仍保留；请检查后继续',
+    downloadFailed: '导出失败',
   },
   en: {
     library: 'Documents',
@@ -103,9 +107,12 @@ const strings = {
     searchDocuments: 'Search documents',
     noDocuments: 'No saved documents yet',
     noMatches: 'No matching documents',
+    loadMore: 'Load older documents',
+    searchLoaded: 'Search loaded documents',
     supportedFormats: 'Supported formats',
     savedDraftUnchecked: 'Saved. The current draft could not be checked; review it before continuing.',
     copyDraftUnchecked: 'Copy saved. The current draft is retained; review it before continuing.',
+    downloadFailed: 'Could not export the file.',
   },
 };
 const icons: Record<string, string> = {
@@ -154,11 +161,12 @@ export function mountApp(
   let finishIdle: (() => void) | undefined;
   let incoming = Promise.resolve();
   let contextTimer: ReturnType<typeof setTimeout> | undefined;
-  let contextTail: Promise<void> = Promise.resolve();
   let contextSequence = 0;
   let sharingContext = false, contextRequested = false;
   let libraryDocuments: { id: string; title: string; updatedAt: string }[] = [];
   let libraryQuery = '';
+  let libraryHasMore = false;
+  let libraryOffset = 0;
   let libraryLoaded = false;
   const events = new AbortController();
   const profile = createLiveEditorProfile(options.kind === 'univer' ? 'spreadsheet' : 'analysis', {
@@ -167,6 +175,7 @@ export function mountApp(
   const app = createApp({ name: `${label} Offline`, version: '0.1.0' }, {
     tools: {}, experimental: { [LIVE_EDITOR_CAPABILITY]: profile },
   });
+  const contextPublisher = createAppContextPublisher(app);
   const snapshotPreparation = () => acceptsSnapshotPreparation(
     app.getHostCapabilities()?.experimental?.[LIVE_EDITOR_CAPABILITY],
   );
@@ -350,22 +359,30 @@ export function mountApp(
       );
     return response.structuredContent as unknown as AppDocument & {
       documents: { id: string; title: string; updatedAt: string }[];
+      offset?: number;
+      hasMore?: boolean;
       library?: boolean;
     };
   }
-  function synchronizeContext(value: Record<string, unknown>, unchanged: () => boolean, automatic = false) {
+  function inLibrary() {
+    return libraryLoaded && !current && !editor && container.hidden && !library.hidden;
+  }
+  function synchronizeContext(
+    value: Record<string, unknown> | null,
+    unchanged: () => boolean,
+    options: { automatic?: boolean; signal?: AbortSignal } = {},
+  ) {
+    const own = generation;
+    if (!options.automatic) contextRequested = false;
     contextSequence++;
-    const update = contextTail.then(async () => {
-      if (automatic && snapshotPreparation()) return;
-      if (disposed || !unchanged()) throw new Error('CONFLICT: Context target changed before synchronization.');
-      await app.updateModelContext({ content: [{ type: 'text', text: contextText(value) }] });
-      if (disposed || !unchanged()) throw new Error('CONFLICT: Context target changed during synchronization.');
-    });
-    contextTail = update.catch(() => undefined);
-    return update;
+    return contextPublisher.publish(
+      value === null ? null : contextText(value),
+      () => !disposed && own === generation && unchanged() && (!options.automatic || !snapshotPreparation()),
+      options.signal,
+    );
   }
   async function shareContext() {
-    if (disposed || snapshotPreparation() || !app.getHostCapabilities()?.updateModelContext?.text) return;
+    if (disposed || snapshotPreparation() || !contextPublisher.supportsText()) return;
     contextRequested = true;
     if (sharingContext) return;
     sharingContext = true;
@@ -376,9 +393,11 @@ export function mountApp(
       while (contextRequested && !disposed) {
         contextRequested = false;
         const original = current, originalEditor = editor, own = generation, version = editVersion;
+        const libraryActive = inLibrary();
+        if (!libraryActive && (!original || !originalEditor)) continue;
         const sequence = contextSequence;
         const unchanged = () => !disposed && current === original && editor === originalEditor &&
-          own === generation && version === editVersion;
+          own === generation && version === editVersion && (!libraryActive || inLibrary());
         const description = original && originalEditor ? await originalEditor.describe().catch(() => ({})) : {};
         if (!unchanged() || sequence !== contextSequence) continue;
         const value = original && originalEditor ? {
@@ -389,9 +408,9 @@ export function mountApp(
           title: title.value,
           dirty,
           ...description,
-        } : { app: label, screen: 'library', activeDocument: null };
+        } : null;
         // Optional sharing failures must not change a successful file status.
-        await synchronizeContext(value, unchanged, true).catch(() => undefined);
+        await synchronizeContext(value, unchanged, { automatic: true }).catch(() => undefined);
       }
     } finally { sharingContext = false; }
   }
@@ -557,8 +576,8 @@ export function mountApp(
     const search = document.createElement('input');
     search.type = 'search';
     search.dataset.documentSearch = '';
-    search.setAttribute('aria-label', t('searchDocuments'));
-    search.placeholder = t('searchDocuments');
+    search.setAttribute('aria-label', t(libraryHasMore ? 'searchLoaded' : 'searchDocuments'));
+    search.placeholder = t(libraryHasMore ? 'searchLoaded' : 'searchDocuments');
     search.value = libraryQuery;
     const grid = document.createElement('div');
     const populate = () => {
@@ -585,6 +604,23 @@ export function mountApp(
     };
     search.addEventListener('input', () => { libraryQuery = search.value; populate(); });
     section.append(caption, search, grid);
+    if (libraryHasMore) {
+      const more = document.createElement('button');
+      more.className = 'action';
+      more.dataset.libraryAction = 'loadMore';
+      more.textContent = t('loadMore');
+      more.addEventListener('click', () => void run(async () => {
+        const own = generation;
+        const result = await call('list_documents', { offset: libraryOffset });
+        if (disposed || generation !== own || current) return;
+        libraryOffset += result.documents.length;
+        const ids = new Set(libraryDocuments.map(item => item.id));
+        libraryDocuments.push(...result.documents.filter(item => !ids.has(item.id)));
+        libraryHasMore = result.hasMore === true;
+        renderLibrary();
+      }));
+      section.append(more);
+    }
     library.replaceChildren(welcome, section);
     populate();
     if (restoreSearch) { search.focus(); search.setSelectionRange(selection?.[0] ?? 0, selection?.[1] ?? 0); }
@@ -602,7 +638,9 @@ export function mountApp(
     container.hidden = true;
     library.hidden = false;
     libraryDocuments = result.documents;
-    libraryLoaded = true;
+    libraryOffset = result.documents.length;
+    libraryHasMore = result.hasMore === true;
+    libraryLoaded = false;
     title.value = label;
     current = undefined;
     dirty = false;
@@ -613,6 +651,7 @@ export function mountApp(
     renderLibrary();
     notice('');
     labels();
+    libraryLoaded = true;
     void shareContext();
   }
   async function exclusive<T>(operation: () => Promise<T>) {
@@ -774,7 +813,7 @@ export function mountApp(
       if (disposed) return 'closed';
       if (!initialized) return 'loading';
       if (current && editor && !container.hidden) return 'document';
-      if (libraryLoaded && !current && !editor && container.hidden && !library.hidden) return 'library';
+      if (inLibrary()) return 'library';
       return 'loading';
     },
     // Prevent a new, uncommitted cell edit during asynchronous calculation or
@@ -793,7 +832,7 @@ export function mountApp(
     changed,
     notice,
     save: saveCurrent,
-    syncContext: synchronizeContext,
+    syncContext: (value, unchanged, signal) => synchronizeContext(value, unchanged, { signal }),
   });
   function dispatchAction(action: string) {
     if (action === 'rename') {
@@ -818,9 +857,10 @@ export function mountApp(
         if (action === 'export' && current && editor) {
           await editor.commitEdit?.();
           const output = await editor.exportFile(exportFormat?.value);
-          const name =
-            title.value.replace(/\.(xlsx|csv|tsv)$/i, '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') ||
-            label;
+          let name = title.value.replace(/\.(xlsx|csv|tsv|json|html|png|arrow|ndjson|txt)$/i, '')
+            .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_').trim().replace(/[. ]+$/, '');
+          if (!name || /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])(?:\.|$)/i.test(name))
+            name = label;
           const result = await app.downloadFile({
             contents: [
               {
@@ -833,7 +873,8 @@ export function mountApp(
               },
             ],
           });
-          if (result.isError) throw new Error('Download failed.');
+          const { canceled } = (result._meta ?? {}) as { canceled?: unknown };
+          if (result.isError && canceled !== true) throw new Error(t('downloadFailed'));
         }
       },
       action !== 'save' && action !== 'saveCopy',
@@ -930,6 +971,7 @@ export function mountApp(
   app.onteardown = async () => {
     disposed = true;
     generation++;
+    contextPublisher.close();
     events.abort();
     clearTimeout(contextTimer);
     live.clear();

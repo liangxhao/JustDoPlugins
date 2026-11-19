@@ -78,14 +78,17 @@ export class DocumentStore {
       data: JSON.parse(String(row.data)),
     };
   }
-  list() {
+  list(offset = 0, limit = 100) {
     this.assertOpen();
+    if (!Number.isSafeInteger(offset) || offset < 0 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 101)
+      throw new Error('Invalid document list window.');
     return this.db
       .prepare(
         `SELECT id, title, revision, updated_at AS updatedAt FROM documents
-      WHERE kind = ? ORDER BY updated_at DESC LIMIT 100`,
+      WHERE kind = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`,
       )
-      .all(this.kind);
+      .all(this.kind, limit, offset);
   }
   async save(
     id: string,
