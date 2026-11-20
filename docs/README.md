@@ -14,7 +14,7 @@
 | [扩展安装与使用](guides/install-and-use.md) | 扩展的安装、启停、打开应用与本地文档 |
 | [Univer](plugins/extensions/univer/README.md) | 表格编辑、文件预览、源文件保存、MCP 工具与限制 |
 | [Perspective](plugins/extensions/perspective/README.md) | 数据导入、分析视图、MCP 工具与限制 |
-| [Knowledge Wiki](plugins/extensions/knowledge-wiki/README.md) | 资料归档、固定整理批次、知识版本、引用检索与图谱 |
+| [Knowledge Wiki](plugins/extensions/knowledge-wiki/README.md) | 资料归档、可审核研究图谱、固定整理批次、知识版本与引用检索 |
 
 ## 开发与交付
 

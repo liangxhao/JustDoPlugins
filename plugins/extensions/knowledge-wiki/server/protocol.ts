@@ -29,6 +29,7 @@ export interface KnowledgeProtocolTool {
   name: string;
   description: string;
   schema: z.ZodType;
+  outputSchema?: z.ZodType;
   readOnly?: boolean;
   appOnly?: boolean;
   view?: boolean;
@@ -93,6 +94,7 @@ export async function startKnowledgeProtocol(options: KnowledgeProtocolOptions) 
         icons: appIcons,
         // Advertise accepted inputs, with runtime defaults optional and an object root for MCP unions.
         inputSchema: { ...z.toJSONSchema(tool.schema, { target: 'draft-7', io: 'input' }), type: 'object' as const },
+        ...(tool.outputSchema ? { outputSchema: { ...z.toJSONSchema(tool.outputSchema, { target: 'draft-7' }), type: 'object' as const } } : {}),
         annotations: {
           readOnlyHint: Boolean(tool.readOnly),
           destructiveHint: !tool.readOnly,

@@ -1,7 +1,14 @@
 import { fitGraphCamera, layoutGraphNodes } from './graph-layout';
+import type { ResearchGraph } from '../research-contracts';
 
 export interface GraphItem { id: string; label: string; kind: 'page' | 'source'; tone?: string; description?: string }
-export interface GraphLink { source: string; target: string; kind: 'reference' | 'related' | 'supports' | 'contradicts'; label: string }
+export interface GraphLink {
+  id?: string;
+  source: string;
+  target: string;
+  kind: 'reference' | 'related' | 'supports' | 'contradicts' | ResearchGraph['relations'][number]['kind'];
+  label: string;
+}
 interface Point { x: number; y: number }
 export interface GraphState {
   x: number; y: number; zoom: number; positions: Map<string, Point>;
@@ -20,7 +27,8 @@ const svgNode = <K extends keyof SVGElementTagNameMap>(name: K) => document.crea
 
 /** Offline bounded SVG. Positions are display state; no invented nodes or facts. */
 export function drawGraph(container: HTMLElement, items: GraphItem[], inputLinks: GraphLink[], selected: string | undefined,
-  choose: (item: GraphItem) => void, interactive: boolean, state: GraphState, exit?: () => void): GraphHandle {
+  choose: (item: GraphItem) => void, interactive: boolean, state: GraphState, exit?: () => void,
+  edgeOptions?: { label: string; choose: (link: GraphLink) => void }): GraphHandle {
   const events = new AbortController(), animations = new Set<Animation>();
   const nodes = items.slice(0, 80), byId = new Map(nodes.map(node => [node.id, node]));
   const links = inputLinks.filter(link => byId.has(link.source) && byId.has(link.target)).slice(0, 2000);
@@ -30,9 +38,29 @@ export function drawGraph(container: HTMLElement, items: GraphItem[], inputLinks
   const signature = nodes.map(node => node.id).sort().join(',') + links.map(link => `${link.source}:${link.kind}:${link.target}`).sort().join(',');
   const changed = state.signature !== signature;
   const svg = svgNode('svg'), layer = svgNode('g');
-  svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', 'Knowledge graph'); svg.append(layer);
+  svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', edgeOptions?.label ?? 'Knowledge graph'); svg.append(layer);
   svg.style.touchAction = interactive ? 'none' : 'pan-y';
   const marks = new Map<string, SVGGElement>(), edgeMarks: SVGPathElement[] = [];
+  const edgeTargets: SVGPathElement[] = [];
+  const parallel = new Map<GraphLink, number>();
+  const marker = edgeOptions ? svgNode('marker') : undefined;
+  if (marker) {
+    const defs = svgNode('defs'), arrow = svgNode('path');
+    marker.id = `graph-arrow-${crypto.randomUUID()}`;
+    marker.setAttribute('viewBox', '0 0 8 8');
+    marker.setAttribute('refX', '8'); marker.setAttribute('refY', '4'); marker.setAttribute('orient', 'auto');
+    marker.setAttribute('markerUnits', 'userSpaceOnUse');
+    arrow.setAttribute('d', 'M0,0 L8,4 L0,8 Z'); arrow.setAttribute('fill', 'context-stroke');
+    marker.append(arrow); defs.append(marker); svg.prepend(defs);
+    const pairs = new Map<string, GraphLink[]>();
+    for (const link of links) {
+      const key = JSON.stringify([link.source, link.target].sort());
+      const group = pairs.get(key) ?? []; group.push(link); pairs.set(key, group);
+    }
+    for (const group of pairs.values()) group.forEach((link, index) => {
+      parallel.set(link, (index - (group.length - 1) / 2) * 20 * (link.source < link.target ? 1 : -1));
+    });
+  }
   const positions = layoutGraphNodes(nodes, links, state.positions);
   positions.forEach((position, id) => state.positions.set(id, { ...position }));
   while (state.positions.size > 320) { const id = [...state.positions.keys()].find(value => !byId.has(value)); if (!id) break; state.positions.delete(id); }
@@ -41,12 +69,20 @@ export function drawGraph(container: HTMLElement, items: GraphItem[], inputLinks
     animation.finished.then(() => animations.delete(animation)).catch(() => animations.delete(animation));
     return animation;
   };
-  links.forEach(link => {
+  links.forEach((link, index) => {
     const a = positions.get(link.source)!, b = positions.get(link.target)!;
     const path = svgNode('path'); path.setAttribute('d', `M${a.x},${a.y} L${b.x},${b.y}`);
     path.setAttribute('class', `graph-edge ${link.kind}`); path.setAttribute('vector-effect', 'non-scaling-stroke');
     path.setAttribute('role', 'img'); path.setAttribute('aria-label', `${byId.get(link.source)!.label} · ${link.label} · ${byId.get(link.target)!.label}`);
     const title = svgNode('title'); title.textContent = link.label; path.append(title); layer.append(path); edgeMarks.push(path);
+    if (marker) {
+      path.setAttribute('marker-end', `url(#${marker.id})`);
+      path.dataset.edgeIndex = String(index);
+      const hit = svgNode('path'); hit.classList.add('graph-edge-target'); hit.dataset.edgeIndex = String(index);
+      hit.setAttribute('vector-effect', 'non-scaling-stroke'); hit.setAttribute('aria-hidden', 'true');
+      if (link.id) hit.dataset.edgeId = link.id;
+      layer.append(hit); edgeTargets.push(hit);
+    }
   });
   const radius = screenRadius;
   nodes.forEach(node => {
@@ -158,6 +194,25 @@ export function drawGraph(container: HTMLElement, items: GraphItem[], inputLinks
       frame.x += dx; frame.y += dy;
     }
     scaleX = scaleY = frame.scale; tx = frame.x; ty = frame.y;
+    if (marker) {
+      marker.setAttribute('markerWidth', String(8 / scaleX)); marker.setAttribute('markerHeight', String(8 / scaleX));
+      links.forEach((link, index) => {
+        const a = positions.get(link.source)!, b = positions.get(link.target)!;
+        const length = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y));
+        const lane = (parallel.get(link) ?? 0) / scaleX;
+        const control = {
+          x: (a.x + b.x) / 2 - (b.y - a.y) / length * lane,
+          y: (a.y + b.y) / 2 + (b.x - a.x) / length * lane,
+        };
+        const inset = (point: Point, id: string) => {
+          const ratio = Math.min(.8, (radius(byId.get(id)!) + 2) / (scaleX * Math.max(1, Math.hypot(control.x - point.x, control.y - point.y))));
+          return { x: point.x + (control.x - point.x) * ratio, y: point.y + (control.y - point.y) * ratio };
+        };
+        const start = inset(a, link.source), end = inset(b, link.target);
+        const path = `M${start.x},${start.y} Q${control.x},${control.y} ${end.x},${end.y}`;
+        edgeMarks[index].setAttribute('d', path); edgeTargets[index].setAttribute('d', path);
+      });
+    }
     const transform = `matrix(${scaleX} 0 0 ${scaleY} ${tx} ${ty})`; layer.setAttribute('transform', transform);
     svg.dataset.panX = String(state.x); svg.dataset.panY = String(state.y); svg.dataset.zoom = String(state.zoom);
     marks.forEach((group, id) => {
@@ -187,7 +242,15 @@ export function drawGraph(container: HTMLElement, items: GraphItem[], inputLinks
   marks.forEach((group, id) => group.setAttribute('tabindex', id === initialFocus ? '0' : '-1'));
   const itemAt = (target: EventTarget | null) => target instanceof Element ? byId.get(target.closest<SVGGElement>('[data-node-id]')?.dataset.nodeId ?? '') : undefined;
   let moved = false, origin: { x: number; y: number; tx: number; ty: number } | undefined;
-  svg.addEventListener('click', event => { const item = itemAt(event.target); if (item && !moved) { state.focusId = item.id; choose(item); } }, { signal: events.signal });
+  svg.addEventListener('click', event => {
+    if (moved) return;
+    const item = itemAt(event.target);
+    if (item) { state.focusId = item.id; choose(item); return; }
+    if (edgeOptions && event.target instanceof SVGElement && event.target.dataset.edgeIndex !== undefined) {
+      const link = links[Number(event.target.dataset.edgeIndex)];
+      if (link) edgeOptions.choose(link);
+    }
+  }, { signal: events.signal });
   svg.addEventListener('pointerover', event => { const id = itemAt(event.target)?.id; if (id === hoveredId) return; hoveredId = id; highlight(id ?? selected); labels(); }, { signal: events.signal });
   svg.addEventListener('pointerleave', () => { hoveredId = undefined; highlight(selected); labels(); }, { signal: events.signal });
   svg.addEventListener('focusin', event => { const item = itemAt(event.target); if (item) { state.focusId = item.id; highlight(item.id); labels(); } }, { signal: events.signal });

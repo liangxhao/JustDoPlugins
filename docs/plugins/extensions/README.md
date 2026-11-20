@@ -6,7 +6,7 @@
 | ------------------------------------ | ----------------- | ------------- | ----- | ------------------------------ |
 | [Univer](univer/README.md)           | `univer-app`      | `univer`      | 0.1.0 | 离线表格、agent 样式与结构操作、文件预览及源文件写回 |
 | [Perspective](perspective/README.md) | `perspective-app` | `perspective` | 0.1.0 | 14 种离线视图、多面板与点击联动；[覆盖边界](perspective/README.md#图表覆盖与上游边界) |
-| [Knowledge Wiki](knowledge-wiki/README.md) | `knowledge-wiki-app` | `knowledge-wiki` | 0.3.0 | 文件归档与提取、知识审核、正文反链与断链检查、图谱工作台 |
+| [Knowledge Wiki](knowledge-wiki/README.md) | `knowledge-wiki-app` | `knowledge-wiki` | 0.4.0 | 文件归档与提取、证据驱动的研究图谱、知识审核与图谱工作台 |
 
 ## 能力对比
 
@@ -28,7 +28,7 @@
 具体容量、格式兼容性、MCP 工具和未支持能力见各插件详细文档，不能将上游产品的全部能力视为本扩展已经支持。
 两层接口及补齐范围见[能力审查](../../development/app-capabilities.md)。
 
-Knowledge Wiki 使用独立知识存储与工具，不属于上述工作簿接口：支持授权工作区下载导入、有限格式提取、固定整理批次、知识候选/CAS提交、本地字面检索与图谱。复杂格式、容量、证据与实际接入限制见其[唯一详细说明](knowledge-wiki/README.md)。
+Knowledge Wiki 使用独立知识存储与工具，支持授权工作区下载导入、有限格式提取、选定来源的研究图谱、固定整理批次、知识候选和本地字面检索。复杂格式、容量、证据与实际接入限制见[详细说明](knowledge-wiki/README.md)。
 
 ## 后续开发方向
 

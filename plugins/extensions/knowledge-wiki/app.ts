@@ -5,6 +5,7 @@ import './ui/markdown.css';
 import './ui/workspace.css';
 import './ui/catalog-tree.css';
 import './ui/graph-explorer.css';
+import './ui/research-graph.css';
 
 import { createAppContextPublisher, registerAppContextPreparation } from '../../../shared/app-context';
 import { applySharedHeader, createApp } from '../../../shared/app-presentation';
@@ -17,6 +18,8 @@ import { drawGraph, createGraphState, type GraphHandle } from './ui/graph';
 import { analyzeGraph, graphNodeType, type GraphAnalysis, type GraphType } from './ui/graph-analysis';
 import { GraphExplorer, type GraphColorMode } from './ui/graph-explorer';
 import { buildGraphResearchPrompt, type GraphResearchTarget } from './ui/graph-research';
+import { ResearchGraphView } from './ui/research-graph';
+import { researchDraftResultSchema, researchGraphSchema, researchPublishedSchema, researchReceiptSchema, type ResearchGraph } from './research-contracts';
 import { RenameDialog } from './ui/rename';
 import { PageEditor } from './ui/page-editor';
 import { WorkspaceShell } from './ui/workspace';
@@ -54,6 +57,11 @@ let generation = 0;
 let library: LibraryRef | undefined;
 let overview: Overview | undefined;
 let graph: KnowledgeGraph | undefined;
+type ResearchTarget = Extract<InitialTarget, { kind: 'research' }>;
+let researchTarget: ResearchTarget | undefined;
+let researchData: ResearchGraph | undefined;
+let researchUnavailable = false;
+const researchPanel = new ResearchGraphView();
 let searchResult: SearchResult | undefined;
 let searchKind = '';
 let catalogKind: 'page' | 'source' = 'page';
@@ -104,6 +112,7 @@ const uncertainOperations = new Map<string, string>();
 const pendingDeletions = new Map<string, { operationId: string; plan: DeletionSummary }>();
 const pendingCreations = new Map<string, { operationId: string; id: string; title: string; markdown: string }>();
 const pendingDiscards = new Map<string, { operationId: string; candidateId: string }>();
+const pendingResearchPublications = new Map<string, { operationId: string; target: ResearchTarget }>();
 const discardReceipt = z.object({ candidateId: idSchema, status: z.literal('cancelled'), pages: z.tuple([]), revision: z.number().int().nonnegative() }).strict();
 const uncertainOperation = () => library ? uncertainOperations.get(library.id) : undefined;
 const rememberUncertainOperation = (operationId?: string) => {
@@ -187,7 +196,7 @@ let historyVersion = 0;
 historyDialog.addEventListener('close', () => { historyVersion++; });
 const menu = el('div', 'action-menu'); menu.id = 'knowledge-actions'; menu.hidden = true; document.body.append(menu);
 class BusinessError extends Error {
-  constructor(message: string, readonly code?: string) { super(message); }
+  constructor(message: string, readonly code?: string, readonly path?: (string | number)[]) { super(message); }
 }
 const organization: OrganizationPanel = new OrganizationPanel({
   app, call, library: () => library, locale: () => locale,
@@ -214,8 +223,11 @@ async function call(name: string, args: Record<string, unknown>): Promise<Knowle
   const response = await app.callServerTool({ name, arguments: args });
   if (disposed) throw new Error('CLOSED');
   if (response.isError) {
-    const failure = z.object({ state: z.enum(['rejected', 'unknown']), error: z.object({ message: z.string().max(1000), code: z.string().max(80).optional() }) }).safeParse(response.structuredContent);
-    if (failure.success && failure.data.state === 'rejected') throw new BusinessError(failure.data.error.message, failure.data.error.code);
+    const failure = z.object({ state: z.enum(['rejected', 'unknown']), error: z.object({ message: z.string().max(1000), code: z.string().max(80).optional(), path: z.array(z.union([z.string(), z.number()])).optional() }) }).safeParse(response.structuredContent);
+    if (failure.success && failure.data.state === 'rejected') {
+      const { message, code, path } = failure.data.error;
+      throw new BusinessError(message, code, path);
+    }
     throw new Error(t('unknown'));
   }
   return resultSchema.parse(response.structuredContent);
@@ -227,6 +239,7 @@ function acceptLibrary(value: LibraryRef) {
     organization.resetLibrary(); libraryTools.resetLibrary(); urlImport.resetLibrary();
     bodyLinks = undefined; manualAgentRequest?.dialog.close();
     overview = undefined; graph = undefined; searchResult = undefined; selected = undefined;
+    clearResearch();
     pageDetail = undefined; sourceData = undefined; candidateData = undefined; query = ''; searchInput.value = '';
     clearCandidateReview();
     pageLinks = undefined; graphScope = undefined; graphBeforeFocus = undefined; graphState.positions.clear(); graphState.x = 0; graphState.y = 0; graphState.zoom = 1; graphState.signature = '';
@@ -259,8 +272,13 @@ async function loadLibrary(deletion?: DeletionSummary) {
   await runRead(async token => {
     let discardedOwner: string | undefined;
     const pendingOperation = uncertainOperation();
-    if (pendingOperation) {
-      const owner = library?.id;
+    const owner = library?.id;
+    const publication = owner ? pendingResearchPublications.get(owner) : undefined;
+    if (owner && publication && publication.operationId === pendingOperation) {
+      try { await recoverResearchPublication(owner, publication, token); }
+      catch { if (token === generation && !disposed) setFeedback(t('unknown'), true); }
+      if (token !== generation || disposed) return;
+    } else if (pendingOperation) {
       const checked = await call('knowledge_changes', { operationId: pendingOperation });
       if (token !== generation || disposed) return;
       const state = z.object({ operation: z.object({ id: z.string(), found: z.boolean(), result: z.unknown().optional() }).optional() }).parse(checked.data);
@@ -351,6 +369,126 @@ async function loadLibrary(deletion?: DeletionSummary) {
     if (deletion && token === generation) setFeedback(t('deletedItem'));
     if (discardedOwner && library?.id === discardedOwner && token === generation) setFeedback(t('candidateDiscarded'));
   });
+}
+function clearResearch() {
+  researchTarget = undefined;
+  researchData = undefined;
+  researchUnavailable = false;
+  researchPanel.clear();
+}
+function exitResearch() {
+  if (writeBusy) return;
+  clearResearch();
+  lastInitialKey = '';
+  targetFocus = false;
+  void loadLibrary();
+}
+async function loadResearchGraph(target: ResearchTarget, owner: string, token: number) {
+  let response: KnowledgeResult;
+  try { response = await call('research_graph_read', { id: target.id, version: target.version }); }
+  catch (error) {
+    if (token === generation && !disposed && researchTarget === target && library?.id === owner &&
+        error instanceof BusinessError && (error.code === 'CONFLICT' || error.code === 'NOT_FOUND')) {
+      researchUnavailable = true;
+      throw new BusinessError(t('researchUnavailable'), error.code, error.path);
+    }
+    throw error;
+  }
+  if (disposed || token !== generation || researchTarget !== target || library?.id !== owner) return;
+  if (response.type !== 'research_graph' || response.library.id !== owner) throw new BusinessError(t('error'));
+  const value = researchGraphSchema.parse(response.data);
+  if (value.id !== target.id || value.version !== target.version || (researchData?.status === 'published' && value.status !== 'published'))
+    throw new BusinessError(t('error'));
+  researchData = value;
+  researchUnavailable = false;
+  acceptLibrary(response.library);
+}
+function checkedResearchPublication(value: unknown, target: ResearchTarget) {
+  const receipt = researchPublishedSchema.parse(value);
+  if (receipt.id !== target.id || receipt.version !== target.version || receipt.target.id !== target.id || receipt.target.version !== target.version)
+    throw new Error(t('unknown'));
+  return receipt;
+}
+async function recoverResearchPublication(owner: string, pending: { operationId: string; target: ResearchTarget }, token: number) {
+  const response = await call('knowledge_changes', { operationId: pending.operationId });
+  if (disposed || token !== generation || library?.id !== owner) return;
+  const state = z.object({ operation: z.object({ id: idSchema, found: z.boolean(), result: z.unknown().optional() }).optional() }).parse(response.data);
+  if (response.type !== 'changes' || response.library.id !== owner || !state.operation?.found || state.operation.id !== pending.operationId)
+    throw new Error(t('unknown'));
+  const receipt = checkedResearchPublication(state.operation.result, pending.target);
+  pendingResearchPublications.delete(owner);
+  rememberUncertainOperation();
+  acceptLibrary(response.library);
+  return receipt;
+}
+async function refreshResearch(latest = false) {
+  const original = researchTarget, owner = library?.id;
+  if (!original || !owner) return;
+  await runRead(async token => {
+    let target = original;
+    if (latest) {
+      const response = await call('research_draft', { action: 'read', id: original.id });
+      if (disposed || token !== generation || researchTarget !== original || library?.id !== owner) return;
+      const receipt = researchDraftResultSchema.parse(response.data);
+      if (response.type !== 'research_draft' || response.library.id !== owner || receipt.id !== original.id ||
+          receipt.version < original.version || receipt.target.id !== original.id || receipt.target.version !== receipt.version)
+        throw new BusinessError(t('error'));
+      if (receipt.version !== original.version) { clearResearch(); researchTarget = target = receipt.target; }
+    }
+    const pending = pendingResearchPublications.get(owner);
+    let verifiedCurrent = false, unresolved = false;
+    if (pending) {
+      try {
+        const receipt = await recoverResearchPublication(owner, pending, token);
+        verifiedCurrent = Boolean(receipt && receipt.id === target.id && receipt.version === target.version);
+        if (receipt && verifiedCurrent && researchData) researchData = { ...researchData, status: 'published', wikiRevision: receipt.wikiRevision };
+      } catch { unresolved = true; }
+      if (disposed || token !== generation || researchTarget !== target || library?.id !== owner) return;
+    }
+    try {
+      await loadResearchGraph(target, owner, token);
+      if (disposed || token !== generation) return;
+      if (verifiedCurrent) setFeedback(t('researchPublished'));
+      if (unresolved) setFeedback(t('unknown'), true);
+    } catch (error) {
+      if (!verifiedCurrent || disposed || token !== generation) throw error;
+      setFeedback(t('researchRefreshFailed'));
+    }
+  });
+}
+async function publishResearch() {
+  const target = researchTarget, current = researchData, owner = library?.id;
+  if (!target || !current?.nodes.length || current.status !== 'draft' || !owner || disposed || busy || writeBusy ||
+      researchUnavailable || current.missingSources.length || uncertainOperation() || organization.blocksWrites() || libraryTools.blocksWrites()) return;
+  const token = ++generation, operationId = crypto.randomUUID();
+  writeBusy = busy = true; feedback = ''; render();
+  let committed = false;
+  try {
+    const response = await call('research_publish', { id: target.id, version: target.version, operationId });
+    if (disposed || token !== generation || researchTarget !== target || library?.id !== owner) return;
+    if (response.type !== 'research_published' || response.library.id !== owner) throw new Error(t('unknown'));
+    const receipt = checkedResearchPublication(response.data, target);
+    committed = true;
+    researchData = { ...current, status: 'published', wikiRevision: receipt.wikiRevision };
+    acceptLibrary(response.library); catalog.invalidate();
+    setFeedback(t('researchPublished'));
+    await loadResearchGraph(target, owner, token);
+  } catch (error) {
+    if (!disposed && token === generation) {
+      if (committed) setFeedback(t('researchRefreshFailed'));
+      else if (error instanceof BusinessError) {
+        researchUnavailable = error.code === 'NOT_FOUND' ||
+          (error.code === 'CONFLICT' && (error.path?.[0] === 'version' || error.path?.[0] === 'sourceIds'));
+        setFeedback(researchUnavailable ? t('researchUnavailable') : error.message, true);
+      }
+      else {
+        pendingResearchPublications.set(owner, { operationId, target });
+        rememberUncertainOperation(operationId); setFeedback(t('unknown'), true);
+      }
+    }
+  } finally {
+    if (!disposed && token === generation) { writeBusy = busy = false; render(); }
+  }
 }
 async function searchKnowledge(offset = 0) {
   const requestedQuery = query.trim();
@@ -1457,6 +1595,21 @@ function renderStatus() {
 function renderToolbar() {
   title.textContent = library && library.nameRevision > 0 ? library.title : t('title'); title.title = title.textContent;
   for (const child of [...toolbar.children]) if (child !== title) child.remove();
+  if (researchTarget) {
+    const refresh = button('refresh', () => void refreshResearch());
+    const fullLibrary = button('allKnowledge', exitResearch, 'sources');
+    refresh.disabled = busy || writeBusy; fullLibrary.disabled = writeBusy;
+    closeMenu();
+    searchRow.hidden = true;
+    toolbar.append(el('span', 'toolbar-spacer'));
+    if (researchUnavailable) {
+      const latest = button('researchLatest', () => void refreshResearch(true), 'history');
+      latest.disabled = busy || writeBusy;
+      toolbar.append(latest);
+    }
+    toolbar.append(refresh, fullLibrary);
+    return;
+  }
   const options: { key: Message; run: () => void; icon?: string; active?: boolean }[] = [];
   const navigation = targetFocus ? ['graph', 'pages'] as const
     : workspaceActive() ? ['graph', 'candidates'] as const
@@ -1862,6 +2015,25 @@ function renderGraph(host: HTMLElement, expanded: boolean) {
 }
 
 function renderView() {
+  if (researchTarget) {
+    readingSurface = undefined;
+    workspace.element.hidden = true;
+    view.hidden = false;
+    view.classList.remove('graph-view-host');
+    content.classList.remove('wiki-workspace-layout', 'wiki-compact-reading', 'graph-layout');
+    graphDispose?.(); graphDispose = undefined; graphScene = undefined; graphRegion.remove();
+    if (!researchData) { view.replaceChildren(); return; }
+    const controls: HTMLElement[] = [];
+    if (researchData.status === 'draft') {
+      const publish = action('publishResearch', () => void publishResearch());
+      publish.disabled = !researchData.nodes.length || Boolean(researchData.missingSources.length) || researchUnavailable ||
+        busy || writeBusy || Boolean(uncertainOperation()) || organization.blocksWrites() || libraryTools.blocksWrites();
+      controls.push(publish);
+    }
+    researchPanel.update(researchData, locale, t, locatorLabel, controls, researchUnavailable);
+    if (view.firstElementChild !== researchPanel.element) view.replaceChildren(researchPanel.element);
+    return;
+  }
   const expanded = workspaceActive();
   const insights = tab === 'graph' && insightsOpen && !searchResult ? currentGraphProjection() : undefined;
   const showDetail = expanded && !insights && (fullReading || graphPreview) && Boolean(selected);
@@ -2029,7 +2201,7 @@ async function initialResult(result: KnowledgeResult) {
   const target: InitialTarget = result.initialTarget ?? { kind: 'library' };
   const identity = JSON.stringify([result.library.id, target, result.type, result.library.revision, result.library.changeSequence]);
   if (lastInitialKey === identity) return;
-  const expectedType = { library: 'overview', query: 'search', page: 'page', source: 'source', changeSet: 'candidate' }[target.kind];
+  const expectedType = { library: 'overview', query: 'search', page: 'page', source: 'source', changeSet: 'candidate', research: 'research_view' }[target.kind];
   if (result.type !== expectedType) throw new Error('TARGET_MISMATCH');
   // Validate the payload before recording deduplication identity.
   if (result.type === 'overview') data.overview.parse(result.data);
@@ -2041,12 +2213,27 @@ async function initialResult(result: KnowledgeResult) {
   if (target.kind === 'source' && data.sourceDetail.parse(result.data).source.id !== target.id) throw new Error('TARGET_MISMATCH');
   if (target.kind === 'query' && data.search.parse(result.data).query !== target.query.trim()) throw new Error('TARGET_MISMATCH');
   if (target.kind === 'changeSet') { const value = data.candidate.parse(result.data); if (value.id !== target.id || value.contentHash !== target.contentHash) throw new Error('TARGET_MISMATCH'); }
+  if (target.kind === 'research') {
+    const value = researchReceiptSchema.parse(result.data);
+    if (value.id !== target.id || value.version !== target.version || value.target.id !== target.id || value.target.version !== target.version)
+      throw new Error('TARGET_MISMATCH');
+  }
   lastInitialKey = identity;
   historyVersion++; historyDialog.close();
   graphRequest++; graphLoading = graphPreview = false;
   insightsOpen = false; insightMarks = [];
   ++generation; busy = false; feedback = ''; feedbackError = false; acceptLibrary(result.library);
   targetFocus = target.kind !== 'library';
+  if (target.kind === 'research') {
+    if (researchTarget?.id !== target.id || researchTarget.version !== target.version) clearResearch();
+    researchTarget = target;
+    selected = undefined; pageDetail = undefined; sourceData = undefined; candidateData = undefined;
+    clearCandidateReview(); searchResult = undefined; searchOpen = false; fullReading = false; tab = 'graph';
+    graphScope = undefined; graphBeforeFocus = undefined;
+    await refreshResearch();
+    return;
+  }
+  clearResearch();
   if (result.type === 'overview') { overview = data.overview.parse(result.data); graph = overview.graph; }
   if (result.type === 'graph') graph = data.graph.parse(result.data);
   if (target.kind === 'library') { selected = undefined; fullReading = false; tab = 'graph'; searchResult = undefined; graphScope = undefined; graphBeforeFocus = undefined; render(); return; }
@@ -2106,7 +2293,7 @@ toolbarObserver.observe(toolbar);
 app.onteardown = async () => {
   cancelReadingScrollRestore();
   manualAgentRequest?.dialog.remove(); manualAgentRequest = undefined;
-  disposed = true; generation++; graphRequest++; historyVersion++; historyDialog.remove(); inlineImages.dispose(); pageEditor.dispose(); uncertainOperations.clear(); pendingDeletions.clear(); pendingCreations.clear(); pendingDiscards.clear(); agentRequests.clear(); events.abort(); toolbarObserver.disconnect(); workspace.dispose(); catalog.reset(); graphExplorer.reset(); graphDispose?.(); organization.dispose(); libraryTools.dispose(); urlImport.dispose(); renameDialog.dispose();
+  disposed = true; generation++; graphRequest++; historyVersion++; historyDialog.remove(); inlineImages.dispose(); pageEditor.dispose(); uncertainOperations.clear(); pendingDeletions.clear(); pendingCreations.clear(); pendingDiscards.clear(); pendingResearchPublications.clear(); agentRequests.clear(); events.abort(); toolbarObserver.disconnect(); workspace.dispose(); catalog.reset(); graphExplorer.reset(); graphDispose?.(); clearResearch(); organization.dispose(); libraryTools.dispose(); urlImport.dispose(); renameDialog.dispose();
   contextPublisher.close(); sharedReferenceKey = undefined; contextMayContainReference = false; pendingShare = undefined;
   pendingPreview?.controller.abort();
   pendingPreview = undefined;

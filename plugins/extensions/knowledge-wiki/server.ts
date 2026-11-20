@@ -43,6 +43,10 @@ import { sourceFormat } from './source-format';
 import { startKnowledgeProtocol, type KnowledgeProtocolTool } from './server/protocol';
 import { previewMimeType, PREVIEW_PART_BYTES } from './source-preview';
 import { ARCHIVED_IMAGE_MAX_BYTES, archivedImageMimeType, inspectArchivedImage } from './archived-image';
+import {
+  ResearchError, researchDraftResultSchema, researchDraftSchema, researchEvidenceResultSchema, researchEvidenceSchema, researchGraphSchema,
+  researchPublishedSchema, researchPublishSchema, researchScopeSchema, researchStartSchema,
+} from './research-contracts';
 
 const listToolSchema = z.union([
   knowledgeListSchema.safeExtend({ mode: z.literal('items').optional() }),
@@ -58,6 +62,15 @@ const graphToolSchema = z.union([
   knowledgeLinksSchema.extend({ mode: z.literal('links') }),
   knowledgeLinksSchema.extend({ mode: z.literal('body_links') }),
 ]);
+const errorPath = z.array(z.union([z.string(), z.number()]));
+const toolFailureSchema = z.object({
+  ok: z.literal(false),
+  state: z.enum(['rejected', 'unknown']),
+  error: z.object({
+    code: z.string(), message: z.string(), currentRevision: z.number().optional(), path: errorPath.optional(),
+    issues: z.array(z.object({ code: z.string(), path: errorPath, expected: z.string().optional(), unexpected: z.array(z.string()).optional() }).strict()).optional(),
+  }).strict(),
+}).strict();
 
 class ResponseLimitError extends KnowledgeError {
   constructor(readOnly: boolean) {
@@ -85,6 +98,13 @@ function errorResult(error: unknown): CallToolResult {
       code,
       message,
       ...(known && error.currentRevision !== undefined ? { currentRevision: error.currentRevision } : {}),
+      ...(error instanceof ResearchError ? { path: error.path } : {}),
+      ...(error instanceof z.ZodError ? { issues: error.issues.slice(0, 4).map(issue => ({
+        code: issue.code,
+        path: issue.path.map(part => typeof part === 'number' || (typeof part === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,40}$/.test(part)) ? part : '<field>'),
+        ...(issue.code === 'invalid_type' ? { expected: issue.expected } : {}),
+        ...(issue.code === 'unrecognized_keys' ? { unexpected: issue.keys.slice(0, 4).filter(key => /^[a-zA-Z][a-zA-Z0-9_]{0,40}$/.test(key)) } : {}),
+      })) } : {}),
     },
   };
   return {
@@ -139,7 +159,7 @@ async function main() {
       data: unknown;
       initialTarget?: InitialTarget;
     } | Promise<{ type: KnowledgeResult['type']; data: unknown; initialTarget?: InitialTarget }>,
-    presentation: Pick<KnowledgeProtocolTool, 'appOnly' | 'view' | 'globalEntry'> = {},
+    presentation: Pick<KnowledgeProtocolTool, 'appOnly' | 'view' | 'globalEntry' | 'outputSchema'> = {},
   ): KnowledgeProtocolTool => ({
     name,
     description,
@@ -152,6 +172,9 @@ async function main() {
       const output = await run(input as z.output<Schema>, writeGuard, signal);
       return result(output.type, output.data, readOnly, output.initialTarget);
     },
+  });
+  const researchOutput = (type: KnowledgeResult['type'], data: z.ZodType) => ({
+    outputSchema: z.union([resultSchema.extend({ type: z.literal(type), data }), toolFailureSchema]),
   });
 
   const listGroups = (input: z.output<typeof knowledgeGroupsSchema>) => ({
@@ -257,7 +280,7 @@ async function main() {
     ),
     defineTool(
       'knowledge_view',
-      'Show the Knowledge Wiki for an explicitly selected library, search, source, page revision or change candidate. This read-only tool opens the interactive view.',
+      'Open the Knowledge Wiki at a selected library, search, source, page revision, change candidate or exact research graph target. For a research draft or published graph, pass the target from the saved research receipt.',
       z.object({ target: initialTargetSchema }).strict(),
       true,
       ({ target }) => {
@@ -270,6 +293,8 @@ async function main() {
             return { type: 'page', data: repository.read(readSchema.parse({ kind: 'page', id: target.id, revision: target.revision })), initialTarget: target };
           case 'source':
             return { type: 'source', data: repository.read(readSchema.parse({ kind: 'source', id: target.id })), initialTarget: target };
+          case 'research':
+            return { type: 'research_view', data: repository.researchView(target.id, target.version, true), initialTarget: target };
           case 'changeSet': {
             const candidate = repository.read(readSchema.parse({ kind: 'candidate', id: target.id })) as Candidate;
             if (candidate.contentHash !== target.contentHash)
@@ -279,6 +304,46 @@ async function main() {
         }
       },
       { view: true },
+    ),
+    defineTool(
+      'research_start',
+      'Prepare a scoped paper graph from one to four exact archived source version IDs selected by the user. Requires usable text extraction. Returns numbered sources, limitations, policy and a research ID. Does not change Wiki articles or the global organization queue.',
+      researchStartSchema,
+      false,
+      (input, guard) => ({ type: 'research_scope', data: repository.researchStart(input, guard) }),
+      researchOutput('research_scope', researchScopeSchema),
+    ),
+    defineTool(
+      'research_evidence',
+      'Read up to four short evidence windows from the research scope. Source and block numbers start at 1. Omit windows for one window per source. A query looks for a literal passage in the selected sources and suggests matching Wiki titles. Follow nextOffset or nextBlock only as needed. Cite ref and an exact excerpt in the draft.',
+      researchEvidenceSchema,
+      true,
+      input => ({ type: 'research_evidence', data: repository.researchEvidence(input) }),
+      researchOutput('research_evidence', researchEvidenceResultSchema),
+    ),
+    defineTool(
+      'research_draft',
+      'Read or patch a scoped research draft. action=read returns the current version and keys; specify detail to read one exact node or relation for editing. action=save edits a few nodes and relations by short local keys with verbatim evidence quotes. Use returned version for the next patch. Save does not publish.',
+      researchDraftSchema,
+      false,
+      (input, guard) => ({ type: 'research_draft', data: repository.researchDraft(input, guard) }),
+      researchOutput('research_draft', researchDraftResultSchema),
+    ),
+    defineTool(
+      'research_publish',
+      'Publish exactly the reviewed research draft version in one write and return its graph target. In conversation, require either explicit authorization in the original bounded request or user confirmation of this exact draft. Use a stable operation ID. After an unknown outcome, look up that ID with knowledge_changes before taking another action.',
+      researchPublishSchema,
+      false,
+      (input, guard) => ({ type: 'research_published', data: repository.researchPublish(input, guard) }),
+      researchOutput('research_published', researchPublishedSchema),
+    ),
+    defineTool(
+      'research_graph_read',
+      'Read the full review projection for the exact research graph shown in the App.',
+      z.object({ id: idSchema, version: researchPublishSchema.shape.version }).strict(),
+      true,
+      ({ id, version }) => ({ type: 'research_graph', data: repository.researchView(id, version) }),
+      { appOnly: true, ...researchOutput('research_graph', researchGraphSchema) },
     ),
     defineTool(
       'source_import',

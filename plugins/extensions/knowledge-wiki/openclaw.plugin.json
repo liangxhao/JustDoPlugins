@@ -1,7 +1,7 @@
 {
   "id": "knowledge-wiki-app",
   "name": "Knowledge Wiki",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Local source archives, versioned Wiki knowledge, retrieval and relationship graphs.",
   "enabledByDefault": false,
   "categories": ["productivity"],

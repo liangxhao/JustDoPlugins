@@ -71,6 +71,8 @@ node tests/perspective-gallery.mjs
 
 Knowledge Wiki 的存储、提取器、stdio 服务、混合资料完整流程和真实 AppBridge 测试位于 `tests/knowledge-wiki-*.test.mjs`，均纳入 `npm test`。原生导入与 host-binding 回归需要匹配的公开 SDK 运行文件，默认查找 `node_modules/openclaw/dist/plugin-sdk`，外置时设置 `OPENCLAW_SDK_ROOT`。host-binding 使用最终原生入口、真实 SDK 会话/文件/配置 API 与 stdio，调用 authority 和 Agent 候选仍为合成，不能代替真实 Gateway 授权签发验收。专门排查界面时运行 `node --test tests/knowledge-wiki-ui.test.mjs`；现有 `npm run test:ui` 的工作簿场景不自动替代知识库行为验证。回归覆盖固定批次、无变化回执、中文短词、不可变原件、旧提取引用、候选正文/关系审核、CAS、迟到回包、消息接纳/拒绝/未知和未知写入查证。
 
+研究图谱的真实宿主验收使用两组内容和出处预先核定的合成论文，每组两篇。第一组有一项可比结果，第二组方法不同且缺少直接可比证据。分别记录归档、证据获取、首份可审核草稿、应用和打开本次图谱所用工具次数，检查无效调用、未知回执恢复和中断后续写。逐条核对方法、发现、局限与对应物理页摘录，并检查跨论文比较的条件。加入一次部分提取和一次同名冲突，核对提示与可恢复性。用证据准确性和关系的具体解释评估内容质量。
+
 最终交付包可通过 `KNOWLEDGE_WIKI_PACKAGE_DIR` 指向其独立根目录，运行知识库 flow 与 package UI smoke 验证；测试复制或从该目录启动运行文件，使用独立工作目录、空缓存及状态目录。服务端网络探针拒绝公网连接，浏览器拦截公网请求。真实宿主授权和调度接入仍需另外验收。
 
 0.3 另有离线 PDF、知识维护与界面回归：真实 PDF 物理页/Unicode/空白/损坏/密码、输出/取消/并发/20秒截止、包外可选依赖阻断；用途与规则 CAS/旧批次快照、入出关系、全库结构检查、超大诊断回执恢复和引用分段；图谱缩放/聚焦/键盘/触屏/reduced-motion，以及切换知识库后的请求前校验和旧回包失效。stdio 回归也接受 `KNOWLEDGE_WIKI_PACKAGE_DIR`，可从最终包验证 PDF 与维护工具，不能用纯存储 mock 替代。

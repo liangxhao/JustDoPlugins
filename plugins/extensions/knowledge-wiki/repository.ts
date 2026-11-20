@@ -27,6 +27,12 @@ import {
 import { extractSource } from './extractors';
 import { articleLinkTokens } from './markdown-syntax';
 import { ObjectStore, hashBytes } from './repository/objects';
+import { patchResearch, readResearchDraft, researchGraph, researchLocator, researchPayload, researchReceipt, researchTitleKey, type ResearchRecord } from './repository/research';
+import {
+  RESEARCH_LIMITS, ResearchError, researchDraftSchema, researchEvidenceSchema, researchPublishSchema, researchStartSchema,
+  type ResearchDraftInput, type ResearchDraftResult, type ResearchEvidenceInput, type ResearchEvidenceResult, type ResearchGraph,
+  type ResearchPublishInput, type ResearchReceipt, type ResearchScope, type ResearchStartInput,
+} from './research-contracts';
 import { searchSnippet, searchTerms } from './search-terms';
 
 type Row = Record<string, any>;
@@ -123,6 +129,7 @@ export class KnowledgeRepository {
       CREATE TABLE IF NOT EXISTS pages(id TEXT NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(id,revision));
       CREATE TABLE IF NOT EXISTS page_heads(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,FOREIGN KEY(id,revision) REFERENCES pages(id,revision));
       CREATE TABLE IF NOT EXISTS candidates(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS research(id TEXT PRIMARY KEY,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS relations(id TEXT PRIMARY KEY,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS packs(id TEXT PRIMARY KEY,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS knowledge_policy(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);
@@ -151,7 +158,7 @@ export class KnowledgeRepository {
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   private stored<T>(table: string, id: string): T {
-    const allowed = ['source_versions', 'active_source_versions', 'extractions', 'anchors', 'candidates', 'packs', 'relations', 'organization_batches'];
+    const allowed = ['source_versions', 'active_source_versions', 'extractions', 'anchors', 'candidates', 'packs', 'relations', 'organization_batches', 'research'];
     if (!allowed.includes(table)) throw new Error('Invalid internal table.');
     const row = this.one(`SELECT data FROM ${table} WHERE id=?`, id);
     if (!row) fail('NOT_FOUND', 'Knowledge object was not found in this library.');
@@ -673,6 +680,157 @@ export class KnowledgeRepository {
     });
     return { query: input.query, hits, offset: input.offset, hasMore: rows.length > input.limit, strategy: phrases.length ? 'trigram' : 'literal' };
   }
+  researchStart(value: ResearchStartInput, guard?: WriteGuard): ResearchScope {
+    const input = researchStartSchema.parse(value);
+    return this.write(input.operationId, { kind: 'research.start', ...input }, guard, () => {
+      const seen = new Set<string>(), extractionIds: string[] = [];
+      const sources = input.sourceIds.map((id, index) => {
+        const path = ['sourceIds', index];
+        if (seen.has(id)) throw new ResearchError('INVALID_INPUT', 'Select each source version once.', path);
+        seen.add(id);
+        if (!this.one('SELECT 1 FROM active_source_versions WHERE id=?', id))
+          throw new ResearchError('NOT_FOUND', 'The selected archived source version is unavailable.', path);
+        const source = this.source(id), extraction = source.extraction;
+        if (!extraction || !extraction.blockCount || (extraction.status !== 'complete' && extraction.status !== 'partial'))
+          throw new ResearchError('INVALID_INPUT', 'The selected source needs a usable extraction. Read its status and finish extraction before preparing research.', path);
+        extractionIds.push(extraction.id);
+        const title = source.displayName ?? source.title;
+        const { warnings, warningsTruncated } = extractionPreview(extraction);
+        return {
+          number: index + 1, id, title, status: extraction.status, blocks: extraction.blockCount, warnings,
+          provenance: extraction.provenance, ...(warningsTruncated ? { warningsTruncated: true as const } : {}),
+        };
+      });
+      const { purpose, rulesText } = this.policy({ action: 'read' });
+      const scope = { id: randomUUID(), version: 0 as const, sources, policy: { purpose, rulesText } };
+      this.saveResearch({ ...scope, extractionIds, status: 'draft', nodes: [], relations: [] });
+      this.bump('research.prepared', scope.id);
+      return scope;
+    });
+  }
+
+  researchEvidence(value: ResearchEvidenceInput): ResearchEvidenceResult {
+    const input = researchEvidenceSchema.parse(value);
+    return this.readSnapshot(() => {
+      const record = this.stored<ResearchRecord>('research', input.id);
+      if (record.status === 'draft') this.assertResearchSources(record);
+      const search = input.query ? new RegExp(input.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu') : undefined;
+      const windows = input.windows ?? record.sources.map(({ number }, index) => {
+        if (search) {
+          const saved = this.one('SELECT blocks FROM extractions WHERE id=?', record.extractionIds[index]);
+          const blocks: ExtractionBlock[] = JSON.parse(saved!.blocks);
+          for (const [blockIndex, block] of blocks.entries()) {
+            const match = search.exec(block.text);
+            if (match) return { source: number, block: blockIndex + 1, offset: Math.max(0, [...block.text.slice(0, match.index)].length - 100) };
+          }
+        }
+        return { source: number, block: 1, offset: 0 };
+      });
+      const evidence = windows.map((window, index) => {
+        const { source, block } = window, offset = window.offset ?? 0;
+        const item = this.researchBlock(record, source, block, ['windows', index]);
+        const text = [...item.text];
+        if (offset >= text.length) throw new ResearchError('INVALID_INPUT', 'Use an offset inside this evidence block.', ['windows', index, 'offset']);
+        const end = Math.min(offset + RESEARCH_LIMITS.window, text.length);
+        return {
+          ref: `${source}:${block}`, source, block, locator: researchLocator(item.locator), text: text.slice(offset, end).join(''), offset,
+          ...(end < text.length ? { nextOffset: end } : {}),
+          ...(block > 1 ? { previousBlock: block - 1 } : {}),
+          ...(block < record.sources[source - 1].blocks ? { nextBlock: block + 1 } : {}),
+        };
+      });
+      const related = input.query ? this.search(searchSchema.parse({ query: input.query, kinds: ['page'], limit: 5 })).hits.map(({ id, revision, title }) => ({ id, revision, title })) : [];
+      return { id: record.id, evidence, related };
+    });
+  }
+
+  researchDraft(value: ResearchDraftInput, guard?: WriteGuard): ResearchDraftResult {
+    const input = researchDraftSchema.parse(value);
+    if (input.action === 'read') return readResearchDraft(this.stored<ResearchRecord>('research', input.id), input.detail);
+    return this.write(input.operationId, { kind: 'research.save', ...input }, guard, () => {
+      const record = this.researchAtVersion(input.id, input.version);
+      if (record.status !== 'draft') throw new ResearchError('CONFLICT', 'This research is already published.', ['id'], record.version);
+      this.assertResearchSources(record);
+      const anchors = new Map<string, Anchor>();
+      const next = patchResearch(record, input, (ref, path) => {
+        const cached = anchors.get(ref);
+        if (cached) return cached;
+        const [source, block] = ref.split(':').map(Number);
+        const item = this.researchBlock(record, source, block, path);
+        const row = this.one("SELECT data FROM anchors WHERE extraction_id=? AND json_extract(data,'$.blockId')=?", record.extractionIds[source - 1], item.id);
+        if (!row) throw new ResearchError('INTEGRITY', 'The saved extraction has no anchor for this block.', path);
+        const anchor: Anchor = JSON.parse(row.data);
+        anchors.set(ref, anchor);
+        return anchor;
+      });
+      if (!this.withinResponseBudget('research_graph', researchGraph(next)))
+        throw new ResearchError('LIMIT_EXCEEDED', 'Shorten the claims and quotes so the full draft can be reviewed.', ['nodes']);
+      this.saveResearch(next);
+      this.bump('research.updated', next.id, next.version);
+      return researchReceipt(next);
+    });
+  }
+
+  researchPublish(value: ResearchPublishInput, guard?: WriteGuard): ResearchReceipt {
+    const input = researchPublishSchema.parse(value);
+    return this.write(input.operationId, { kind: 'research.publish', ...input }, guard, () => {
+      const record = this.researchAtVersion(input.id, input.version);
+      if (record.status === 'published') return researchReceipt(record);
+      this.assertResearchSources(record);
+      const payload = researchPayload(record);
+      const titles = new Map(payload.pages.map(({ title }, index) => [researchTitleKey(title), index]));
+      for (const row of this.db.prepare(`SELECT json_extract(p.data,'$.title') AS title FROM ${PAGE_FROM}`).iterate()) {
+        const index = titles.get(researchTitleKey(String(row.title)));
+        if (index !== undefined)
+          throw new ResearchError('CONFLICT', 'A current Wiki article already has this title. Revise the draft title or use the maintenance tools to update the existing page.', ['nodes', index, 'title']);
+      }
+      this.validatePayload(payload);
+      this.commitPayload(payload);
+      const wikiRevision = this.library().revision + 1;
+      const published: ResearchRecord = { ...record, status: 'published', wikiRevision };
+      this.saveResearch(published);
+      this.db.prepare('UPDATE library SET revision=?').run(wikiRevision);
+      this.bump('research.published', published.id, wikiRevision);
+      return researchReceipt(published);
+    });
+  }
+
+  researchView(id: string, version: number, summary: true): ResearchReceipt;
+  researchView(id: string, version: number, summary?: false): ResearchGraph;
+  researchView(id: string, version: number, summary = false): ResearchReceipt | ResearchGraph {
+    return this.readSnapshot(() => {
+      const record = this.researchAtVersion(id, version);
+      if (record.status === 'draft') this.assertResearchSources(record);
+      return summary ? researchReceipt(record) : researchGraph(record);
+    });
+  }
+
+  private saveResearch(record: ResearchRecord) {
+    this.db.prepare('INSERT INTO research VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(record.id, json(record));
+  }
+
+  private researchAtVersion(id: string, version: number): ResearchRecord {
+    const record = this.stored<ResearchRecord>('research', id);
+    if (record.version !== version)
+      throw new ResearchError('CONFLICT', 'The research draft changed. Read its current version before editing or approving.', ['version'], record.version);
+    return record;
+  }
+
+  private assertResearchSources(record: ResearchRecord) {
+    for (const [index, source] of record.sources.entries()) {
+      if (!this.one('SELECT 1 FROM active_source_versions WHERE id=?', source.id))
+        throw new ResearchError('CONFLICT', 'A selected source version was removed. Prepare new research using available sources.', ['sourceIds', index]);
+    }
+  }
+
+  private researchBlock(record: ResearchRecord, source: number, block: number, path: (string | number)[]): ExtractionBlock {
+    const extractionId = record.extractionIds[source - 1];
+    if (!extractionId) throw new ResearchError('INVALID_INPUT', 'Use a source number from this research scope.', path);
+    const row = this.one('SELECT json_extract(blocks, ?) AS block FROM extractions WHERE id=?', `$[${block - 1}]`, extractionId);
+    if (!row?.block) throw new ResearchError('INVALID_INPUT', 'Use an evidence block returned for the selected source.', path);
+    return JSON.parse(row.block) as ExtractionBlock;
+  }
+
   stage(value: StageInput, guard?: WriteGuard): Candidate {
     const input = stageSchema.parse(value);
     return this.write(input.operationId, { kind: 'stage', ...input }, guard, () => {
@@ -738,18 +896,7 @@ export class KnowledgeRepository {
         const batch = this.stored<OrganizationBatch>('organization_batches', candidate.organization.batchId);
         if (batch.status !== 'staged' || batch.candidateId !== candidate.id) fail('CONFLICT', 'Organization candidate is no longer active.');
       }
-      const pages: PageSummary[] = [];
-      for (const mutation of candidate.payload.pages) {
-        const category = mutation.category ?? (mutation.expectedRevision ? this.page(mutation.id).category : 'other') ?? 'other';
-        const page: WikiPage = { id: mutation.id, revision: mutation.expectedRevision + 1, title: mutation.title, markdown: mutation.markdown, tags: mutation.tags, citationIds: mutation.citationIds, category, updatedAt: now() };
-        this.savePage(page);
-        pages.push(summary(page));
-      }
-      for (const relation of candidate.payload.relations) {
-        const id = hashBytes(json([relation.from, relation.to, relation.kind]));
-        const edge: GraphEdge = { id, ...relation };
-        this.db.prepare('INSERT INTO relations VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(id, json(edge));
-      }
+      const pages = this.commitPayload(candidate.payload);
       this.db.prepare('UPDATE candidates SET data=? WHERE id=?').run(json({ ...candidate, status: 'committed' }), candidate.id);
       const revision = library.revision + (candidate.payload.pages.length || candidate.payload.relations.length ? 1 : 0);
       if (candidate.organization) {
@@ -761,6 +908,20 @@ export class KnowledgeRepository {
       this.bump('wiki.committed', candidate.id, revision);
       return { candidateId: candidate.id, status: 'committed', pages, revision };
     });
+  }
+  private commitPayload(payload: Candidate['payload']): PageSummary[] {
+    const pages = payload.pages.map(mutation => {
+      const category = mutation.category ?? (mutation.expectedRevision ? this.page(mutation.id).category : 'other') ?? 'other';
+      const page: WikiPage = { id: mutation.id, revision: mutation.expectedRevision + 1, title: mutation.title, markdown: mutation.markdown, tags: mutation.tags, citationIds: mutation.citationIds, category, updatedAt: now() };
+      this.savePage(page);
+      return summary(page);
+    });
+    for (const relation of payload.relations) {
+      const id = hashBytes(json([relation.from, relation.to, relation.kind]));
+      const edge: GraphEdge = { id, ...relation };
+      this.db.prepare('INSERT INTO relations VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(id, json(edge));
+    }
+    return pages;
   }
   policy(value: KnowledgePolicyInput, guard?: WriteGuard): KnowledgePolicy {
     const input = knowledgePolicySchema.parse(value);

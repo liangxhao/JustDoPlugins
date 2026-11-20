@@ -83,8 +83,9 @@ test('knowledge MCP: real discovery publishes explicit UI and keeps ordinary rea
     assert.deepEqual(modelNames, [
       'evidence_pack', 'knowledge_catalog_update', 'knowledge_changes', 'knowledge_delete', 'knowledge_export', 'knowledge_graph', 'knowledge_health', 'knowledge_list',
       'knowledge_policy', 'knowledge_read', 'knowledge_rename', 'knowledge_search', 'knowledge_view', 'organization_batch',
+      'research_draft', 'research_evidence', 'research_publish', 'research_start',
       'source_extract', 'source_import', 'wiki_apply', 'wiki_commit',
-    ].sort(), 'The eighteen model-visible MCP tools include the same catalog and deletion routes used by the App.');
+    ].sort(), 'The model-visible catalog includes scoped research and the existing maintenance tools.');
     const manual = tools.find(tool => tool.name === 'open_knowledge');
     const visual = tools.find(tool => tool.name === 'knowledge_view');
     assert.ok(manual && visual);

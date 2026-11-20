@@ -570,18 +570,21 @@ export type InitialTarget =
   | { kind: 'query'; query: string }
   | { kind: 'page'; id: string; revision: number }
   | { kind: 'source'; id: string }
+  | { kind: 'research'; id: string; version: number }
   | { kind: 'changeSet'; id: string; contentHash: string };
+export const researchTargetSchema = z.object({ kind: z.literal('research'), id: idSchema, version: revisionSchema }).strict();
 export const initialTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('library') }).strict(),
   z.object({ kind: z.literal('query'), query: z.string().max(200) }).strict(),
   z.object({ kind: z.literal('page'), id: idSchema, revision: z.number().int().positive() }).strict(),
   z.object({ kind: z.literal('source'), id: idSchema }).strict(),
+  researchTargetSchema,
   z.object({ kind: z.literal('changeSet'), id: idSchema, contentHash: hashSchema }).strict(),
 ]);
 export const resultSchema = z.object({
   ok: z.literal(true),
   library: z.object({ id: idSchema, title: titleSchema, nameRevision: revisionSchema, revision: revisionSchema, changeSequence: revisionSchema }).strict(),
-  type: z.enum(['overview', 'source', 'extraction', 'page', 'anchor', 'anchor_part', 'candidate', 'commit', 'search', 'graph', 'changes', 'evidence', 'export', 'organization_queue', 'organization_batch', 'knowledge_links', 'body_links', 'knowledge_health', 'knowledge_policy', 'rename', 'list', 'history', 'groups', 'catalog_update', 'delete_preview', 'deleted']),
+  type: z.enum(['overview', 'source', 'extraction', 'page', 'anchor', 'anchor_part', 'candidate', 'commit', 'search', 'graph', 'changes', 'evidence', 'export', 'organization_queue', 'organization_batch', 'knowledge_links', 'body_links', 'knowledge_health', 'knowledge_policy', 'rename', 'list', 'history', 'groups', 'catalog_update', 'delete_preview', 'deleted', 'research_scope', 'research_evidence', 'research_draft', 'research_published', 'research_view', 'research_graph']),
   data: z.unknown(),
   initialTarget: initialTargetSchema.optional(),
 }).strict();
