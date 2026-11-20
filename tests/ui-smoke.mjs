@@ -13,6 +13,42 @@ import { spreadsheetFixture } from './xlsx-fixture.mjs';
 import { verifyLiveApp } from './live-app-checks.mjs';
 import { listenLoopback } from './loopback-host.mjs';
 
+async function setSharedHeader(page, editor, left) {
+  await page.evaluate(left => {
+    globalThis.bridge.setHostContext({ 'ui/shared-header': { height: 44, left, right: 96 } });
+  }, left);
+  await editor.locator(`html[data-shared-header][style*="--app-header-left: ${left}px"]`).waitFor();
+}
+
+async function visibleToolbarButtonCenter(button) {
+  const layout = await button.evaluate(element => {
+    const toolbar = element.closest('[data-app-toolbar]');
+    const toolbarBounds = toolbar.getBoundingClientRect();
+    const style = getComputedStyle(toolbar);
+    const availableLeft = toolbarBounds.left + parseFloat(style.paddingLeft);
+    const availableRight = toolbarBounds.right - parseFloat(style.paddingRight);
+    const bounds = element.getBoundingClientRect();
+    const y = bounds.top + bounds.height / 2;
+    return {
+      label: element.getAttribute('aria-label'),
+      availableLeft,
+      availableRight,
+      left: bounds.left,
+      right: bounds.right,
+      reachable: !element.disabled && [bounds.left + 1, bounds.right - 1].every(x =>
+        element.contains(document.elementFromPoint(x, y)),
+      ),
+    };
+  });
+  assert.ok(
+    layout.left >= layout.availableLeft && layout.right <= layout.availableRight && layout.reachable,
+    `Save action must be fully visible and clickable before any scrolling: ${JSON.stringify(layout)}`,
+  );
+  const bounds = await button.boundingBox();
+  assert.ok(bounds);
+  return [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
+}
+
 const host = await build({
   entryPoints: ['tests/host.ts'],
   bundle: true,
@@ -222,7 +258,8 @@ try {
           true,
           'Read-only state must remain visible in narrow layouts',
         );
-        await page.setViewportSize({ width: 1360, height: 790 });
+        // The desktop shared row reserves roughly 40% of card width for the App.
+        await setSharedHeader(page, editor, 146);
         assert.equal(
           await editor.getByRole('button', { name: '保存', exact: true }).isVisible(),
           false,
@@ -237,8 +274,19 @@ try {
           .evaluate(async element =>
             element.restore({ group_by: ['编号'], columns: ['金额'], settings: false }),
           );
-        await editor.getByRole('button', { name: '保存副本', exact: true }).click();
-        await editor.locator('[data-app-toolbar] #status').filter({ hasText: '已保存' }).waitFor();
+        await page.setViewportSize({ width: 366, height: 790 });
+        await page.evaluate(() => globalThis.bridge.setHostContext({ locale: 'en-US' }));
+        await setSharedHeader(page, editor, 114);
+        const [saveCopyX, saveCopyY] = await visibleToolbarButtonCenter(
+          editor.getByRole('button', { name: 'Save copy', exact: true }),
+        );
+        await page.mouse.click(saveCopyX, saveCopyY);
+        await editor.locator('[data-app-toolbar] #status').filter({ hasText: 'Saved' }).waitFor();
+        await page.evaluate(() =>
+          globalThis.bridge.setHostContext({ 'ui/shared-header': null, locale: 'zh-CN' }),
+        );
+        await editor.locator('html:not([data-shared-header])').waitFor();
+        await page.setViewportSize({ width: 1360, height: 790 });
         await editor.locator('.title:not(:disabled)').waitFor();
         const docs = (await client.callTool({ name: 'list_documents', arguments: {} }))
           .structuredContent.documents;
@@ -276,6 +324,11 @@ try {
           .filter({ hasText: '已保存' })
           .waitFor({ timeout: 90000 });
         await editor.locator('.title:not(:disabled)').waitFor();
+        assert.equal(
+          await editor.getByRole('button', { name: '保存副本', exact: true }).isVisible(),
+          true,
+          'Writable file previews retain the separate save-copy action',
+        );
         const nameBox = editor.locator('[data-u-comp="defined-name"] input');
         await nameBox.fill('C3');
         await nameBox.press('Enter');
@@ -569,7 +622,7 @@ try {
       await page.screenshot({
         path: join(reports, 'screenshots', `${name}-narrow-error.png`),
       });
-      await page.setViewportSize({ width: 900, height: 790 });
+      await page.setViewportSize({ width: 936, height: 790 });
       await editor.locator('#editor').evaluate(element => {
         globalThis.originalEditor = element.firstElementChild;
       });
@@ -577,18 +630,15 @@ try {
       const toolbar = editor.locator('[data-app-toolbar]');
       const status = toolbar.locator('#status');
       const errorText = await status.textContent();
+      const saveButton = toolbar.getByRole('button', { name: '保存', exact: true });
       for (let attempt = 0; attempt < 2; attempt++) {
-        await page.evaluate(() =>
-          globalThis.bridge.setHostContext({
-            'ui/shared-header': { height: 44, left: 180, right: 96 },
-          }),
-        );
-        await editor.locator('html[data-shared-header]').waitFor();
+        await setSharedHeader(page, editor, 456);
       }
       assert.equal(await editor.locator('.title').isVisible(), false);
       assert.equal(await toolbar.evaluate(el => el.offsetHeight), 44);
       assert.equal(await status.isVisible(), true);
       assert.equal(await status.textContent(), errorText);
+      await visibleToolbarButtonCenter(saveButton);
       await editor
         .locator('[data-app-toolbar]')
         .getByRole('button', { name: '重命名', exact: true })
@@ -605,10 +655,15 @@ try {
       assert.equal(await editor.locator('.title').inputValue(), '共享标题栏验证');
       assert.equal(await status.textContent(), '未保存');
       assert.equal(await page.evaluate(() => globalThis.businessCalls), calls);
-      await editor.getByRole('button', { name: '保存', exact: true }).click();
+      await page.setViewportSize({ width: 420, height: 790 });
+      await setSharedHeader(page, editor, 146);
+      const [saveX, saveY] = await visibleToolbarButtonCenter(saveButton);
+      await page.mouse.click(saveX, saveY);
       await status.filter({ hasText: '已保存' }).waitFor();
       const library = await client.callTool({ name: 'list_documents', arguments: {} });
       assert.ok(library.structuredContent.documents.some(item => item.title === '共享标题栏验证'));
+      await page.setViewportSize({ width: 936, height: 790 });
+      await setSharedHeader(page, editor, 456);
       await page.screenshot({
         path: join(reports, 'screenshots', `${name}-shared-header.png`),
       });

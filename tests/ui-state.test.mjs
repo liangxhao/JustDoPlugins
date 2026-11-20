@@ -71,7 +71,7 @@ globalThis.startFixture = () => mountApp('Univer', async (container, changed) =>
         }));
         builder.onLoad({ filter: /.*/, namespace: 'transport' }, () => ({
           contents:
-            'export const createApp=(_info,capabilities)=>{globalThis.declaredCapabilities=capabilities;return globalThis.fixtureApp;}; export const applySharedHeader=()=>{};',
+            'export const createApp=(_info,capabilities)=>{globalThis.declaredCapabilities=capabilities;return globalThis.fixtureApp;}; export const applySharedHeader=()=>{}; export const isReadOnlyAppView=(app)=>app.getHostContext()?.["ui/view-read-only"]===true;',
           loader: 'js',
         }));
       },
@@ -153,6 +153,7 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
       return { locale: 'zh-CN' };
     },
     async connect() {},
+    async sendSizeChanged() {},
     async updateModelContext(params) {
       w.contextAttempts++;
       if (w.contextDenied) throw new Error('Native context grant denied');

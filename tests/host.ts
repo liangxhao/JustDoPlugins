@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 const frame = document.querySelector<HTMLIFrameElement>('iframe')!;
 const hostContext = await (await fetch('/context')).json();
+const readOnly = hostContext['ui/view-read-only'] === true;
 const mode = new URLSearchParams(window.location.search).get('liveEditor');
 const liveEditor = mode === 'snapshot' ? { version: 1, preparation: 'snapshot' }
   : mode === 'unknown' ? { version: 2, preparation: 'snapshot' } : undefined;
@@ -11,8 +12,8 @@ const bridge = new AppBridge(
   { name: 'Offline test host', version: '1.0.0' },
   {
     serverTools: {},
-    serverResources: {},
-    ...(mode === 'missing-context' ? {} : { updateModelContext: { text: {} } }),
+    ...(readOnly ? {} : { serverResources: {} }),
+    ...(readOnly || mode === 'missing-context' ? {} : { updateModelContext: { text: {} } }),
     downloadFile: {},
     experimental: { 'ui/shared-header': { version: 1 },
       ...(liveEditor ? { 'workspace/live-editor': liveEditor } : {}) },
@@ -39,7 +40,7 @@ fixture.businessCalls = 0;
 fixture.inspectionCalls = 0;
 fixture.nativeToolAttempts = 0;
 fixture.modelContextAttempts = 0;
-fixture.fixtureGrants = { nativeTools: true, modelContext: true };
+fixture.fixtureGrants = { nativeTools: !readOnly, modelContext: !readOnly };
 bridge.oncalltool = async params => {
   fixture.nativeToolAttempts++;
   if (!fixture.fixtureGrants.nativeTools)
@@ -50,6 +51,7 @@ bridge.oncalltool = async params => {
   return response.json();
 };
 bridge.onreadresource = async params => {
+  if (readOnly) throw new Error('This fixture has no live resource access');
   const response = await fetch('/resource', { method: 'POST', body: JSON.stringify(params) });
   if (!response.ok) throw new Error('Unknown fixture file');
   return response.json();
@@ -60,6 +62,7 @@ bridge.setRequestHandler(
     params: z.object({ uri: z.string(), ifMatch: z.string(), blob: z.string() }),
   }),
   async ({ params }) => {
+    if (readOnly) throw new Error('This fixture has no file write access');
     fixture.businessCalls++;
     const response = await fetch('/write', { method: 'POST', body: JSON.stringify(params) });
     if (!response.ok) throw new Error('Source write result is unknown.');
@@ -78,6 +81,11 @@ bridge.ondownloadfile = async params => {
   (window as unknown as { download: unknown }).download = params;
   return {};
 };
+if (frame.hasAttribute('data-resize-app')) {
+  bridge.onsizechange = ({ height }) => {
+    if (typeof height === 'number') frame.style.height = `${Math.max(160, height)}px`;
+  };
+}
 bridge.oninitialized = async () => {
   fixture.appCapabilities = bridge.getAppCapabilities();
   const result = await (await fetch('/initial')).json();

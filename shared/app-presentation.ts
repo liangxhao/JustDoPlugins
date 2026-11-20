@@ -2,15 +2,20 @@ import { App } from '@modelcontextprotocol/ext-apps';
 
 export const SHARED_HEADER = 'ui/shared-header';
 
+export function isReadOnlyAppView(app: App) {
+  return app.getHostContext()?.['ui/view-read-only'] === true;
+}
+
 /** Repo App profile. Actual layout behavior is checked against the built UI. */
 export function createApp(
   info: ConstructorParameters<typeof App>[0],
   capabilities: NonNullable<ConstructorParameters<typeof App>[1]> = {},
+  options?: ConstructorParameters<typeof App>[2],
 ) {
   return new App(info, {
     ...capabilities,
     experimental: { ...capabilities.experimental, [SHARED_HEADER]: { version: 1 } },
-  });
+  }, options);
 }
 
 export function applySharedHeader(app: App) {

@@ -11,11 +11,13 @@ import viewer, { type ViewerConfigUpdate, type WorkspaceConfigUpdate } from '@pe
 import viewerWasm from '@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm';
 
 import { toCsv } from '../../../shared/csv';
+import { isReadOnlyAppView } from '../../../shared/app-presentation';
 import { mountApp } from '../../../shared/ui';
 import { boundedQueryResult, rowsSchema, type Scalar, validateData } from '../../../shared/contracts';
 import { analysisPlugins, analysisSchema, analysisValue, type AnalysisTypes } from '../../../shared/analysis';
 import { analysisApplySchema, analysisInspectSchema, analysisQuerySchema } from './app-protocol';
 import { base64FromBytes, parseAnalysisInput, serializeAnalysisDocument, type AnalysisInput } from './data-input';
+import { startPerspectiveWorker } from './engine-worker';
 import { createNativeEditGuard, type NativeEditTable } from './native-edit';
 import { activeAnalysisConfig, normalizeAnalysisWorkspace, patchAnalysisConfig, patchAnalysisWorkspace, type AnalysisConfig, type AnalysisData, type AnalysisLayout, type AnalysisWorkspace } from './workspace';
 
@@ -24,21 +26,28 @@ perspective.init_client(bytes(clientWasm));
 perspective.init_server(bytes(serverWasm));
 await viewer.init_client(bytes(viewerWasm));
 
-async function importAnalysisFile(file: File) {
+async function importAnalysisFile(file: File, signal: AbortSignal) {
   const extension = file.name.split('.').pop()?.toLowerCase();
   const format = extension === 'jsonl' ? 'ndjson' : extension === 'feather' ? 'arrow' : extension;
   if (!['json', 'ndjson', 'csv', 'tsv', 'arrow'].includes(format ?? '')) throw new Error('Supported formats: CSV, TSV, JSON, NDJSON, Arrow.');
   if (file.size > 2 * 1024 * 1024) throw new Error('Analysis input exceeds 2 MiB.');
   const buffer = await file.arrayBuffer();
   if (format !== 'arrow') return parseAnalysisInput({ format: format as AnalysisInput['format'], text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) });
-  const worker = await perspective.worker();
+  const worker = await startPerspectiveWorker(signal);
   try { return await parseAnalysisInput({ format: 'arrow', blob: base64FromBytes(new Uint8Array(buffer)) }, worker.table.bind(worker)); }
   finally { await worker.terminate(); }
 }
 
 const copy = <T>(value: T): T => structuredClone(value);
-function nativePanel(config: AnalysisConfig, table: string, theme: string) {
-  return { ...Object.fromEntries(Object.entries(config).filter(([, value]) => value !== null)), table, theme };
+function nativePanel(config: AnalysisConfig, table: string, theme: string, readOnly = false) {
+  return {
+    ...Object.fromEntries(Object.entries(config).filter(([, value]) => value !== null)),
+    table,
+    theme,
+    ...(readOnly && (config.plugin ?? 'Datagrid') === 'Datagrid'
+      ? { plugin_config: { ...config.plugin_config, edit_mode: 'READ_ONLY' } }
+      : {}),
+  };
 }
 function layoutFor(ids: string[], mode: string): AnalysisLayout | undefined {
   if (!ids.length) return undefined;
@@ -47,7 +56,9 @@ function layoutFor(ids: string[], mode: string): AnalysisLayout | undefined {
 }
 
 mountApp('Perspective', async (container, changed, app, _initialDocument, requestContext, runAction) => {
+  const readOnly = isReadOnlyAppView(app);
   container.classList.add('analysis-editor');
+  container.toggleAttribute('data-read-only', readOnly);
   const zh = () => app.getHostContext()?.locale?.startsWith('zh') ?? true;
   const text = (cn: string, en: string) => zh() ? cn : en;
   const controls = document.createElement('div');
@@ -63,6 +74,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   charts.append(...analysisPlugins.map(name => new Option(name, name)));
   const layouts = document.createElement('select');
   layouts.dataset.analysisLayout = '';
+  charts.hidden = layouts.hidden = readOnly;
   layouts.setAttribute('aria-label', text('面板布局', 'Panel layout'));
   layouts.append(new Option(text('左右排列', 'Side by side'), 'horizontal'), new Option(text('上下排列', 'Stacked'), 'vertical'), new Option(text('标签页', 'Tabs'), 'tabs'));
   const feedback = document.createElement('span');
@@ -208,13 +220,17 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   }
   async function restoreWorkspace(current: AnalysisWorkspace) {
     const { activePanel, settings, ...state } = current;
-    await element.restoreWorkspace({ ...state, layout: state.layout ?? undefined, panels: Object.fromEntries(Object.entries(state.panels).map(([id, config]) => [id, nativePanel(config, tableId, hostTheme())])) } as WorkspaceConfigUpdate);
+    const panels = Object.fromEntries(Object.entries(state.panels).map(([id, config]) =>
+      [id, nativePanel(config, tableId, hostTheme(), readOnly)],
+    ));
+    await element.restoreWorkspace({ ...state, layout: state.layout ?? undefined, panels } as WorkspaceConfigUpdate);
     if (activePanel) await element.setActivePanel(activePanel);
-    await element.toggleConfig(settings ?? true);
+    await element.toggleConfig(!readOnly && (settings ?? true));
     await element.flush();
   }
   async function apply(raw: Record<string, unknown>, unchanged: () => boolean, incremental = false) {
     assertOpen();
+    if (readOnly) throw new Error(text('历史预览为只读。', 'History previews are read-only.'));
     if (!table || !worker) throw new Error('Import data before configuring the analysis.');
     const patch = analysisApplySchema.parse(raw);
     const before = await snapshot();
@@ -279,13 +295,14 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   function action(name: string, cn: string, en: string, operation: () => Promise<void>) {
     const button = document.createElement('button');
     button.dataset.analysisAction = name;
+    button.hidden = readOnly;
     button.textContent = text(cn, en);
     button.title = button.textContent;
     button.addEventListener('click', () => void manual(operation));
     controls.append(button);
   }
   async function manual(operation: () => Promise<void>) {
-    if (!runAction) return;
+    if (readOnly || !runAction) return;
     await runAction(async () => {
       assertOpen();
       feedback.textContent = '';
@@ -327,7 +344,10 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   });
   action('clear-filters', '清除联动', 'Clear linked filters', () => apply({ workspace: { global_filters: [] } }, () => !disposed));
   controls.append(layouts);
-  panels.addEventListener('change', () => void manual(() => apply({ workspace: { activePanel: panels.value } }, () => !disposed)));
+  panels.addEventListener('change', () => {
+    if (readOnly) void runAction?.(() => element.setActivePanel(panels.value));
+    else void manual(() => apply({ workspace: { activePanel: panels.value } }, () => !disposed));
+  });
   layouts.addEventListener('change', () => void manual(async () => { const ids = element.getPanelNames() as string[]; if (ids.length) await apply({ workspace: { layout: layoutFor(ids, layouts.value) } }, () => !disposed); }));
 
   async function exportFile(format = 'csv') {
@@ -384,7 +404,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     } finally { await view.delete(); }
   }
   return {
-    async load(document) {
+    async load(document, signal) {
       loading = true;
       source = rowsSchema.parse(document.data.rows);
       sourceSchema = analysisSchema(source, document.data.schema);
@@ -397,7 +417,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
         loading = false;
         return;
       }
-      worker = await perspective.worker();
+      worker = await startPerspectiveWorker(signal, zh());
       if (disposed) { await worker.terminate(); throw new Error('Analysis load was cancelled.'); }
       table = await worker.table(sourceSchema, { name: tableId });
       await table.update(source.map(row => Object.fromEntries(Object.keys(sourceSchema).map(name => [name, analysisValue(row, name)]))));

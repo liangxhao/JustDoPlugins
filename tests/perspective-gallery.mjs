@@ -13,10 +13,12 @@ import { listenLoopback } from './loopback-host.mjs';
 import { galleryCases, excludedPlugins } from './fixtures/perspective-gallery.mjs';
 
 await assertFreshAppBuild('perspective');
-const requested = process.argv[2];
+const argv = process.argv.slice(2);
+const historical = argv.includes('--history');
+const requested = argv.find(arg => arg !== '--history') ?? (historical ? 'y-bar' : undefined);
 const cases = requested ? galleryCases.filter(item => item.id === requested) : galleryCases;
 assert.ok(cases.length, 'Unknown gallery case. Use a fixture ID from perspective-gallery.mjs.');
-const output = resolve('test-results/ui/perspective-gallery');
+const output = resolve('test-results/ui', historical ? 'perspective-history' : 'perspective-gallery');
 await mkdir(output, { recursive: true });
 const dataDirectory = await mkdtemp(join(tmpdir(), 'perspective-gallery-'));
 const client = new Client({ name: 'Perspective gallery verification', version: '1' });
@@ -33,7 +35,9 @@ const report = {
   node: process.version,
   build: JSON.parse(await readFile('plugins/extensions/perspective/dist/integrity.json', 'utf8'))
     .sourceHash,
-  coverage: requested
+  coverage: historical
+    ? 'Read-only rendering from the original tool result without live calls.'
+    : requested
     ? 'One selected non-map renderer.'
     : 'All non-map renderers; not the entire upstream feature set.',
   fixtureIds: cases.map(item => item.id),
@@ -97,11 +101,12 @@ try {
         response.end(host.outputFiles[0].text);
       } else if (request.url === '/context') {
         response.setHeader('Content-Type', 'application/json');
-        response.end('{}');
+        response.end(JSON.stringify(historical ? { 'ui/view-read-only': true } : {}));
       } else if (request.url === '/initial') {
         response.setHeader('Content-Type', 'application/json');
         response.end(JSON.stringify(initial));
       } else if (request.url === '/tool' && request.method === 'POST') {
+        if (historical) return response.writeHead(403).end();
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
         response.setHeader('Content-Type', 'application/json');
@@ -111,7 +116,7 @@ try {
       } else if (request.url === '/') {
         response.setHeader('Content-Type', 'text/html');
         response.end(
-          '<!doctype html><style>html,body{height:100%;margin:0}iframe{width:100%;height:100%;border:0;display:block}</style><iframe sandbox="allow-scripts allow-same-origin"></iframe><script type="module" src="/host.js"></script>',
+          '<!doctype html><style>html,body{height:100%;margin:0}iframe{width:100%;height:160px;border:0;display:block}</style><iframe sandbox="allow-scripts allow-forms" data-resize-app></iframe><script type="module" src="/host.js"></script>',
         );
       } else response.writeHead(404).end();
     } catch (error) {
@@ -154,9 +159,39 @@ try {
         if (message.type() === 'error') errors.push(message.text());
       });
       await page.goto(origin);
+      await page.waitForFunction(() => document.querySelector('iframe').clientHeight === 600);
       const frame = page.frameLocator('iframe').frameLocator('iframe');
+      assert.equal(await frame.locator('html').evaluate(() => self.origin), 'null');
       const viewer = frame.locator('perspective-viewer');
       await viewer.waitFor({ state: 'visible', timeout: 60000 });
+      if (historical) {
+        await frame.locator('#status').filter({ hasText: '只读' }).waitFor();
+        const save = frame.locator('[data-action="save"]');
+        assert.ok(await save.isDisabled(), 'A read-only view must disable saving');
+        assert.ok(
+          await frame.locator('[data-analysis-action="add"]').isHidden(),
+          'A read-only view must hide actions that require live chart validation',
+        );
+        await page.screenshot({ path: join(output, `${fixture.id}-app.png`) });
+        const screenshot = await viewer.screenshot({ path: join(output, `${fixture.id}.png`) });
+        result.screen = await page.evaluate(inspectPixels, [...screenshot]);
+        assert.ok(result.screen.width > 900 && result.screen.height > 500);
+        if (fixture.plugin === 'Datagrid') {
+          assert.match(await viewer.locator('regular-table').innerText(), /产量/);
+        } else {
+          assert.ok(result.screen.centerColor > 75, 'The first on-screen plot must contain data');
+        }
+        assert.deepEqual(await page.evaluate(() => ({
+          tools: globalThis.nativeToolAttempts,
+          context: globalThis.modelContextAttempts,
+        })), { tools: 0, context: 0 });
+        await page.evaluate(() => globalThis.bridge.teardownResource({}));
+        assert.deepEqual(errors, []);
+        assert.deepEqual(external, []);
+        result.passed = true;
+        console.log(`${fixture.plugin}: original result rendered in a read-only view without live calls`);
+        continue;
+      }
       await frame.locator('.title:not(:disabled)').waitFor();
       const plugins = await viewer.evaluate(element =>
         element.getAllPlugins().map(plugin => plugin.get_static_config().name),
@@ -258,8 +293,8 @@ try {
       console.error(`${fixture.plugin}: ${result.error}`);
     } finally {
       await context?.close();
+      report.cases.push({ ...result, errors, external });
     }
-    report.cases.push({ ...result, errors, external });
   }
   await writeFile(
     join(output, requested ? `report-${requested}.json` : 'report.json'),
@@ -310,7 +345,7 @@ try {
       await galleryPage.close();
     }
     console.log(`Gallery: ${output}/index.html (${report.cases.length} verified renderers)`);
-  } else console.log(`Verified ${requested}; the complete gallery index is unchanged.`);
+  } else if (!historical) console.log(`Verified ${requested}; the complete gallery index is unchanged.`);
 } finally {
   await browser.close();
   if (server) await new Promise(resolve => server.close(resolve));

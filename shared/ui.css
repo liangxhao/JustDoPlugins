@@ -59,6 +59,10 @@ body > header {
   scrollbar-width: none;
 }
 .toolbar-actions > * { flex-shrink: 0; }
+.toolbar-save {
+  display: flex;
+  flex: none;
+}
 body > header button[data-action='rename'] {
   display: none;
 }
@@ -334,7 +338,7 @@ dialog button {
 }
 :root[data-shared-header] .toolbar-actions {
   flex: 1;
-  min-width: 32px;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }

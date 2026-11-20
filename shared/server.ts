@@ -22,6 +22,7 @@ export interface DomainTool {
   schema: z.ZodObject;
   readOnly?: boolean;
   view?: boolean;
+  includeViewDocument?: (document: AppDocument, reference: Omit<AppDocument, 'data'>) => boolean;
   fileExtensions?: string[];
   appOnly?: boolean;
   run: (
@@ -163,13 +164,18 @@ export async function startServer(
     if (!tool) throw new Error('Unknown tool.');
     try {
       signal.throwIfAborted();
-      let result = await tool.run(tool.schema.strict().parse(params.arguments ?? {}), store, {
+      const result = await tool.run(tool.schema.strict().parse(params.arguments ?? {}), store, {
         signal,
       });
       if (tool.view && result && typeof result === 'object' && 'data' in result && 'id' in result) {
-        // The App reads the latest revision by ID; view leases retain references only.
-        const { data: _data, ...reference } = result as AppDocument;
-        result = reference;
+        const document = result as AppDocument;
+        const { data: _data, ...reference } = document;
+        return {
+          content: [{ type: 'text', text: JSON.stringify(reference) }],
+          structuredContent: tool.includeViewDocument?.(document, reference)
+            ? { ...document }
+            : reference,
+        };
       }
       return {
         content: [{ type: 'text', text: JSON.stringify(result) }],

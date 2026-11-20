@@ -1,18 +1,64 @@
 import assert from 'node:assert/strict';
 import { copyFile, readFile } from 'node:fs/promises';
 import { builtinModules, createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 
-/** Restrict the public distribution's auto-registration to offline renderers. */
+/** Keep the browser workers and registered renderers compatible with the offline sandbox. */
 export function browserPlugins() {
-  return [{ name: 'offline-perspective-renderers', setup(builder) {
+  return [{ name: 'offline-perspective-browser', setup(builder) {
+    builder.onLoad({ filter: /[\\/]perspective[\\/]engine-worker\.ts$/ }, async args => {
+      const require = createRequire(import.meta.url);
+      const client = dirname(require.resolve('@perspective-dev/client/package.json'));
+      const worker = await build({
+        absWorkingDir: builder.initialOptions.absWorkingDir,
+        entryPoints: [join(client, 'src/ts/perspective-server.worker.ts')],
+        bundle: true,
+        write: false,
+        format: 'iife',
+        platform: 'browser',
+        target: 'chrome132',
+        minify: true,
+        metafile: true,
+      });
+      // The normal entry already carries the client's license. Reject any new
+      // source dependency hidden from the main bundle's license inventory.
+      for (const input of Object.keys(worker.metafile.inputs))
+        assert.ok(relative(client, resolve(builder.initialOptions.absWorkingDir, input)).startsWith(`src${sep}`), `Unexpected engine worker dependency: ${input}`);
+      assert.ok(Object.values(worker.metafile.outputs).every(file => file.imports.length === 0), 'The engine worker must be self-contained.');
+      const contents = await readFile(args.path, 'utf8');
+      const source = 'declare const PERSPECTIVE_ENGINE_WORKER_SOURCE: string;';
+      assert.equal(contents.split(source).length, 2, 'Engine worker source declaration changed.');
+      return {
+        contents: contents.replace(source, () => `const PERSPECTIVE_ENGINE_WORKER_SOURCE = ${JSON.stringify(worker.outputFiles[0].text)};`),
+        loader: 'ts',
+        resolveDir: dirname(args.path),
+      };
+    });
     builder.onLoad({ filter: /[\\/]viewer-charts[\\/]dist[\\/]esm[\\/]perspective-viewer-charts\.js$/ }, async args => {
       const contents = await readFile(args.path, 'utf8');
-      const auto = /([\w$]+)\(\);export\{/;
-      assert.ok(auto.test(contents), 'Upstream chart auto-registration changed.');
+      const auto = /([\w$]+)\(\);export\{/g;
+      const workerSource = /new Blob\(\[([\w$]+)\],\{type:"application\/javascript"\}\)/g;
+      const footer = /export\{[\w$]+ as WorkerRenderer,[\w$]+ as bootstrapInProcess\};\\n(?=')/g;
+      const workerStart = /let ([\w$]+)=await [\w$]+\(\),([\w$]+)=new Worker\(\1,\{type:"module",name:"viewer-charts"\}\);/g;
+      const sources = [...contents.matchAll(workerSource)];
+      const footers = [...contents.matchAll(footer)];
+      assert.equal([...contents.matchAll(auto)].length, 1, 'Upstream chart auto-registration changed.');
+      assert.equal(sources.length, 1, 'Upstream chart worker source changed.');
+      assert.equal(footers.length, 1, 'Upstream chart worker exports changed.');
+      assert.equal([...contents.matchAll(workerStart)].length, 1, 'Upstream chart worker start changed.');
       const names = ['X Bar','Y Bar','Y Line','Y Scatter','Y Area','X/Y Scatter','X/Y Line','Density','Treemap','Sunburst','Heatmap','Candlestick','OHLC'];
-      return { contents: contents.replace(auto, (_match, register) => `${register}(${names.map(name => JSON.stringify(name)).join(',')});export{`), loader: 'js', resolveDir: dirname(args.path) };
+      const program = sources[0][1];
+      const exportLength = footers[0][0].length - 1; // The escaped newline is one character in the Blob.
+      return {
+        contents: contents
+          .replace(auto, (_match, register) => `${register}(${names.map(name => JSON.stringify(name)).join(',')});export{`)
+          // Preserve the original module source for the upstream in-process
+          // path. Only the actual Worker creation uses a classic copy.
+          .replace(workerStart, (_match, url, worker) => `let ${url}=URL.createObjectURL(new Blob([${program}.slice(0,-${exportLength})],{type:"application/javascript"})),${worker};try{${worker}=new Worker(${url},{type:"classic",name:"viewer-charts"})}finally{URL.revokeObjectURL(${url})}`),
+        loader: 'js',
+        resolveDir: dirname(args.path),
+      };
     });
   } }];
 }

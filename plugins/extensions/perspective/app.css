@@ -1,4 +1,5 @@
 .analysis-editor { display: flex; flex-direction: column; }
+.analysis-editor[data-read-only] perspective-viewer-datagrid-toolbar { display: none; }
 .analysis-controls { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .analysis-controls button, .analysis-controls select, select[data-export-format] { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; min-height: 28px; }
 .analysis-controls button { flex: none; cursor: pointer; }

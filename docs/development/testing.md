@@ -59,7 +59,9 @@ node tests/perspective-gallery.mjs
 
 仅排查一个样例时可传 fixture ID，例如 `node tests/perspective-gallery.mjs density`。样例定义在 `tests/fixtures/perspective-gallery.mjs`，全部为确定性的合成演示数据。完整运行覆盖 Datagrid 与 13 个非地图图表：真实 MCP 创建、界面保存、重开后的当前查询、导出前屏幕绘图区像素、原生导出及 App CSV 下载；截图、原生图像、可导入 JSON、结果 CSV、报告和 HTML 图集保存在 `test-results/ui/perspective-gallery/`，不提交 Git。
 
-图集检查绘图区而非仅检查图例、插件名称或原生导出；后者可能触发上游重绘，不能证明首次显示正常。它同时拒绝浏览器错误与公网请求。三种地图因缺少离线底图明确排除，14 个展示器覆盖不等于上游全部功能接入。普通五模式验证仍保留原职责，图集按图表或生命周期变更另行运行。
+图集在不授予 `allow-same-origin` 的沙箱中加载真实分析结果，验证 App 能扩大初始 160px 容器并绘制表格或图表。图集检查实际绘图区；图例、插件名称和导出结果无法证明首次绘制正常。它同时拒绝浏览器错误与公网请求。三种地图因缺少离线底图明确排除，14 个展示器覆盖不等于上游全部功能接入。普通五模式验证仍保留原职责，图集按图表或生命周期变更另行运行。
+
+`node tests/perspective-gallery.mjs y-bar --history` 使用真实 `analyze_data` 的自包含结果验证历史视图。测试宿主提供 `ui/view-read-only` 并拒绝实时 MCP 操作，检查绘图区、保存状态和调用计数。
 
 `node tests/perspective-offline.mjs` 从真实 MCP 导入合成 NDJSON 与显式日期/整数类型，运行普通和减少动画两种浏览器设置，覆盖多面板 agent 创建、真实单元格点击联动、手动面板管理、旧内容戳冲突、保存重开及空面板恢复；普通模式还检查各类 App 下载并真实解码 Arrow/PNG。报告与截图输出到 `test-results/ui/perspective-offline/`。PNG 导出必须保留主视图的联动过滤，不能仅验证图片字节。
 

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
-import { boundedQueryResult, rowsSchema, titleSchema, validateData } from '../../../shared/contracts';
+import {
+  type AppDocument,
+  boundedQueryResult,
+  rowsSchema,
+  titleSchema,
+  validateData,
+} from '../../../shared/contracts';
 import { startServer } from '../../../shared/server';
 import {
   analysisConfigSchema,
@@ -20,6 +26,19 @@ import {
 } from './workspace';
 
 const validator = createAnalysisValidator(__dirname);
+
+function fitsViewSnapshot(document: AppDocument, reference: Omit<AppDocument, 'data'>) {
+  if (Buffer.byteLength(JSON.stringify(document)) > 6 * 1024) return false;
+  // Reserve room for the host envelope and a model-facing formatted copy of the structured result.
+  const projected = {
+    content: [
+      { type: 'text', text: `structuredContent:\n${JSON.stringify(document, null, 2)}` },
+      { type: 'text', text: JSON.stringify(reference) },
+    ],
+    details: { structuredContent: document },
+  };
+  return Buffer.byteLength(JSON.stringify(projected)) <= 24 * 1024;
+}
 
 startServer(
   'perspective',
@@ -59,6 +78,7 @@ startServer(
         workspace: analysisWorkspaceSchema.optional(),
       }),
       view: true,
+      includeViewDocument: fitsViewSnapshot,
       run: (input, store, { signal }) =>
         store.create(
           String(input.title),

@@ -59,8 +59,7 @@ async function serveEditor(html: Uint8Array) {
   origin = await listenLoopback(http);
   http.unref();
   const wrapper = `<!doctype html><html><head><meta charset="utf-8"><style>
-    html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{border:0;width:100%;display:block}
-    iframe{height:560px}@media(min-height:650px){iframe{height:100vh}}
+    html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}
     </style></head><body><iframe title="Local editor" sandbox="allow-scripts allow-same-origin" src="${origin}${route}"></iframe><script>
     const editor=document.querySelector('iframe');
     addEventListener('message',event=>{

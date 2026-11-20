@@ -4,7 +4,7 @@ import type { App } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 
 import { type AppDocument, type Kind, validateData } from './contracts';
-import { applySharedHeader, createApp } from './app-presentation';
+import { applySharedHeader, createApp, isReadOnlyAppView } from './app-presentation';
 import { createAppContextPublisher } from './app-context';
 import { registerLiveTools, contextText, type LiveEditor, type LiveSaveMode, type LiveSaveResult } from './live-app';
 import { acceptsSnapshotPreparation, createLiveEditorProfile, LIVE_EDITOR_CAPABILITY } from './live-editor-contract';
@@ -16,7 +16,7 @@ import {
 } from './file-contracts';
 
 export interface Editor extends LiveEditor {
-  load(document: AppDocument): Promise<void>;
+  load(document: AppDocument, signal: AbortSignal): Promise<void>;
   commitEdit?(): Promise<void>;
   snapshot(): Promise<Record<string, unknown>>;
   exportFile(format?: string): Promise<
@@ -48,6 +48,7 @@ const strings = {
     context: '已同步到对话',
     error: '操作失败',
     readOnly: '只读预览',
+    historyUnavailable: '这张历史卡片没有可用的文档快照。已保存的文档可以从文档库打开。',
     conflict: '文件已被其他程序修改，请重新读取后再保存',
     saveUnknown: '保存结果未确认，请核对文件后重新打开',
     importSpreadsheet: '导入表格',
@@ -90,6 +91,7 @@ const strings = {
     context: 'Shared with conversation',
     error: 'Operation failed',
     readOnly: 'Read-only',
+    historyUnavailable: 'This history card has no available snapshot. Open saved documents from the library.',
     conflict: 'The file changed outside this app. Reload before saving.',
     saveUnknown: 'Save result is unknown. Check the file and reopen it.',
     importSpreadsheet: 'Import spreadsheet',
@@ -135,7 +137,7 @@ export function mountApp(
   ) => Promise<Editor>,
   options: {
     kind: Kind;
-    importFile(file: File): Promise<Record<string, unknown>>;
+    importFile(file: File, signal: AbortSignal): Promise<Record<string, unknown>>;
     applySchema: z.ZodObject;
     querySchema?: z.ZodObject;
     inspectSchema?: z.ZodObject;
@@ -174,13 +176,14 @@ export function mountApp(
   });
   const app = createApp({ name: `${label} Offline`, version: '0.1.0' }, {
     tools: {}, experimental: { [LIVE_EDITOR_CAPABILITY]: profile },
-  });
+  }, { autoResize: false });
+  const readOnlyView = () => isReadOnlyAppView(app);
   const contextPublisher = createAppContextPublisher(app);
   const snapshotPreparation = () => acceptsSnapshotPreparation(
     app.getHostCapabilities()?.experimental?.[LIVE_EDITOR_CAPABILITY],
   );
   const t = (key: keyof typeof strings.zh) => strings[locale][key];
-  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button><button data-action="new"></button><button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
+  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button><button data-action="new"></button><button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button class="primary" data-action="save"></button></span></div></header><div data-app-content><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
   const container = document.querySelector<HTMLElement>('#editor')!;
   async function withInputLocked<T>(operation: () => Promise<T>) {
     const stages = Array.from(container.children, child => ({
@@ -198,26 +201,36 @@ export function mountApp(
   const title = document.querySelector<HTMLInputElement>('.title')!;
   const status = document.querySelector<HTMLElement>('#status')!;
   const file = document.querySelector<HTMLInputElement>('#file')!;
+  const toolbarActions = document.querySelector('.toolbar-actions')!;
+  const toolbarSave = document.querySelector('.toolbar-save')!;
+  const saveCopy = toolbarActions.querySelector<HTMLButtonElement>('[data-action="saveCopy"]')!;
   const exportFormat = options.exportFormats ? document.createElement('select') : undefined;
   if (exportFormat) {
     exportFormat.dataset.exportFormat = '';
     document.querySelector('[data-action="export"]')!.before(exportFormat);
   }
-  document.querySelector('.toolbar-actions')!.addEventListener('focusin', event => {
+  toolbarActions.addEventListener('focusin', event => {
     (event.target as HTMLElement).scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
   file.accept = options.accept ?? file.accept;
   function actionStates() {
+    const readOnly = readOnlyView();
     title.disabled = busy;
-    title.readOnly = !current || Boolean(current.sourceFile);
+    title.readOnly = readOnly || !current || Boolean(current.sourceFile);
     for (const button of document.querySelectorAll<HTMLButtonElement>('body > header button[data-action]')) {
-      button.disabled = busy || (!current && ['rename', 'save', 'saveCopy', 'export', 'reload'].includes(button.dataset.action!));
+      const action = button.dataset.action!;
+      button.disabled = busy || (readOnly && action !== 'export') ||
+        (!current && ['rename', 'save', 'saveCopy', 'export', 'reload'].includes(action));
     }
     if (exportFormat) exportFormat.disabled = busy || !current;
-    library.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = busy; });
+    library.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = busy || readOnly; });
   }
   function labels() {
     title.setAttribute('aria-label', t('documentTitle'));
+    const sourceFile = current?.sourceFile;
+    const sourceReadOnly = Boolean(sourceFile && !sourceFile.writable);
+    const saveCopyParent = sourceReadOnly ? toolbarSave : toolbarActions;
+    if (saveCopy.parentElement !== saveCopyParent) saveCopyParent.append(saveCopy);
     if (exportFormat) {
       const previous = exportFormat.value;
       exportFormat.setAttribute('aria-label', locale === 'zh' ? '导出格式' : 'Export format');
@@ -236,9 +249,9 @@ export function mountApp(
             : t(action);
       button.title = caption;
       button.hidden =
-        (action === 'save' && Boolean(current?.sourceFile && !current.sourceFile.writable)) ||
-        (action === 'saveCopy' && !current?.sourceFile) ||
-        (action === 'rename' && (!current || title.readOnly));
+        (action === 'save' && sourceReadOnly) ||
+        (action === 'saveCopy' && !sourceFile) ||
+        (action === 'rename' && (readOnlyView() || !current || title.readOnly));
       button.setAttribute('aria-label', caption);
       button.innerHTML = icons[action]
         ? `<svg viewBox="0 0 16 16">${icons[action]}</svg>`
@@ -260,7 +273,7 @@ export function mountApp(
     { signal: events.signal },
   );
   function notice(text: string, error = false) {
-    const readOnly = Boolean(current?.sourceFile && !current.sourceFile.writable);
+    const readOnly = readOnlyView() || Boolean(current?.sourceFile && !current.sourceFile.writable);
     const message =
       readOnly && text && text !== t('readOnly') && !error ? `${text} · ${t('readOnly')}` : text;
     status.textContent = message;
@@ -269,7 +282,7 @@ export function mountApp(
     status.classList.toggle('important', error || readOnly);
   }
   function changed() {
-    if (disposed || !current || !editor) return;
+    if (disposed || readOnlyView() || !current || !editor) return;
     editVersion++;
     dirty = true;
     notice(t('dirty'));
@@ -382,7 +395,7 @@ export function mountApp(
     );
   }
   async function shareContext() {
-    if (disposed || snapshotPreparation() || !contextPublisher.supportsText()) return;
+    if (disposed || readOnlyView() || snapshotPreparation() || !contextPublisher.supportsText()) return;
     contextRequested = true;
     if (sharingContext) return;
     sharingContext = true;
@@ -445,7 +458,7 @@ export function mountApp(
         },
         run,
       );
-      await next.load(value);
+      await next.load(value, events.signal);
       // Capture the source baseline before exposing the new canvas. Toggling
       // inert on a newly displayed Univer canvas disrupts its input activation.
       if (value.sourceFile && options.spreadsheet) baseline = await next.snapshot();
@@ -479,7 +492,7 @@ export function mountApp(
     title.value = value.title;
     title.readOnly = Boolean(value.sourceFile);
     labels();
-    notice(value.sourceFile && !value.sourceFile.writable ? t('readOnly') : t('saved'));
+    notice(readOnlyView() || (value.sourceFile && !value.sourceFile.writable) ? t('readOnly') : t('saved'));
     void shareContext();
   }
   async function loadSourceFile(target: NonNullable<AppDocument['sourceFile']>) {
@@ -527,7 +540,7 @@ export function mountApp(
         options.spreadsheet === true && meta.writable === true && typeof meta.etag === 'string',
       etag: meta.etag,
     };
-    const data = await options.importFile(new File([Uint8Array.from(bytes)], target.name));
+    const data = await options.importFile(new File([Uint8Array.from(bytes)], target.name), events.signal);
     if (disposed || generation !== own) throw new Error('File load was cancelled.');
     const maxBytes = options.maxDocumentBytes ?? 2 * 1024 * 1024;
     if (new TextEncoder().encode(JSON.stringify(data)).byteLength > maxBytes)
@@ -681,6 +694,7 @@ export function mountApp(
     }
   }
   async function saveCurrent(mode: LiveSaveMode, beforeSave?: () => Promise<void>): Promise<LiveSaveResult> {
+    if (readOnlyView()) throw new Error(t('readOnly'));
     if (!current || !editor || disposed) throw new Error('No active document.');
     const original = current, originalEditor = editor, own = generation;
     const assertActive = () => {
@@ -810,7 +824,7 @@ export function mountApp(
     querySchema: options.querySchema,
     inspectSchema: options.inspectSchema,
     target() {
-      if (disposed) return 'closed';
+      if (disposed || readOnlyView()) return 'closed';
       if (!initialized) return 'loading';
       if (current && editor && !container.hidden) return 'document';
       if (inLibrary()) return 'library';
@@ -820,7 +834,7 @@ export function mountApp(
     // context synchronization. The toolbar lock alone does not cover the canvas.
     exclusive: (operation, lockInput = true) => exclusive(() => lockInput ? withInputLocked(operation) : operation()),
     state() {
-      if (disposed || !current || !editor || container.hidden)
+      if (disposed || readOnlyView() || !current || !editor || container.hidden)
         throw new Error('No active document.');
       return { document: current, editor, title: title.value, dirty, generation, editVersion };
     },
@@ -835,6 +849,7 @@ export function mountApp(
     syncContext: (value, unchanged, signal) => synchronizeContext(value, unchanged, { signal }),
   });
   function dispatchAction(action: string) {
+    if (readOnlyView() && action !== 'export') return;
     if (action === 'rename') {
       rename();
       return;
@@ -887,10 +902,10 @@ export function mountApp(
   file.addEventListener('change', () => {
     const selected = file.files?.[0];
     file.value = '';
-    if (!selected) return;
+    if (!selected || readOnlyView()) return;
     void run(async () => {
       if (selected.size > 10 * 1024 * 1024) throw new Error('File exceeds 10 MiB.');
-      const data = await options.importFile(selected);
+      const data = await options.importFile(selected, events.signal);
       validateData(options.kind, data);
       if (!(await canLeave()) || disposed) return;
       const saved = await call('import_document', {
@@ -932,6 +947,11 @@ export function mountApp(
               value.revision <= current.revision
             )
               return;
+            if (readOnlyView()) {
+              if (value.id && value.data !== undefined) await load(value);
+              else notice(t('historyUnavailable'), true);
+              return;
+            }
             if (!(await canLeave())) return;
             if (value.file) {
               await loadSourceFile(value.file);
@@ -987,6 +1007,8 @@ export function mountApp(
       if (disposed) return;
       initialized = true;
       applyContext();
+      // The editor fills its viewport. Intrinsic measurement sees only the toolbar.
+      return app.sendSizeChanged({ height: 600 });
     })
     .catch(error => notice(String(error), true));
 }

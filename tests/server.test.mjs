@@ -109,17 +109,16 @@ for (const name of ['univer', 'perspective']) {
             };
       const result = await client.callTool(create);
       assert.ok(!result.isError, JSON.stringify(result));
-      assert.equal(
-        result.structuredContent.data,
-        undefined,
-        'Views retain document references only',
-      );
       const document = (
         await client.callTool({
           name: 'read_document',
           arguments: { id: result.structuredContent.id },
         })
       ).structuredContent;
+      const { data: _data, ...reference } = document;
+      assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify(reference) }]);
+      assert.equal(result._meta, undefined);
+      assert.deepEqual(result.structuredContent, name === 'perspective' ? document : reference);
       const libraryPage = await client.callTool({ name: 'list_documents', arguments: { limit: 1 } });
       assert.equal(libraryPage.isError, undefined);
       assert.equal(libraryPage.structuredContent.offset, 0);
@@ -339,6 +338,10 @@ for (const name of ['univer', 'perspective']) {
             },
       );
       assert.ok(!created.isError, JSON.stringify(created));
+      assert.equal(created.structuredContent.data, undefined);
+      assert.deepEqual(created.content, [
+        { type: 'text', text: JSON.stringify(created.structuredContent) },
+      ]);
       const id = created.structuredContent.id;
       const tool = name === 'univer' ? 'read_range' : 'read_analysis';
       const argumentsFor = count =>
@@ -384,6 +387,24 @@ for (const name of ['univer', 'perspective']) {
         assert.equal(withoutConfig.structuredContent.configOmitted, true);
         assert.equal(withoutConfig.structuredContent.config, undefined);
         assert.equal(withoutConfig.structuredContent.rows[0].x, text);
+        const denseRows = Array.from({ length: 560 }, () => ({ x: 0 }));
+        const dense = await client.callTool({
+          name: 'analyze_data',
+          arguments: { title: 'Dense rows', rows: denseRows },
+        });
+        assert.ok(!dense.isError, JSON.stringify(dense));
+        const storedDense = await client.callTool({
+          name: 'read_document',
+          arguments: { id: dense.structuredContent.id },
+        });
+        assert.ok(!storedDense.isError, JSON.stringify(storedDense));
+        assert.deepEqual(storedDense.structuredContent.data.rows, denseRows);
+        assert.ok(Buffer.byteLength(JSON.stringify(storedDense.structuredContent)) <= 6 * 1024);
+        assert.equal(
+          dense.structuredContent.data,
+          undefined,
+          'A small compact result can still exceed the formatted result budget',
+        );
       }
     } finally {
       await client?.close();
