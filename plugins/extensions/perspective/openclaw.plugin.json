@@ -2,7 +2,7 @@
   "id": "perspective-app",
   "name": "Perspective",
   "version": "0.1.0",
-  "description": "Offline data exploration with pivot tables, filters and charts.",
+  "description": "Interactive data analysis with pivot tables, filters, and linked charts.",
   "enabledByDefault": false,
   "categories": ["productivity"],
   "skills": ["./skills"],

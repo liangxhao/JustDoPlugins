@@ -3,7 +3,7 @@ export const LIVE_EDITOR_CAPABILITY = 'workspace/live-editor';
 export const LIVE_EDITOR_VERSION = 1;
 export const PREPARE_DOCUMENT_TOOL = 'prepare_document';
 
-export type LiveEditorTarget = 'document' | 'library' | 'loading' | 'closed';
+export type LiveEditorTarget = 'document' | 'library' | 'preview' | 'loading' | 'closed';
 export type LiveEditorRole = 'prepare' | 'snapshot' | 'query' | 'inspect' | 'apply' | 'save';
 export interface LiveEditorProfile {
   version: typeof LIVE_EDITOR_VERSION;

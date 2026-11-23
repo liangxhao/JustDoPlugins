@@ -34,9 +34,10 @@ export interface DomainTool {
 export async function startServer(
   kind: Kind,
   label: string,
-  initialData: () => Record<string, unknown>,
+  initialData: (() => Record<string, unknown>) | undefined,
   domainTools: DomainTool[],
   options?: {
+    instructions?: string;
     readResource?: (uri: string) => unknown;
     validateDocument?: (data: Record<string, unknown>, signal?: AbortSignal) => Promise<void>;
     close?: () => void;
@@ -64,13 +65,13 @@ export async function startServer(
       readOnly: true,
       run: () => ({ library: true, documents: store.list() }),
     },
-    {
+    ...(initialData ? [{
       name: 'new_document',
       description: `Create an empty ${label} document.`,
       schema: z.object({ title: titleSchema.default(label) }),
       view: true,
       run: (input, _store, { signal }) => store.create(String(input.title), initialData(), signal),
-    },
+    } satisfies DomainTool] : []),
     {
       name: 'import_document',
       description: 'Import user-selected data as one validated local document.',
@@ -130,7 +131,7 @@ export async function startServer(
     { name: `${kind}-app`, version: '0.1.0', icons },
     {
       capabilities: { tools: {}, resources: {} },
-      instructions: `${label} is a local offline MCP App. Use its creation tool for real user data; the result opens an interactive interface. Saved-document tools read and edit persisted data at an exact revision. For a host-admitted current editor, discover its AppBridge tools: snapshot includes unsaved changes; apply needs a fresh content stamp and unique operation ID; save persists that current document or an explicitly requested local copy. A saved-document read does not include unsaved editing. Source-file writes use the existing approved file save action, not the live save tool. Never replay an unknown mutation, choose an editor by title, or claim lossless Excel round trips or cloud collaboration.`,
+      instructions: options?.instructions ?? `${label} is a local offline MCP App. Use its creation tool for real user data; the result opens an interactive interface. Saved-document tools read and edit persisted data at an exact revision. For a host-admitted current editor, discover its AppBridge tools: snapshot includes unsaved changes; apply needs a fresh content stamp and unique operation ID; save persists that current document or an explicitly requested local copy. A saved-document read does not include unsaved editing. Source-file writes use the existing approved file save action, not the live save tool. Never replay an unknown mutation, choose an editor by title, or claim lossless Excel round trips or cloud collaboration.`,
     },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({

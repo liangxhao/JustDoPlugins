@@ -17,6 +17,15 @@ const { validateData, parseAnalysisInput, base64FromBytes, bytesFromBase64, anal
   `data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text + '\n//# sourceURL=perspective-data-test-bundle.mjs').toString('base64')}`
 );
 const arrowFixtures = JSON.parse(await readFile('tests/fixtures/perspective-arrow.json', 'utf8'));
+const graphText = JSON.stringify({
+  name: 'Example graph',
+  stats: { nodeCount: 2, edgeCount: 1 },
+  nodes: [
+    { id: '001', venue: 'Conference', year: 2025, record_type: 'paper' },
+    { id: '002', venue: ['Journal', 'Workshop'], year: 2026, sections: [{ title: 'Results' }] },
+  ],
+  edges: [{ id: 1, source: '001', target: '002', relation: 'cites' }],
+});
 
 test('Perspective canonical typed values prevent silent integer and calendar coercion', () => {
   const data = validateData('perspective', {
@@ -64,6 +73,46 @@ test('Perspective parses local NDJSON, columns and JSON without losing string id
   await assert.rejects(parseAnalysisInput({ format: 'ndjson', text: Array.from({ length: 5001 }, () => '{"x":1}').join('\n') }), /5000/);
   await assert.rejects(parseAnalysisInput({ format: 'columns', text: JSON.stringify(Object.fromEntries(Array.from({ length: 101 }, (_, index) => [`x${index}`, [1]]))) }), /100/);
   assert.throws(() => bytesFromBase64('abcd!'), /base64/);
+});
+
+test('Perspective imports JSON graphs as filtered panels and preserves nested properties', async () => {
+  const data = await parseAnalysisInput({ format: 'json', text: graphText });
+  assert.equal(data.rows.length, 5);
+  const nodes = data.rows.filter(row => row.record_type === 'node');
+  assert.deepEqual(nodes.map(row => row['node.id']), ['001', '002']);
+  assert.deepEqual(nodes.map(row => JSON.parse(row['node.venue'])), ['Conference', ['Journal', 'Workshop']]);
+  assert.deepEqual(nodes.map(row => row['node.year']), [2025, 2026]);
+  assert.equal(nodes[0]['node.record_type'], 'paper');
+  assert.deepEqual(JSON.parse(nodes[1]['node.sections']), [{ title: 'Results' }]);
+  assert.equal(data.rows.find(row => row.record_type === 'edge')['edge.id'], 1);
+  assert.deepEqual(Object.fromEntries(data.rows.filter(row => row.record_type === 'metadata')
+    .map(row => [row['metadata.key'], JSON.parse(row['metadata.value'])])), {
+    name: 'Example graph',
+    stats: { nodeCount: 2, edgeCount: 1 },
+  });
+  assert.equal(data.workspace.activePanel, 'nodes');
+  assert.deepEqual(Object.fromEntries(Object.entries(data.workspace.panels)
+    .map(([id, panel]) => [id, panel.filter])), {
+    nodes: [['record_type', '==', 'node']],
+    edges: [['record_type', '==', 'edge']],
+    metadata: [['record_type', '==', 'metadata']],
+  });
+  assert.deepEqual(validateData('perspective', data), data);
+
+  const config = { columns: ['edge.source'], filter: [['record_type', '==', 'edge']] };
+  const configured = await parseAnalysisInput({ format: 'json', text: graphText, config });
+  assert.deepEqual(configured.config, config);
+
+  const columns = await parseAnalysisInput({ format: 'json', text: '{"nodes":["001"],"edges":["002"]}' });
+  assert.deepEqual(columns.rows, [{ nodes: '001', edges: '002' }]);
+});
+
+test('Perspective recognizes a graph with an empty group and rejects a malformed record', async () => {
+  const graph = await parseAnalysisInput({ format: 'json', text: '{"nodes":[],"edges":[{"source":"a"}]}' });
+  assert.equal(graph.workspace.activePanel, 'edges');
+  assert.deepEqual(graph.workspace.panels.nodes.columns, ['record_type']);
+  await assert.rejects(parseAnalysisInput({ format: 'json', text: '{"nodes":[{"id":"a"},"b"],"edges":[]}' }),
+    /Graph nodes and edges must be arrays of JSON objects/);
 });
 
 test('Perspective Arrow imports retain logical source types and clean native resources', async () => {
@@ -231,6 +280,19 @@ test('Perspective packaged service imports, inspects, queries and updates all lo
     await fail('query_analysis', { id: document.id }, /Create a panel/);
     await call('inspect_analysis', { id: document.id });
     assert.equal((await call('list_documents', {})).documents.length, 1, 'inspection never persists documents');
+    const graph = await call('import_analysis', { title: 'Example graph', format: 'json', text: graphText });
+    const graphNodes = await call('query_analysis', { id: graph.id });
+    assert.equal(graphNodes.panelId, 'nodes');
+    assert.equal(graphNodes.totalRows, 2);
+    assert.deepEqual(graphNodes.rows.map(row => row['node.id']), ['001', '002']);
+    const graphEdges = await call('query_analysis', { id: graph.id, panelId: 'edges' });
+    assert.equal(graphEdges.totalRows, 1);
+    assert.equal(graphEdges.rows[0]['edge.source'], '001');
+    assert.equal(graphEdges.rows[0]['edge.target'], '002');
+    const graphMetadata = await call('query_analysis', { id: graph.id, panelId: 'metadata' });
+    assert.equal(graphMetadata.totalRows, 2);
+    assert.deepEqual(JSON.parse(graphMetadata.rows.find(row => row['metadata.key'] === 'stats')['metadata.value']),
+      { nodeCount: 2, edgeCount: 1 });
     const large = await call('analyze_data', { title: 'Bounded actual query', rows: Array.from({ length: 12 }, (_, index) => ({ index, text: 'x'.repeat(32768) })) });
     await fail('query_analysis', { id: large.id, limit: 12 }, /256 KiB/);
     assert.equal((await call('query_analysis', { id: large.id, limit: 1 })).rows.length, 1,

@@ -17,6 +17,7 @@ import {
 
 export interface Editor extends LiveEditor {
   load(document: AppDocument, signal: AbortSignal): Promise<void>;
+  hasSource?(): boolean;
   commitEdit?(): Promise<void>;
   snapshot(): Promise<Record<string, unknown>>;
   exportFile(format?: string): Promise<
@@ -29,6 +30,21 @@ export interface Editor extends LiveEditor {
   }): Promise<{ bytes: Uint8Array; data: Record<string, unknown> }>;
   dispose(): Promise<void>;
 }
+type Language = 'zh' | 'en';
+type SourceFile = NonNullable<AppDocument['sourceFile']>;
+type PreviewOrigin = { source?: SourceFile; saved?: boolean };
+type RenderedFilePreview = { stage: HTMLElement; localize(language: Language): void };
+export interface TextFilePreview {
+  text: string;
+  appearance: 'source' | 'empty' | 'warning' | 'partial';
+  labels: Record<Language, { title: string; description: string }>;
+}
+export type ImportedFile =
+  | { data: Record<string, unknown>; original?: TextFilePreview; fallback?: TextFilePreview }
+  | { preview: TextFilePreview };
+
+class ToolResultError extends Error {}
+
 const strings = {
   zh: {
     library: '文档',
@@ -48,6 +64,9 @@ const strings = {
     context: '已同步到对话',
     error: '操作失败',
     readOnly: '只读预览',
+    sourceView: '查看原文',
+    backToEditor: '返回分析',
+    filePreviewSaved: '分析已保存到文档库',
     historyUnavailable: '这张历史卡片没有可用的文档快照。已保存的文档可以从文档库打开。',
     conflict: '文件已被其他程序修改，请重新读取后再保存',
     saveUnknown: '保存结果未确认，请核对文件后重新打开',
@@ -60,7 +79,8 @@ const strings = {
     documentTitle: '文档标题',
     welcome: '从你的数据开始',
     welcomeSpreadsheet: '新建表格，或导入 XLSX、CSV、TSV 和完整工作簿 JSON。',
-    welcomeAnalysis: '导入表格数据，探索图表并点击联动。JSON 支持记录数组、列数组和完整分析文档。',
+    analysisTitle: '开始分析',
+    welcomeAnalysis: '导入表格数据，创建可以筛选和联动的图表。',
     agentHelp: '也可以让 Agent 用你的数据创建内容，再一起修改当前文档。',
     recentDocuments: '已保存的文档',
     searchDocuments: '搜索文档',
@@ -91,6 +111,9 @@ const strings = {
     context: 'Shared with conversation',
     error: 'Operation failed',
     readOnly: 'Read-only',
+    sourceView: 'Show source',
+    backToEditor: 'Back to analysis',
+    filePreviewSaved: 'Analysis saved to the library',
     historyUnavailable: 'This history card has no available snapshot. Open saved documents from the library.',
     conflict: 'The file changed outside this app. Reload before saving.',
     saveUnknown: 'Save result is unknown. Check the file and reopen it.',
@@ -103,7 +126,8 @@ const strings = {
     documentTitle: 'Document title',
     welcome: 'Start with your data',
     welcomeSpreadsheet: 'Create a spreadsheet, or import XLSX, CSV, TSV and full workbook JSON.',
-    welcomeAnalysis: 'Import tabular data to explore charts and linked views. JSON accepts records, column arrays and full analysis documents.',
+    analysisTitle: 'Start an analysis',
+    welcomeAnalysis: 'Import tabular data to build charts you can filter and link.',
     agentHelp: 'You can also ask your agent to create content from your data and refine the current document with you.',
     recentDocuments: 'Saved documents',
     searchDocuments: 'Search documents',
@@ -124,7 +148,24 @@ const icons: Record<string, string> = {
   export: '<path d="M8 10V2M5 5l3-3 3 3M2 10v4h12v-4"/>',
   reload: '<path d="M13 6A5 5 0 1 0 13 10M13 2v4H9"/>',
   rename: '<path d="m3 10 7-7 3 3-7 7H3zM9 4l3 3"/>',
+  save: '<path d="M3.5 2.5h7l3 3v7.5a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3.5a1 1 0 0 1 1-1Z M5.5 2.5V6h4.75 M5.5 13.5V9.25h5v4.25"/>',
+  saveCopy: '<rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5 M7.75 9.25h3 M9.25 7.75v3"/>',
+  analysis: '<path d="M2.5 13.5h11 M4 10.5V8 M8 10.5V4 M12 10.5V6"/>',
+  search: '<circle cx="7" cy="7" r="4.25"/><path d="m10 10 3.25 3.25"/>',
+  open: '<path d="m6.5 4.5 3.5 3.5-3.5 3.5"/>',
+  fileCode: '<path d="M4 1.75h5.5L13 5.25v8.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-12Z M9.5 1.75v3.5H13 M7 7.75l-1.5 1.5L7 10.75m3-3 1.5 1.5-1.5 1.5"/>',
+  fileEmpty: '<path d="M4 1.75h5.5L13 5.25v8.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-12Z M9.5 1.75v3.5H13 M6.75 9.5h3.5"/>',
+  warning: '<path d="M7.1 2.9 1.9 12a1 1 0 0 0 .87 1.5h10.46a1 1 0 0 0 .87-1.5L8.9 2.9a1 1 0 0 0-1.8 0ZM8 6.5v3m0 2h.01"/>',
+  partial: '<path d="M2 3.5h12M2 6.5h9M2 9.5h7m-7 3h3m3 0h.01m3 0h.01m3 0h.01"/>',
+  chartAdd: '<path d="M2.5 3.5v10h11M5.5 10V8m3 2V5.5m2.75 1.25V2.25m-2.25 2.25h4.5"/>',
+  duplicate: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 2.5h-6.5A1.5 1.5 0 0 0 2.5 4v6.5"/>',
+  close: '<path d="m4.25 4.25 7.5 7.5m0-7.5-7.5 7.5"/>',
+  link: '<path d="m7 5.5 2-2a2.5 2.5 0 1 1 3.5 3.5l-2 2m-1.5 1.5-2 2a2.5 2.5 0 1 1-3.5-3.5l2-2m.5 3 4-4"/>',
+  filterClear: '<path d="M2 3h12l-4 4.75M2 3l4.5 5.25v4l2 1.25v-3m2-.5 3 3m0-3-3 3"/>',
+  layout: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M2 6h12M8 6v7.5"/>',
 };
+export const iconMarkup = (name: string) => `<svg viewBox="0 0 16 16" aria-hidden="true">${icons[name]}</svg>`;
+const previewIcons = { empty: 'fileEmpty', warning: 'warning', partial: 'partial' } as const;
 export function mountApp(
   label: string,
   factory: (
@@ -137,7 +178,9 @@ export function mountApp(
   ) => Promise<Editor>,
   options: {
     kind: Kind;
-    importFile(file: File, signal: AbortSignal): Promise<Record<string, unknown>>;
+    appName?: string;
+    allowEmptyDocument?: boolean;
+    importFile(file: File, signal: AbortSignal): Promise<ImportedFile>;
     applySchema: z.ZodObject;
     querySchema?: z.ZodObject;
     inspectSchema?: z.ZodObject;
@@ -147,12 +190,14 @@ export function mountApp(
     maxDocumentBytes?: number;
   },
 ) {
-  let locale: 'zh' | 'en' = 'zh';
+  let locale: Language = 'zh';
   let current: AppDocument | undefined,
     editor: Editor | undefined,
     dirty = false,
     busy = false,
     generation = 0;
+  let filePreview: (PreviewOrigin & RenderedFilePreview) | undefined;
+  let editorSource: { stage: HTMLElement; preview: TextFilePreview } | undefined;
   let editVersion = 0;
   let sourceBytes: Uint8Array | undefined;
   let sourceData: Record<string, unknown> | undefined;
@@ -174,7 +219,7 @@ export function mountApp(
   const profile = createLiveEditorProfile(options.kind === 'univer' ? 'spreadsheet' : 'analysis', {
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: true,
   });
-  const app = createApp({ name: `${label} Offline`, version: '0.1.0' }, {
+  const app = createApp({ name: options.appName ?? `${label} Offline`, version: '0.1.0' }, {
     tools: {}, experimental: { [LIVE_EDITOR_CAPABILITY]: profile },
   }, { autoResize: false });
   const readOnlyView = () => isReadOnlyAppView(app);
@@ -183,7 +228,10 @@ export function mountApp(
     app.getHostCapabilities()?.experimental?.[LIVE_EDITOR_CAPABILITY],
   );
   const t = (key: keyof typeof strings.zh) => strings[locale][key];
-  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button><button data-action="new"></button><button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button class="primary" data-action="save"></button></span></div></header><div data-app-content><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
+  const analysisLibrary = options.kind === 'perspective';
+  const allowEmptyDocument = options.allowEmptyDocument !== false;
+  document.documentElement.dataset.appKind = options.kind;
+  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button>${allowEmptyDocument ? '<button data-action="new"></button>' : ''}<button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button data-action="sourceView" hidden></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
   const container = document.querySelector<HTMLElement>('#editor')!;
   async function withInputLocked<T>(operation: () => Promise<T>) {
     const stages = Array.from(container.children, child => ({
@@ -203,6 +251,7 @@ export function mountApp(
   const file = document.querySelector<HTMLInputElement>('#file')!;
   const toolbarActions = document.querySelector('.toolbar-actions')!;
   const toolbarSave = document.querySelector('.toolbar-save')!;
+  const sourceToggle = toolbarSave.querySelector<HTMLButtonElement>('[data-action="sourceView"]')!;
   const saveCopy = toolbarActions.querySelector<HTMLButtonElement>('[data-action="saveCopy"]')!;
   const exportFormat = options.exportFormats ? document.createElement('select') : undefined;
   if (exportFormat) {
@@ -215,23 +264,30 @@ export function mountApp(
   file.accept = options.accept ?? file.accept;
   function actionStates() {
     const readOnly = readOnlyView();
+    const exportUnavailable = Boolean(filePreview) || editor?.hasSource?.() === false;
     title.disabled = busy;
-    title.readOnly = readOnly || !current || Boolean(current.sourceFile);
+    title.readOnly = readOnly || !current || Boolean(current.sourceFile || filePreview);
     for (const button of document.querySelectorAll<HTMLButtonElement>('body > header button[data-action]')) {
       const action = button.dataset.action!;
       button.disabled = busy || (readOnly && action !== 'export') ||
-        (!current && ['rename', 'save', 'saveCopy', 'export', 'reload'].includes(action));
+        (!current && ['rename', 'save', 'saveCopy', 'export'].includes(action)) ||
+        (exportUnavailable && action === 'export') ||
+        (Boolean(filePreview) && ['rename', 'save', 'saveCopy', 'export'].includes(action)) ||
+        (action === 'sourceView' && !editorSource) ||
+        (action === 'reload' && !current && !filePreview?.source);
     }
-    if (exportFormat) exportFormat.disabled = busy || !current;
+    if (exportFormat) exportFormat.disabled = busy || !current || exportUnavailable;
     library.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = busy || readOnly; });
   }
   function labels() {
     title.setAttribute('aria-label', t('documentTitle'));
     const sourceFile = current?.sourceFile;
     const sourceReadOnly = Boolean(sourceFile && !sourceFile.writable);
+    const exportUnavailable = Boolean(filePreview) || editor?.hasSource?.() === false;
     const saveCopyParent = sourceReadOnly ? toolbarSave : toolbarActions;
     if (saveCopy.parentElement !== saveCopyParent) saveCopyParent.append(saveCopy);
     if (exportFormat) {
+      exportFormat.hidden = exportUnavailable;
       const previous = exportFormat.value;
       exportFormat.setAttribute('aria-label', locale === 'zh' ? '导出格式' : 'Export format');
       exportFormat.replaceChildren(...options.exportFormats!.map(format => new Option(format[locale], format.value)));
@@ -239,6 +295,7 @@ export function mountApp(
     }
     for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-action]')) {
       const action = button.dataset.action as keyof typeof strings.zh;
+      if (action === 'sourceView') continue;
       const caption = action === 'export' && exportFormat
         ? `${locale === 'zh' ? '导出' : 'Export'} ${exportFormat.value === 'analysis' ? (locale === 'zh' ? '完整分析文档' : 'analysis document') : exportFormat.value.toUpperCase()}`
         :
@@ -249,14 +306,21 @@ export function mountApp(
             : t(action);
       button.title = caption;
       button.hidden =
-        (action === 'save' && sourceReadOnly) ||
-        (action === 'saveCopy' && !sourceFile) ||
-        (action === 'rename' && (readOnlyView() || !current || title.readOnly));
+        (action === 'save' && (sourceReadOnly || Boolean(filePreview))) ||
+        (action === 'export' && exportUnavailable) ||
+        (action === 'saveCopy' && (!sourceFile || Boolean(filePreview))) ||
+        (action === 'rename' && (readOnlyView() || !current || Boolean(sourceFile || filePreview)));
       button.setAttribute('aria-label', caption);
-      button.innerHTML = icons[action]
-        ? `<svg viewBox="0 0 16 16">${icons[action]}</svg>`
-        : caption;
+      const saveAction = action === 'save' || action === 'saveCopy';
+      if (icons[action] && (analysisLibrary || !saveAction)) button.innerHTML = iconMarkup(action);
+      else button.textContent = caption;
     }
+    const showingSource = Boolean(filePreview && editorSource);
+    sourceToggle.hidden = !editorSource || readOnlyView();
+    sourceToggle.title = t(showingSource ? 'backToEditor' : 'sourceView');
+    sourceToggle.setAttribute('aria-label', sourceToggle.title);
+    sourceToggle.toggleAttribute('data-active', showingSource);
+    sourceToggle.innerHTML = iconMarkup(showingSource ? 'analysis' : 'fileCode');
     actionStates();
   }
   exportFormat?.addEventListener('change', labels);
@@ -273,7 +337,7 @@ export function mountApp(
     { signal: events.signal },
   );
   function notice(text: string, error = false) {
-    const readOnly = readOnlyView() || Boolean(current?.sourceFile && !current.sourceFile.writable);
+    const readOnly = readOnlyView() || Boolean(filePreview || (current?.sourceFile && !current.sourceFile.writable));
     const message =
       readOnly && text && text !== t('readOnly') && !error ? `${text} · ${t('readOnly')}` : text;
     status.textContent = message;
@@ -330,7 +394,7 @@ export function mountApp(
     input.select();
   }
   const canLeave = async () => {
-    await editor?.commitEdit?.();
+    if (!filePreview) await editor?.commitEdit?.();
     if (!dirty) return true;
     const dialog = document.createElement('dialog');
     const message = document.createElement('p');
@@ -364,7 +428,7 @@ export function mountApp(
     const response = await app.callServerTool({ name, arguments: args });
     if (disposed) throw new Error('App is closed.');
     if (response.isError)
-      throw new Error(
+      throw new ToolResultError(
         response.content
           ?.filter(item => item.type === 'text')
           .map(item => item.text)
@@ -407,13 +471,15 @@ export function mountApp(
         contextRequested = false;
         const original = current, originalEditor = editor, own = generation, version = editVersion;
         const libraryActive = inLibrary();
-        if (!libraryActive && (!original || !originalEditor)) continue;
+        const originalPreview = filePreview;
+        if (!libraryActive && !originalPreview && (!original || !originalEditor)) continue;
         const sequence = contextSequence;
-        const unchanged = () => !disposed && current === original && editor === originalEditor &&
-          own === generation && version === editVersion && (!libraryActive || inLibrary());
-        const description = original && originalEditor ? await originalEditor.describe().catch(() => ({})) : {};
+        const unchanged = () => !disposed && !readOnlyView() && current === original && editor === originalEditor &&
+          own === generation && version === editVersion && filePreview === originalPreview &&
+          (!libraryActive || inLibrary());
+        const description = !originalPreview && original && originalEditor ? await originalEditor.describe().catch(() => ({})) : {};
         if (!unchanged() || sequence !== contextSequence) continue;
-        const value = original && originalEditor ? {
+        const value = !originalPreview && original && originalEditor ? {
           app: label,
           ...(original.sourceFile
             ? { file: { name: original.sourceFile.name }, readOnly: original.sourceFile.writable !== true }
@@ -427,7 +493,7 @@ export function mountApp(
       }
     } finally { sharingContext = false; }
   }
-  async function load(value: AppDocument) {
+  async function load(value: AppDocument, original?: TextFilePreview) {
     if (disposed) throw new Error('App is closed.');
     // View tools return small references. Resolve one current saved snapshot;
     // never replay the creation/open call to obtain the document data.
@@ -483,6 +549,8 @@ export function mountApp(
     }
     stage.style.visibility = '';
     library.hidden = true;
+    filePreview = undefined;
+    editorSource = original && !readOnlyView() ? { stage, preview: original } : undefined;
     current = value;
     live.clear();
     sourceBytes = undefined;
@@ -495,7 +563,93 @@ export function mountApp(
     notice(readOnlyView() || (value.sourceFile && !value.sourceFile.writable) ? t('readOnly') : t('saved'));
     void shareContext();
   }
-  async function loadSourceFile(target: NonNullable<AppDocument['sourceFile']>) {
+  function renderFilePreview(preview: TextFilePreview): RenderedFilePreview {
+    const stage = document.createElement('section');
+    stage.className = 'editor-stage file-preview';
+    stage.dataset.filePreview = '';
+    stage.dataset.previewAppearance = preview.appearance;
+    const header = document.createElement('header');
+    header.className = 'file-preview-header';
+    const fileIcon = document.createElement('span');
+    fileIcon.className = 'file-preview-icon';
+    fileIcon.innerHTML = iconMarkup('fileCode');
+    const heading = document.createElement('h1');
+    const hint = document.createElement('div');
+    hint.className = 'file-preview-notice';
+    if (preview.appearance === 'source') hint.hidden = true;
+    else hint.innerHTML = iconMarkup(previewIcons[preview.appearance]);
+    const description = document.createElement('p');
+    description.id = 'file-preview-description';
+    hint.append(description);
+    header.append(fileIcon, heading, hint);
+    const content = document.createElement('pre');
+    content.tabIndex = 0;
+    content.hidden = preview.text.length === 0;
+    content.setAttribute('aria-describedby', description.id);
+    content.textContent = preview.text;
+    stage.append(header, content);
+    const rendered = {
+      stage,
+      localize(language: Language) {
+        const copy = preview.labels[language];
+        heading.textContent = copy.title;
+        description.textContent = copy.description;
+        content.setAttribute('aria-label', copy.title);
+      },
+    };
+    rendered.localize(locale);
+    return rendered;
+  }
+  function closeSourceView() {
+    if (!filePreview || !editorSource) return;
+    filePreview.stage.remove();
+    filePreview = undefined;
+    editorSource.stage.hidden = false;
+    contextSequence++;
+  }
+  async function toggleSourceView() {
+    const source = editorSource;
+    if (!source || !current || !editor || readOnlyView()) return;
+    if (filePreview) closeSourceView();
+    else {
+      await editor.commitEdit?.();
+      if (disposed || editorSource !== source || readOnlyView()) return;
+      filePreview = renderFilePreview(source.preview);
+      // Keep the editor mounted so switching views preserves the current workspace.
+      source.stage.hidden = true;
+      container.append(filePreview.stage);
+      contextSequence++;
+    }
+    clearTimeout(contextTimer);
+    labels();
+    notice(filePreview ? t('readOnly') : t(dirty ? 'dirty' : current.sourceFile && !current.sourceFile.writable ? 'readOnly' : 'saved'));
+    void shareContext();
+  }
+  async function showFilePreview(name: string, preview: TextFilePreview, origin: PreviewOrigin = {}) {
+    const previous = editor;
+    const own = ++generation;
+    editor = undefined;
+    current = undefined;
+    filePreview = undefined;
+    editorSource = undefined;
+    live.clear();
+    clearTimeout(contextTimer);
+    await previous?.dispose().catch(() => undefined);
+    if (disposed || own !== generation) return;
+    filePreview = { ...origin, ...renderFilePreview(preview) };
+    container.replaceChildren(filePreview.stage);
+    container.hidden = false;
+    library.hidden = true;
+    dirty = false;
+    sourceBytes = undefined;
+    sourceData = undefined;
+    saveUncertain = false;
+    title.value = name;
+    labels();
+    notice(t(origin.saved ? 'filePreviewSaved' : 'readOnly'));
+    void shareContext();
+  }
+  async function loadSourceFile(target: SourceFile) {
     const own = generation;
     if (
       !(options.accept ?? '')
@@ -540,20 +694,32 @@ export function mountApp(
         options.spreadsheet === true && meta.writable === true && typeof meta.etag === 'string',
       etag: meta.etag,
     };
-    const data = await options.importFile(new File([Uint8Array.from(bytes)], target.name), events.signal);
+    const imported = await options.importFile(new File([Uint8Array.from(bytes)], target.name), events.signal);
     if (disposed || generation !== own) throw new Error('File load was cancelled.');
+    if ('preview' in imported) {
+      await showFilePreview(target.name, imported.preview, { source: sourceFile });
+      return;
+    }
+    const { data, fallback } = imported;
     const maxBytes = options.maxDocumentBytes ?? 2 * 1024 * 1024;
     if (new TextEncoder().encode(JSON.stringify(data)).byteLength > maxBytes)
       throw new Error(`Document exceeds ${maxBytes / 1024 / 1024} MiB.`);
-    await load({
-      id: `file:${crypto.randomUUID()}`,
-      kind: options.kind,
-      title: target.name,
-      revision: 0,
-      updatedAt: '',
-      data,
-      sourceFile,
-    });
+    try {
+      await load({
+        id: `file:${crypto.randomUUID()}`,
+        kind: options.kind,
+        title: target.name,
+        revision: 0,
+        updatedAt: '',
+        data,
+        sourceFile,
+      }, imported.original);
+    } catch (error) {
+      if (!fallback || disposed) throw error;
+      await showFilePreview(target.name, fallback, { source: sourceFile });
+      return;
+    }
+    if (disposed) return;
     sourceBytes = bytes;
     saveUncertain = false;
   }
@@ -565,23 +731,30 @@ export function mountApp(
     const welcome = document.createElement('section');
     welcome.className = 'library-welcome';
     const heading = document.createElement('h1');
-    heading.textContent = `${label} · ${t('welcome')}`;
+    heading.textContent = analysisLibrary ? t('analysisTitle') : `${label} · ${t('welcome')}`;
     const description = document.createElement('p');
     description.textContent = t(options.spreadsheet ? 'welcomeSpreadsheet' : 'welcomeAnalysis');
-    const help = document.createElement('p');
-    help.textContent = t('agentHelp');
     const actions = document.createElement('div');
     actions.className = 'library-actions';
-    for (const action of ['new', 'import'] as const) {
+    for (const action of analysisLibrary ? ['import', 'new'] as const : ['new', 'import'] as const) {
+      if (action === 'new' && !allowEmptyDocument) continue;
       const button = document.createElement('button');
       button.dataset.libraryAction = action;
-      button.textContent = action === 'import' && options.spreadsheet ? t('importSpreadsheet') : t(action);
+      const caption = action === 'import' && options.spreadsheet ? t('importSpreadsheet') : t(action);
+      if (analysisLibrary) button.innerHTML = iconMarkup(action);
+      button.append(caption);
       button.addEventListener('click', () => dispatchAction(action));
       actions.append(button);
     }
     const formats = document.createElement('small');
     formats.textContent = `${t('supportedFormats')}: ${(options.accept ?? '.csv,.tsv,.json').split(',').map(value => value.replace(/^\./, '').toUpperCase()).join(' · ')}`;
-    welcome.append(heading, description, help, actions, formats);
+    welcome.append(heading, description);
+    if (!analysisLibrary) {
+      const help = document.createElement('p');
+      help.textContent = t('agentHelp');
+      welcome.append(help);
+    }
+    welcome.append(actions, formats);
     const section = document.createElement('section');
     section.className = 'library-documents';
     const caption = document.createElement('h2');
@@ -605,7 +778,14 @@ export function mountApp(
         name.textContent = item.title;
         const time = document.createElement('time');
         time.textContent = new Date(item.updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US');
-        button.append(name, time);
+        if (analysisLibrary) {
+          button.title = item.title;
+          const summary = document.createElement('span');
+          summary.className = 'analysis-document-summary';
+          summary.append(name, time);
+          button.innerHTML = `<span class="analysis-document-icon">${iconMarkup('analysis')}</span><span class="analysis-document-open">${iconMarkup('open')}</span>`;
+          button.insertBefore(summary, button.lastElementChild);
+        } else button.append(name, time);
         button.addEventListener('click', () => void run(async () => load(await call('open_document', { id: item.id }))));
         grid.append(button);
       }
@@ -616,7 +796,16 @@ export function mountApp(
       actionStates();
     };
     search.addEventListener('input', () => { libraryQuery = search.value; populate(); });
-    section.append(caption, search, grid);
+    if (analysisLibrary) {
+      const toolbar = document.createElement('div');
+      toolbar.className = 'analysis-library-toolbar';
+      const searchField = document.createElement('label');
+      searchField.className = 'analysis-library-search';
+      searchField.innerHTML = iconMarkup('search');
+      searchField.append(search);
+      toolbar.append(caption, searchField);
+      section.append(toolbar, grid);
+    } else section.append(caption, search, grid);
     if (libraryHasMore) {
       const more = document.createElement('button');
       more.className = 'action';
@@ -643,6 +832,7 @@ export function mountApp(
     const result = await call('list_documents');
     const previous = editor;
     editor = undefined;
+    editorSource = undefined;
     generation++;
     live.clear();
     await previous?.dispose().catch(() => undefined);
@@ -656,6 +846,7 @@ export function mountApp(
     libraryLoaded = false;
     title.value = label;
     current = undefined;
+    filePreview = undefined;
     dirty = false;
     sourceBytes = undefined;
     sourceData = undefined;
@@ -694,7 +885,7 @@ export function mountApp(
     }
   }
   async function saveCurrent(mode: LiveSaveMode, beforeSave?: () => Promise<void>): Promise<LiveSaveResult> {
-    if (readOnlyView()) throw new Error(t('readOnly'));
+    if (readOnlyView() || filePreview) throw new Error(t('readOnly'));
     if (!current || !editor || disposed) throw new Error('No active document.');
     const original = current, originalEditor = editor, own = generation;
     const assertActive = () => {
@@ -826,6 +1017,7 @@ export function mountApp(
     target() {
       if (disposed || readOnlyView()) return 'closed';
       if (!initialized) return 'loading';
+      if (filePreview) return 'preview';
       if (current && editor && !container.hidden) return 'document';
       if (inLibrary()) return 'library';
       return 'loading';
@@ -834,13 +1026,13 @@ export function mountApp(
     // context synchronization. The toolbar lock alone does not cover the canvas.
     exclusive: (operation, lockInput = true) => exclusive(() => lockInput ? withInputLocked(operation) : operation()),
     state() {
-      if (disposed || readOnlyView() || !current || !editor || container.hidden)
+      if (disposed || readOnlyView() || filePreview || !current || !editor || container.hidden)
         throw new Error('No active document.');
       return { document: current, editor, title: title.value, dirty, generation, editVersion };
     },
     async commit() {
       clearTimeout(contextTimer);
-      await editor?.commitEdit?.();
+      if (!filePreview) await editor?.commitEdit?.();
       clearTimeout(contextTimer);
     },
     changed,
@@ -850,6 +1042,13 @@ export function mountApp(
   });
   function dispatchAction(action: string) {
     if (readOnlyView() && action !== 'export') return;
+    if (action === 'sourceView') {
+      void run(toggleSourceView).then(() => {
+        if (!disposed && !sourceToggle.hidden) sourceToggle.focus();
+      });
+      return;
+    }
+    if (action === 'export' && (filePreview || editor?.hasSource?.() === false)) return;
     if (action === 'rename') {
       rename();
       return;
@@ -860,12 +1059,13 @@ export function mountApp(
     }
     void run(
       async () => {
-        if (action === 'new' && (await canLeave()))
+        if (action === 'new' && allowEmptyDocument && (await canLeave()))
           await load(await call('new_document', { title: t('title') }));
         if (action === 'library' && (await canLeave())) await showLibrary();
-        if (action === 'reload' && current && (await canLeave())) {
-          if (current.sourceFile) await loadSourceFile(current.sourceFile);
-          else await load(await call('read_document', { id: current.id }));
+        if (action === 'reload' && (await canLeave())) {
+          const source = current?.sourceFile ?? filePreview?.source;
+          if (source) await loadSourceFile(source);
+          else if (current) await load(await call('read_document', { id: current.id }), editorSource?.preview);
         }
         if (action === 'save' && current && editor) await saveCurrent('document');
         if (action === 'saveCopy' && current && editor) await saveCurrent('copy');
@@ -904,15 +1104,30 @@ export function mountApp(
     file.value = '';
     if (!selected || readOnlyView()) return;
     void run(async () => {
-      if (selected.size > 10 * 1024 * 1024) throw new Error('File exceeds 10 MiB.');
-      const data = await options.importFile(selected, events.signal);
-      validateData(options.kind, data);
-      if (!(await canLeave()) || disposed) return;
-      const saved = await call('import_document', {
-        title: selected.name.replace(/\.[^.]+$/, '').slice(0, 120),
-        data,
-      });
-      await load(saved);
+      if (options.spreadsheet && selected.size > 10 * 1024 * 1024) throw new Error('File exceeds 10 MiB.');
+      const imported = await options.importFile(selected, events.signal);
+      if ('data' in imported) validateData(options.kind, imported.data);
+      if (!(await canLeave()) || disposed || readOnlyView()) return;
+      if ('preview' in imported) {
+        await showFilePreview(selected.name, imported.preview);
+        return;
+      }
+      let saved: AppDocument;
+      try {
+        saved = await call('import_document', {
+          title: selected.name.replace(/\.[^.]+$/, '').slice(0, 120), data: imported.data,
+        });
+      } catch (error) {
+        if (!(error instanceof ToolResultError) || !imported.fallback || disposed) throw error;
+        await showFilePreview(selected.name, imported.fallback);
+        return;
+      }
+      try {
+        await load(saved, imported.original);
+      } catch (error) {
+        if (!imported.fallback || disposed) throw error;
+        await showFilePreview(selected.name, imported.fallback, { saved: true });
+      }
     });
   });
   app.ontoolresult = result => {
@@ -939,7 +1154,7 @@ export function mountApp(
         if (disposed) return;
         await exclusive(() =>
           withInputLocked(async () => {
-            if (value.file && current?.sourceFile?.resourceUri === value.file.resourceUri) return;
+            if (value.file && (current?.sourceFile ?? filePreview?.source)?.resourceUri === value.file.resourceUri) return;
             if (
               current &&
               !current.sourceFile &&
@@ -984,7 +1199,16 @@ export function mountApp(
     const theme = ctx?.theme ?? 'light';
     if (document.documentElement.dataset.theme !== theme)
       document.documentElement.dataset.theme = theme;
+    if (readOnlyView() && editorSource) {
+      closeSourceView();
+      editorSource = undefined;
+      notice(t('readOnly'));
+    }
     labels();
+    if (localeChanged && filePreview) {
+      filePreview.localize(locale);
+      if (!status.classList.contains('error')) notice(t(filePreview.saved ? 'filePreviewSaved' : 'readOnly'));
+    }
     if (localeChanged && libraryLoaded && !current && !library.hidden) renderLibrary();
   };
   app.onhostcontextchanged = applyContext;
@@ -998,6 +1222,9 @@ export function mountApp(
     document
       .querySelectorAll('dialog')
       .forEach(dialog => dialog.dispatchEvent(new Event('cancel', { cancelable: true })));
+    filePreview?.stage.remove();
+    filePreview = undefined;
+    editorSource = undefined;
     await editor?.dispose();
     return {};
   };

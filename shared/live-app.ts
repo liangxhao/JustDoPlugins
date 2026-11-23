@@ -195,11 +195,11 @@ export function registerLiveTools(
   );
   tool(
     PREPARE_DOCUMENT_TOOL,
-    'Commit active editing and return a bounded current-document snapshot. An initialized document library has no target. Does not synchronize model context, send, save, or grant native access.',
+    'Commit active editing and return a bounded current-document snapshot. The document library and source-only file previews have no editable target. Does not synchronize model context, send, save, or grant native access.',
     z.object({}).strict(),
     async () => {
       const target = options.target();
-      if (target === 'library')
+      if (target === 'library' || target === 'preview')
         return result({ prepared: true, status: 'no-target', snapshot: null });
       if (target !== 'document') throw new Error('The current document is not ready.');
       const { value, state } = await snapshot();
@@ -210,14 +210,14 @@ export function registerLiveTools(
   );
   registerAppContextPreparation(
     app,
-    'Commit active editing and synchronize the current document. An initialized document library clears the prior document context. Waits for host acknowledgement without saving or sending a message.',
+    'Commit active editing and synchronize the current document. The document library and source-only file previews clear the prior document context. Waits for host acknowledgement without saving or sending a message.',
     signal => options.exclusive(async () => {
       signal?.throwIfAborted();
       if (!app.getHostCapabilities()?.updateModelContext?.text)
         throw new Error('The host does not support text context updates.');
       const target = options.target();
-      if (target === 'library') {
-        await syncContext(null, () => options.target() === 'library', signal);
+      if (target === 'library' || target === 'preview') {
+        await syncContext(null, () => options.target() === target, signal);
         return { prepared: true, status: 'no-target', snapshot: null };
       }
       if (target !== 'document') throw new Error('The current document is not ready.');
@@ -292,9 +292,12 @@ export function registerLiveTools(
       save,
       async raw => {
         const input = save.parse(raw);
-        if (input.mode === 'document' && options.state().document.sourceFile)
+        const source = input.mode === 'document' ? options.state().document.sourceFile : undefined;
+        if (source)
           throw new Error(
-            'Source files require mode=copy to save a local document. Use the existing file save action for approved source-file writing.',
+            source.writable
+              ? 'Source files require mode=copy to save a local document. Use the existing file save action for approved source-file writing.'
+              : 'Source files require mode=copy to save a local document.',
           );
         let reserved = false;
         const saved = await options.save!(input.mode, async () => {

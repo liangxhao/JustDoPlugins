@@ -43,12 +43,12 @@ function fitsViewSnapshot(document: AppDocument, reference: Omit<AppDocument, 'd
 startServer(
   'perspective',
   'Perspective',
-  () => ({ rows: [], config: {} }),
+  undefined,
   [
     {
       name: 'preview_file',
       description:
-        'Explore a host-authorized CSV, TSV, JSON, NDJSON or Arrow file. The source is read-only; save a copy to the local analysis library.',
+        'Open a host-authorized CSV, TSV, JSON, NDJSON or Arrow file. Explore tabular data or preview the JSON source. Source files are read-only. Save a copy to retain the analysis in the document library.',
       schema: z.object({
         file: z
           .object({
@@ -69,7 +69,7 @@ startServer(
     {
       name: 'analyze_data',
       description:
-        'Open real tabular data as an interactive Perspective analysis in the conversation. Users can group, filter, pivot, chart and export the data locally. Pass records with consistent columns; maximum 5000 rows and 100 columns.',
+        'Create and open an interactive analysis from the supplied records. Users can group, filter, pivot, chart and export results. Pass records with consistent column types. Maximum 5000 rows and 100 columns.',
       schema: z.object({
         title: titleSchema,
         rows: rowsSchema.min(1),
@@ -90,7 +90,7 @@ startServer(
     {
       name: 'import_analysis',
       description:
-        'Import local JSON records/document, NDJSON, column arrays, CSV/TSV text or a base64 Arrow IPC blob as an interactive analysis. Text and binary input are limited to 2 MiB; normalized data to 5000 rows and 100 columns. Explicit types preserve integers and dates; strings such as "001" stay strings.',
+        'Import JSON records, analysis documents or graphs with nodes and edges, NDJSON, column arrays, CSV/TSV text or a base64 Arrow IPC blob as an interactive analysis. Text and binary input are limited to 2 MiB; normalized data to 5000 rows and 100 columns. Explicit types preserve integers and dates; strings such as "001" stay strings.',
       schema: analysisInputSchema.extend({ title: titleSchema }),
       view: true,
       run: async (input, store, { signal }) => {
@@ -103,7 +103,7 @@ startServer(
     {
       name: 'list_visualizations',
       description:
-        'List the 14 available offline visualizations and their actual column, group and split roles from the public renderer registry. Column role labels describe ordered slots; initialCount is the upstream initial selection count.',
+        'List the available table and chart views and their ordered column, group and split roles. initialCount is the renderer’s initial selection count.',
       schema: z.object({}),
       readOnly: true,
       run: (_input, _store, { signal }) => validator.visualizations(signal),
@@ -277,5 +277,9 @@ startServer(
       },
     },
   ],
-  { validateDocument: validator.validate, close: validator.close },
+  {
+    instructions: 'Perspective analyzes supplied data with pivot tables, filters, aggregations, and linked charts. Use analyze_data for records and import_analysis for supported file contents. Discover AppBridge tools for the current admitted editor and use an exact document ID and revision for saved documents. Source files are read-only and can be saved as analysis copies. Read the current state to verify the outcome of an uncertain write before any further mutation.',
+    validateDocument: validator.validate,
+    close: validator.close,
+  },
 );

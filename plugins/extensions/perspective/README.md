@@ -1,6 +1,6 @@
 # Perspective 扩展
 
-离线数据透视与图表分析扩展。
+交互式数据分析扩展，支持透视表、筛选、聚合和多图联动。
 
 完整使用说明、MCP 工具、容量限制和兼容范围见 [Perspective 详细文档](../../../docs/plugins/extensions/perspective/README.md)。
 开发与交付流程见[开发指南](../../../docs/development/README.md)。

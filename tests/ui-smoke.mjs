@@ -42,7 +42,7 @@ async function visibleToolbarButtonCenter(button) {
   });
   assert.ok(
     layout.left >= layout.availableLeft && layout.right <= layout.availableRight && layout.reachable,
-    `Save action must be fully visible and clickable before any scrolling: ${JSON.stringify(layout)}`,
+    `Toolbar action must be fully visible and clickable before any scrolling: ${JSON.stringify(layout)}`,
   );
   const bounds = await button.boundingBox();
   assert.ok(bounds);
@@ -60,18 +60,32 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const reports = resolve('test-results/ui');
 await mkdir(join(reports, 'screenshots'), { recursive: true });
 try {
-  const modes = ['univer', 'perspective', 'univer-file', 'univer-write', 'perspective-file'];
+  const modes = [
+    'univer', 'perspective', 'univer-file', 'univer-write', 'perspective-file',
+    'perspective-graph-file', 'perspective-json-file',
+  ];
   if (process.argv[2] && !modes.includes(process.argv[2])) throw new Error('Unknown UI test mode');
   for (const mode of process.argv[2] ? [process.argv[2]] : modes) {
-    const analysisFile = mode === 'perspective-file';
+    const graphFile = mode === 'perspective-graph-file';
+    const rawJsonFile = mode === 'perspective-json-file';
+    const analysisFile = mode === 'perspective-file' || graphFile || rawJsonFile;
     const name = mode.startsWith('univer-') ? 'univer' : analysisFile ? 'perspective' : mode;
     const fileMode = mode.startsWith('univer-');
     const writable = mode === 'univer-write';
     const fixture = fileMode
       ? await spreadsheetFixture(false, true)
-      : analysisFile
-        ? Buffer.from('编号\t金额\n001\t120\n002\t240')
-        : undefined;
+      : graphFile
+        ? Buffer.from(JSON.stringify({
+            nodes: [{ id: 'a', label: 'Graph Alpha' }, { id: 'b', label: 'Graph Beta' }],
+            edges: [{ source: 'a', target: 'b', relation: 'Graph Link' }],
+            stats: { edgeCount: 1 },
+          }, null, 2) + '\n')
+        : rawJsonFile
+          ? Buffer.from(`{\n  "rows": [{ "id": 1 }],\n  "nested": { "id": 9007199254740993, "literal": "<img src='https://example.invalid/preview.png'>" }\n}\n`)
+          : analysisFile
+            ? Buffer.from('编号\t金额\n001\t120\n002\t240')
+            : undefined;
+    const analysisFileName = graphFile ? 'graph.json' : rawJsonFile ? 'preview.json' : '分析.tsv';
     let sourceBytes = fixture;
     let writeUnknown = false;
     const sourceWrites = [];
@@ -102,7 +116,7 @@ try {
     }
     const initial = await client.callTool(
       analysisFile
-        ? { name: 'preview_file', arguments: { file: { name: '分析.tsv', resourceUri: fileUri } } }
+        ? { name: 'preview_file', arguments: { file: { name: analysisFileName, resourceUri: fileUri } } }
         : fileMode
           ? { name: 'open_editor', arguments: {} }
           : name === 'univer'
@@ -172,7 +186,7 @@ try {
                     {
                       uri: fileUri,
                       text: sourceBytes.toString('utf8'),
-                      mimeType: 'text/tab-separated-values',
+                      mimeType: graphFile || rawJsonFile ? 'application/json' : 'text/tab-separated-values',
                       _meta: { 'openai/resource': { writable: true, etag: etag() } },
                     },
                   ],
@@ -246,6 +260,195 @@ try {
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       const wrapperFrame = page.frameLocator('iframe');
       const editor = wrapperFrame.frameLocator('iframe');
+      if (rawJsonFile) {
+        const toolbar = editor.locator('[data-app-toolbar]');
+        const preview = editor.locator('[data-file-preview]');
+        const action = name => toolbar.locator(`[data-action="${name}"]`);
+        const appTool = name => page.evaluate(name => globalThis.bridge.callTool({ name, arguments: {} }), name);
+        const documents = async () => (await client.callTool({ name: 'list_documents', arguments: {} }))
+          .structuredContent.documents;
+        const assertPreview = async (raw, marker, notice) => {
+          await preview.getByRole('heading', { name: 'JSON 原文', exact: true }).waitFor({ timeout: 90000 });
+          const source = preview.locator('pre').filter({ hasText: marker });
+          await source.waitFor();
+          assert.equal(await source.textContent(), raw);
+          if (notice) await editor.getByText(notice).first().waitFor();
+          assert.equal(await toolbar.locator('#status.error').count(), 0);
+          for (const name of ['save', 'saveCopy', 'export']) assert.equal(await action(name).isVisible(), false);
+          assert.equal(await source.locator('img, script').count(), 0);
+          await toolbar.locator('.title:not(:disabled)').waitFor({ state: 'attached' });
+        };
+        const pickJson = async (name, raw) => {
+          const choosing = page.waitForEvent('filechooser');
+          await action('import').click();
+          await (await choosing).setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(raw) });
+        };
+        const noTarget = { prepared: true, status: 'no-target', snapshot: null };
+        await assertPreview(fixture.toString('utf8'), '9007199254740993');
+        assert.equal(await action('sourceView').isVisible(), false);
+        assert.equal(await preview.getAttribute('data-preview-appearance'), 'source');
+        assert.equal(await preview.locator('.file-preview-icon svg[aria-hidden="true"]').count(), 1);
+        assert.equal(await preview.locator('.file-preview-notice').isVisible(), false);
+        await page.setViewportSize({ width: 420, height: 790 });
+        await page.evaluate(() => globalThis.bridge.setHostContext({ theme: 'dark', locale: 'en-US' }));
+        await preview.getByRole('heading', { name: 'JSON source', exact: true }).waitFor();
+        assert.equal(await preview.locator('pre').evaluate(element => element.getBoundingClientRect().right <= innerWidth), true);
+        await page.evaluate(() => globalThis.bridge.setHostContext({ theme: 'light', locale: 'zh-CN' }));
+        await page.setViewportSize({ width: 1360, height: 790 });
+        await preview.locator('pre').focus();
+        assert.ok(await preview.locator('pre').evaluate(element => element === document.activeElement));
+        assert.equal((await appTool('analysis_snapshot')).isError, true);
+        assert.deepEqual((await appTool('prepare_document')).structuredContent, noTarget);
+        assert.equal((await documents()).length, 0);
+
+        const malformed = '{"message":"Workspace draft",\n';
+        sourceBytes = Buffer.from(malformed);
+        await action('reload').click();
+        await assertPreview(malformed, 'Workspace draft', 'JSON 格式不完整或有语法问题');
+        assert.equal(await preview.getAttribute('data-preview-appearance'), 'warning');
+        assert.equal(await preview.locator('.file-preview-notice svg[aria-hidden="true"]').count(), 1);
+        await page.setViewportSize({ width: 360, height: 790 });
+        const geometry = await preview.evaluate(element => ({
+          headerHeight: element.querySelector('.file-preview-header').getBoundingClientRect().height,
+          bodyOffset: element.querySelector('pre').getBoundingClientRect().top - element.getBoundingClientRect().top,
+        }));
+        assert.ok(geometry.headerHeight <= 30 && geometry.bodyOffset <= 32, JSON.stringify(geometry));
+        await page.setViewportSize({ width: 1360, height: 790 });
+        assert.deepEqual(sourceWrites, []);
+
+        const grid = editor.locator('perspective-viewer regular-table');
+        const records = '[\n  {"id": "001", "label": "Tabular import"}\n]\n';
+        await pickJson('records.json', records);
+        await grid.getByText('Tabular import', { exact: true }).waitFor();
+        await toolbar.locator('.title:not(:disabled)').waitFor();
+        assert.equal(await preview.isVisible(), false);
+        const [saved] = await documents();
+        assert.equal(saved.title, 'records');
+        assert.equal((await appTool('prepare_context')).structuredContent.prepared, true);
+        assert.match(JSON.stringify(await page.evaluate(() => globalThis.context)), /Tabular import/);
+
+        await toolbar.locator('.title').fill('Unsaved title');
+        await setSharedHeader(page, editor, 456);
+        await toolbar.getByRole('button', { name: '查看原文', exact: true }).click();
+        await assertPreview(records, 'Tabular import');
+        assert.equal(await action('rename').isVisible(), false);
+        await toolbar.getByRole('button', { name: '返回分析', exact: true }).click();
+        await grid.getByText('Tabular import', { exact: true }).waitFor();
+        assert.equal(await action('rename').isVisible(), true);
+        await page.evaluate(() => globalThis.bridge.setHostContext({ 'ui/shared-header': null }));
+        await editor.locator('html:not([data-shared-header])').waitFor();
+        assert.equal(await toolbar.locator('.title').inputValue(), 'Unsaved title');
+        assert.equal(await preview.isVisible(), false);
+
+        const localDraft = '{"notes":["Local draft",';
+        await pickJson('draft.json', localDraft);
+        await editor.getByRole('button', { name: '取消', exact: true }).click();
+        assert.equal(await toolbar.locator('.title').inputValue(), 'Unsaved title');
+        assert.equal(await grid.getByText('Tabular import', { exact: true }).isVisible(), true);
+        await pickJson('draft.json', localDraft);
+        await editor.getByRole('button', { name: '放弃修改', exact: true }).click();
+        await assertPreview(localDraft, 'Local draft', 'JSON 格式不完整或有语法问题');
+        assert.ok(!(await action('reload').isVisible()) || await action('reload').isDisabled());
+        assert.equal((await appTool('analysis_snapshot')).isError, true);
+        assert.deepEqual((await appTool('prepare_context')).structuredContent, noTarget);
+        assert.deepEqual((await page.evaluate(() => globalThis.context)).content, []);
+        assert.equal((await documents()).length, 1);
+
+        await pickJson('empty.json', '[]');
+        await assertPreview('[]', '[]');
+        await pickJson('blank.json', '');
+        await preview.getByText('文件为空。', { exact: true }).waitFor();
+        assert.equal(await preview.getAttribute('data-preview-appearance'), 'empty');
+        assert.equal(await preview.locator('pre').isVisible(), false);
+        const largePrefix = '{"large":"' + 'a'.repeat(2 * 1024 * 1024 - 10);
+        await pickJson('large.json', largePrefix + 'b"}');
+        await assertPreview(largePrefix, '"large"', '预览显示开头 2 MiB');
+        assert.equal(await preview.getAttribute('data-preview-appearance'), 'partial');
+        await action('library').click();
+        await editor.locator('#library .document').getByText('records', { exact: true }).click();
+        await grid.getByText('Tabular import', { exact: true }).waitFor();
+        assert.equal(await preview.isVisible(), false);
+        assert.equal(await action('sourceView').isVisible(), false);
+        assert.equal(sourceBytes.toString('utf8'), malformed);
+        assert.deepEqual(sourceWrites, []);
+        assert.deepEqual(errors, []);
+        console.log('perspective: valid and malformed JSON preview, source reload and file chooser passed');
+        continue;
+      }
+      if (graphFile) {
+        await editor.locator('[data-app-toolbar] #status').filter({ hasText: '只读预览' }).waitFor({ timeout: 90000 });
+        const viewer = editor.locator('perspective-viewer');
+        const grid = panel => viewer.locator(`perspective-viewer-datagrid[slot="${panel}"] regular-table`);
+        const tab = panel => viewer.locator(`perspective-viewer-tab[slot="tab-${panel}"]`);
+        await grid('nodes').getByText('Graph Alpha', { exact: true }).waitFor();
+        await grid('nodes').getByText('Graph Beta', { exact: true }).waitFor();
+        await page.setViewportSize({ width: 420, height: 790 });
+        const chartTools = editor.getByRole('toolbar', { name: '图表面板' });
+        const addChart = chartTools.getByRole('button', { name: '新增图表', exact: true });
+        await addChart.focus();
+        assert.equal(await addChart.evaluate(element => {
+          const bounds = element.getBoundingClientRect();
+          return element === document.activeElement && bounds.right <= innerWidth;
+        }), true);
+        assert.equal(await addChart.locator('svg[aria-hidden="true"]').count(), 1);
+        assert.equal(await chartTools.getByRole('combobox', { name: '面板布局' }).inputValue(), 'tabs');
+        await page.setViewportSize({ width: 1360, height: 790 });
+        await chartTools.getByRole('combobox', { name: '当前面板' }).selectOption('edges');
+        await grid('edges').getByText('Graph Link', { exact: true }).waitFor();
+        await viewer.evaluate(element => { globalThis.graphFileViewer = element; });
+        const tool = name => page.evaluate(name => globalThis.bridge.callTool({ name, arguments: {} }), name);
+        const resourceReads = () => requests.filter(url => new URL(url).pathname === '/resource').length;
+        const readsBefore = resourceReads();
+        const callsBefore = await page.evaluate(() => globalThis.businessCalls);
+        const toolbar = editor.locator('[data-app-toolbar]');
+        const action = name => toolbar.locator(`[data-action="${name}"]`);
+        const readyToggle = toolbar.locator('[data-action="sourceView"]:not(:disabled)');
+        await page.setViewportSize({ width: 420, height: 790 });
+        await setSharedHeader(page, editor, 146);
+        await readyToggle.waitFor();
+        const [sourceX, sourceY] = await visibleToolbarButtonCenter(
+          toolbar.getByRole('button', { name: '查看原文', exact: true }),
+        );
+        await page.mouse.click(sourceX, sourceY);
+        const pre = editor.locator('[data-file-preview] pre');
+        await pre.waitFor();
+        assert.equal(await pre.textContent(), fixture.toString('utf8'));
+        assert.equal(await viewer.isVisible(), false);
+        for (const name of ['save', 'saveCopy', 'export']) assert.equal(await action(name).isVisible(), false);
+        await readyToggle.waitFor();
+        assert.equal((await tool('analysis_snapshot')).isError, true);
+        const noTarget = { prepared: true, status: 'no-target', snapshot: null };
+        assert.deepEqual((await tool('prepare_document')).structuredContent, noTarget);
+        assert.deepEqual((await tool('prepare_context')).structuredContent, noTarget);
+        assert.deepEqual((await page.evaluate(() => globalThis.context)).content, []);
+        const [backX, backY] = await visibleToolbarButtonCenter(
+          toolbar.getByRole('button', { name: '返回分析', exact: true }),
+        );
+        await page.mouse.click(backX, backY);
+        await grid('edges').getByText('Graph Link', { exact: true }).waitFor();
+        assert.equal(await pre.isVisible(), false);
+        assert.equal(await viewer.evaluate(element => element === globalThis.graphFileViewer), true);
+        assert.equal(resourceReads(), readsBefore);
+        assert.equal(await page.evaluate(() => globalThis.businessCalls), callsBefore);
+        await page.evaluate(() => globalThis.bridge.setHostContext({ 'ui/shared-header': null }));
+        await editor.locator('html:not([data-shared-header])').waitFor();
+        await page.setViewportSize({ width: 1360, height: 790 });
+        await tab('metadata').click();
+        await grid('metadata').getByText('{"edgeCount":1}', { exact: true }).waitFor();
+        await editor.getByRole('button', { name: '保存副本', exact: true }).click();
+        await editor.locator('[data-app-toolbar] #status').filter({ hasText: '已保存' }).waitFor();
+        assert.equal(await action('sourceView').isVisible(), false);
+        const { documents } = (await client.callTool({ name: 'list_documents', arguments: {} })).structuredContent;
+        assert.equal(documents.length, 1);
+        const copy = (await client.callTool({ name: 'read_document', arguments: { id: documents[0].id } })).structuredContent;
+        assert.equal(copy.data.rows.length, 4);
+        assert.deepEqual(copy.data.workspace.layout.tabs, ['nodes', 'edges', 'metadata']);
+        assert.deepEqual(sourceWrites, []);
+        assert.equal(sourceBytes.equals(fixture), true);
+        assert.deepEqual(errors, []);
+        console.log('perspective: graph file preview, panel switching and saved copy passed');
+        continue;
+      }
       if (analysisFile) {
         await editor
           .locator('[data-app-toolbar] #status')
@@ -631,6 +834,10 @@ try {
       const status = toolbar.locator('#status');
       const errorText = await status.textContent();
       const saveButton = toolbar.getByRole('button', { name: '保存', exact: true });
+      if (name === 'perspective') {
+        assert.equal(await saveButton.locator('svg[aria-hidden="true"]').count(), 1);
+        assert.equal(await saveButton.getAttribute('title'), '保存');
+      }
       for (let attempt = 0; attempt < 2; attempt++) {
         await setSharedHeader(page, editor, 456);
       }

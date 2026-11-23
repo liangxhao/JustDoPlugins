@@ -28,7 +28,7 @@ npm run pack:apps
 测试和打包依赖已构建产物；App 检查会比较源码指纹和产物哈希，拒绝源码变化后未重新构建的结果。
 `npm test`、`npm run test:apps` 和 `npm run pack:apps` 均需已安装 Chrome；测试不会自动下载浏览器，缺失时直接失败，不跳过规范检查。
 单独排查时可运行 `node --test tests/xlsx-writeback.test.mjs`，或用 `npm run test:ui -- univer-write` 验证指定浏览器场景。
-浏览器模式还包括 `univer`、`perspective`、`univer-file` 和 `perspective-file`。
+浏览器模式还包括 `univer`、`perspective`、`univer-file`、`perspective-file`、`perspective-graph-file` 和 `perspective-json-file`。
 
 `node --test tests/live-editor-contract.test.mjs` 对 Univer 和 Perspective 复用同一套真实
 AppBridge/Chrome 检查，普通未声明实时文档能力的其它 App 不被强制纳入该协议。

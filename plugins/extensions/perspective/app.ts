@@ -12,12 +12,13 @@ import viewerWasm from '@perspective-dev/viewer/dist/wasm/perspective-viewer.was
 
 import { toCsv } from '../../../shared/csv';
 import { isReadOnlyAppView } from '../../../shared/app-presentation';
-import { mountApp } from '../../../shared/ui';
-import { boundedQueryResult, rowsSchema, type Scalar, validateData } from '../../../shared/contracts';
+import { iconMarkup, mountApp } from '../../../shared/ui';
+import { boundedQueryResult, MAX_DOCUMENT_BYTES, rowsSchema, type Scalar, validateData } from '../../../shared/contracts';
 import { analysisPlugins, analysisSchema, analysisValue, type AnalysisTypes } from '../../../shared/analysis';
 import { analysisApplySchema, analysisInspectSchema, analysisQuerySchema } from './app-protocol';
 import { base64FromBytes, parseAnalysisInput, serializeAnalysisDocument, type AnalysisInput } from './data-input';
 import { startPerspectiveWorker } from './engine-worker';
+import { readJsonFile } from './json-file';
 import { createNativeEditGuard, type NativeEditTable } from './native-edit';
 import { activeAnalysisConfig, normalizeAnalysisWorkspace, patchAnalysisConfig, patchAnalysisWorkspace, type AnalysisConfig, type AnalysisData, type AnalysisLayout, type AnalysisWorkspace } from './workspace';
 
@@ -28,13 +29,14 @@ await viewer.init_client(bytes(viewerWasm));
 
 async function importAnalysisFile(file: File, signal: AbortSignal) {
   const extension = file.name.split('.').pop()?.toLowerCase();
+  if (extension === 'json') return readJsonFile(file, signal);
   const format = extension === 'jsonl' ? 'ndjson' : extension === 'feather' ? 'arrow' : extension;
-  if (!['json', 'ndjson', 'csv', 'tsv', 'arrow'].includes(format ?? '')) throw new Error('Supported formats: CSV, TSV, JSON, NDJSON, Arrow.');
-  if (file.size > 2 * 1024 * 1024) throw new Error('Analysis input exceeds 2 MiB.');
+  if (!['ndjson', 'csv', 'tsv', 'arrow'].includes(format ?? '')) throw new Error('Supported formats: CSV, TSV, JSON, NDJSON, Arrow.');
+  if (file.size > MAX_DOCUMENT_BYTES) throw new Error('Analysis input exceeds 2 MiB.');
   const buffer = await file.arrayBuffer();
-  if (format !== 'arrow') return parseAnalysisInput({ format: format as AnalysisInput['format'], text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) });
+  if (format !== 'arrow') return { data: await parseAnalysisInput({ format: format as AnalysisInput['format'], text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) }) };
   const worker = await startPerspectiveWorker(signal);
-  try { return await parseAnalysisInput({ format: 'arrow', blob: base64FromBytes(new Uint8Array(buffer)) }, worker.table.bind(worker)); }
+  try { return { data: await parseAnalysisInput({ format: 'arrow', blob: base64FromBytes(new Uint8Array(buffer)) }, worker.table.bind(worker)) }; }
   finally { await worker.terminate(); }
 }
 
@@ -49,11 +51,22 @@ function nativePanel(config: AnalysisConfig, table: string, theme: string, readO
       : {}),
   };
 }
-function layoutFor(ids: string[], mode: string): AnalysisLayout | undefined {
+function layoutFor(ids: string[], mode: string, active?: string): AnalysisLayout | undefined {
   if (!ids.length) return undefined;
+  if (ids.length === 1 || mode === 'tabs')
+    return { type: 'tab-layout', tabs: ids, selected: active ? Math.max(0, ids.indexOf(active)) : 0 };
   const children: AnalysisLayout[] = ids.map(id => ({ type: 'tab-layout', tabs: [id] }));
-  return ids.length === 1 || mode === 'tabs' ? { type: 'tab-layout', tabs: ids } : { type: 'split-layout', orientation: mode === 'vertical' ? 'vertical' : 'horizontal', sizes: ids.map(() => 1), children };
+  return { type: 'split-layout', orientation: mode === 'vertical' ? 'vertical' : 'horizontal', sizes: ids.map(() => 1), children };
 }
+function showPanelInLayout(layout: AnalysisLayout, panel: string): AnalysisLayout {
+  if (layout.type === 'tab-layout') {
+    const selected = layout.tabs.indexOf(panel);
+    return selected < 0 || selected === (layout.selected ?? 0) ? layout : { ...layout, selected };
+  }
+  const children = layout.children.map(child => showPanelInLayout(child, panel));
+  return children.some((child, index) => child !== layout.children[index]) ? { ...layout, children } : layout;
+}
+const actionIcons = { add: 'chartAdd', duplicate: 'duplicate', close: 'close', master: 'link', 'clear-filters': 'filterClear' } as const;
 
 mountApp('Perspective', async (container, changed, app, _initialDocument, requestContext, runAction) => {
   const readOnly = isReadOnlyAppView(app);
@@ -63,6 +76,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   const text = (cn: string, en: string) => zh() ? cn : en;
   const controls = document.createElement('div');
   controls.className = 'analysis-controls';
+  controls.hidden = true;
   controls.setAttribute('role', 'toolbar');
   controls.setAttribute('aria-label', text('图表面板', 'Chart panels'));
   const panels = document.createElement('select');
@@ -74,15 +88,36 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   charts.append(...analysisPlugins.map(name => new Option(name, name)));
   const layouts = document.createElement('select');
   layouts.dataset.analysisLayout = '';
-  charts.hidden = layouts.hidden = readOnly;
   layouts.setAttribute('aria-label', text('面板布局', 'Panel layout'));
   layouts.append(new Option(text('左右排列', 'Side by side'), 'horizontal'), new Option(text('上下排列', 'Stacked'), 'vertical'), new Option(text('标签页', 'Tabs'), 'tabs'));
   const feedback = document.createElement('span');
   feedback.className = 'analysis-feedback';
   feedback.setAttribute('role', 'status');
   const element = document.createElement('perspective-viewer');
-  controls.append(panels, charts);
-  container.append(controls, element, feedback);
+  element.hidden = true;
+  function picker(select: HTMLSelectElement, icon: string) {
+    const label = document.createElement('label');
+    label.className = 'analysis-picker';
+    label.title = select.getAttribute('aria-label')!;
+    label.innerHTML = iconMarkup(icon);
+    label.append(select);
+    return label;
+  }
+  const chartPicker = picker(charts, 'analysis');
+  const layoutPicker = picker(layouts, 'layout');
+  const actions = document.createElement('div');
+  actions.className = 'analysis-actions';
+  chartPicker.hidden = layoutPicker.hidden = actions.hidden = readOnly;
+  controls.append(picker(panels, 'library'), chartPicker, actions, layoutPicker);
+  const empty = document.createElement('section');
+  empty.className = 'analysis-empty';
+  empty.dataset.analysisEmpty = '';
+  empty.hidden = true;
+  const emptyIcon = document.createElement('span');
+  emptyIcon.className = 'analysis-empty-icon';
+  emptyIcon.innerHTML = iconMarkup('analysis');
+  empty.append(emptyIcon, text('此分析暂无数据', 'This analysis has no data'));
+  container.append(controls, element, feedback, empty);
   let worker: Client | undefined, table: Table | undefined, sourceView: View | undefined;
   let source: Record<string, Scalar>[] = [], sourceSchema: AnalysisTypes = {};
   let tableId = '', loading = false, applyingTheme = 0, disposed = false;
@@ -155,10 +190,11 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     panels.replaceChildren(...Object.entries(saved.panels).map(([id, config]) => new Option(config?.title || `${config?.plugin ?? 'Datagrid'} · ${id}`, id)));
     panels.value = element.getActivePanel() ?? '';
     panels.disabled = !panels.options.length;
+    if (saved.layout?.type === 'split-layout') layouts.value = saved.layout.orientation;
+    else if (saved.layout?.type === 'tab-layout' && saved.layout.tabs.length > 1) layouts.value = 'tabs';
     for (const name of ['duplicate', 'close', 'master']) controls.querySelector<HTMLButtonElement>(`[data-analysis-action="${name}"]`)!.disabled = !panels.options.length;
     const master = controls.querySelector<HTMLButtonElement>('[data-analysis-action="master"]')!;
     master.setAttribute('aria-pressed', String(saved.masters?.includes(panels.value) ?? false));
-    master.classList.toggle('selected', master.getAttribute('aria-pressed') === 'true');
   }
   function onChange() {
     if (!disposed && !loading && !applyingTheme) { changed(); void updateControls().catch(() => undefined); }
@@ -231,7 +267,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   async function apply(raw: Record<string, unknown>, unchanged: () => boolean, incremental = false) {
     assertOpen();
     if (readOnly) throw new Error(text('历史预览为只读。', 'History previews are read-only.'));
-    if (!table || !worker) throw new Error('Import data before configuring the analysis.');
+    if (!table || !worker) throw new Error(text('此分析暂无数据。', 'This analysis has no data.'));
     const patch = analysisApplySchema.parse(raw);
     const before = await snapshot();
     let next = copy(before);
@@ -292,17 +328,18 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     await refreshSource();
     await updateControls();
   }
-  function action(name: string, cn: string, en: string, operation: () => Promise<void>) {
+  function action(name: keyof typeof actionIcons, cn: string, en: string, operation: () => Promise<void>) {
     const button = document.createElement('button');
+    button.type = 'button';
     button.dataset.analysisAction = name;
-    button.hidden = readOnly;
-    button.textContent = text(cn, en);
-    button.title = button.textContent;
+    button.title = text(cn, en);
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML = iconMarkup(actionIcons[name]);
     button.addEventListener('click', () => void manual(operation));
-    controls.append(button);
+    actions.append(button);
   }
   async function manual(operation: () => Promise<void>) {
-    if (readOnly || !runAction) return;
+    if (readOnly || !runAction || !table || !worker) return;
     await runAction(async () => {
       assertOpen();
       feedback.textContent = '';
@@ -320,12 +357,12 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   action('add', '新增图表', 'Add chart', async () => {
     const data = await snapshot(), id = `panel-${crypto.randomUUID()}`;
     const nextPanels = { ...data.workspace!.panels, [id]: defaultConfig(charts.value) };
-    await apply({ workspace: { panels: nextPanels, activePanel: id, layout: layoutFor(Object.keys(nextPanels), layouts.value) } }, () => !disposed, true);
+    await apply({ workspace: { panels: nextPanels, activePanel: id, layout: layoutFor(Object.keys(nextPanels), layouts.value, id) } }, () => !disposed, true);
   });
-  action('duplicate', '复制', 'Duplicate', async () => {
+  action('duplicate', '复制图表', 'Duplicate chart', async () => {
     const data = await snapshot(), id = `panel-${crypto.randomUUID()}`;
     const nextPanels = { ...data.workspace!.panels, [id]: copy(activeAnalysisConfig(data)) };
-    await apply({ workspace: { panels: nextPanels, activePanel: id, layout: layoutFor(Object.keys(nextPanels), layouts.value) } }, () => !disposed, true);
+    await apply({ workspace: { panels: nextPanels, activePanel: id, layout: layoutFor(Object.keys(nextPanels), layouts.value, id) } }, () => !disposed, true);
   });
   action('close', '关闭图表', 'Close chart', async () => {
     const data = await snapshot(), id = data.workspace!.activePanel!;
@@ -343,12 +380,22 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     await apply({ workspace: { masters: [...masters], global_filters: [] } }, () => !disposed);
   });
   action('clear-filters', '清除联动', 'Clear linked filters', () => apply({ workspace: { global_filters: [] } }, () => !disposed));
-  controls.append(layouts);
   panels.addEventListener('change', () => {
-    if (readOnly) void runAction?.(() => element.setActivePanel(panels.value));
-    else void manual(() => apply({ workspace: { activePanel: panels.value } }, () => !disposed));
+    const activePanel = panels.value;
+    const activate = async () => {
+      const { layout } = await element.saveWorkspace();
+      const selected = layout && showPanelInLayout(layout, activePanel);
+      if (readOnly) {
+        if (selected && selected !== layout) await element.restoreWorkspace({ layout: selected });
+        await element.setActivePanel(activePanel);
+      } else {
+        await apply({ workspace: { activePanel, ...(selected && selected !== layout ? { layout: selected } : {}) } }, () => !disposed);
+      }
+    };
+    if (readOnly) void runAction?.(activate);
+    else void manual(activate);
   });
-  layouts.addEventListener('change', () => void manual(async () => { const ids = element.getPanelNames() as string[]; if (ids.length) await apply({ workspace: { layout: layoutFor(ids, layouts.value) } }, () => !disposed); }));
+  layouts.addEventListener('change', () => void manual(async () => { const ids = element.getPanelNames() as string[]; if (ids.length) await apply({ workspace: { layout: layoutFor(ids, layouts.value, element.getActivePanel() ?? undefined) } }, () => !disposed); }));
 
   async function exportFile(format = 'csv') {
     const data = await snapshot();
@@ -411,12 +458,11 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
       tableId = document.id;
       const data = document.data as unknown as AnalysisData;
       if (!Object.keys(sourceSchema).length) {
-        controls.hidden = true;
-        element.hidden = true;
-        feedback.textContent = text('导入数据开始分析', 'Import data to start');
+        empty.hidden = false;
         loading = false;
         return;
       }
+      element.hidden = false;
       worker = await startPerspectiveWorker(signal, zh());
       if (disposed) { await worker.terminate(); throw new Error('Analysis load was cancelled.'); }
       table = await worker.table(sourceSchema, { name: tableId });
@@ -426,9 +472,11 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
       await element.load(worker);
       const current = data.workspace ?? normalizeAnalysisWorkspace({ panels: { main: data.config ?? {} }, activePanel: 'main', settings: data.config?.settings ?? true }, source, sourceSchema);
       await restoreWorkspace(current);
+      controls.hidden = false;
       loading = false;
       await updateControls();
     },
+    hasSource: () => Boolean(table),
     async snapshot() {
       if (!table) return { rows: source, schema: sourceSchema, config: {} };
       return snapshot();
@@ -463,7 +511,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     },
   };
 }, {
-  kind: 'perspective', importFile: importAnalysisFile,
+  kind: 'perspective', appName: 'Perspective', importFile: importAnalysisFile, allowEmptyDocument: false,
   applySchema: analysisApplySchema, querySchema: analysisQuerySchema, inspectSchema: analysisInspectSchema,
   accept: '.csv,.tsv,.json,.ndjson,.jsonl,.arrow,.feather',
   exportFormats: [

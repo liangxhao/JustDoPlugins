@@ -278,7 +278,7 @@ mountApp(
   },
   {
     kind: 'univer',
-    importFile: importSpreadsheetFile,
+    importFile: async file => ({ data: await importSpreadsheetFile(file) }),
     applySchema: univerApplySchema,
     querySchema: readRangeSchema,
     inspectSchema: spreadsheetInspectSchema,

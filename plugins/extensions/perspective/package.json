@@ -4,7 +4,7 @@
   "mcpApp": {
     "contractVersion": 1
   },
-  "description": "Offline data exploration with an MCP Apps interface",
+  "description": "Interactive data analysis with pivot tables, filters, and linked charts.",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {

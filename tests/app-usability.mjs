@@ -133,7 +133,7 @@ try {
       const waitEditor = async () => {
         await (kind === 'univer'
           ? frame.locator('canvas[id^="univer-sheet-main-canvas"]').first()
-          : frame.locator('perspective-viewer')).waitFor({ state: 'visible', timeout: 60000 });
+          : frame.locator('perspective-viewer:visible')).waitFor({ state: 'visible', timeout: 60000 });
         await ready();
       };
 
@@ -142,10 +142,17 @@ try {
       await libraryContext();
       const homeNew = frame.locator('[data-library-action="new"]');
       const homeImport = frame.locator('[data-library-action="import"]');
-      await homeNew.waitFor({ state: 'visible' });
       await homeImport.waitFor({ state: 'visible' });
-      assert.match(await homeNew.innerText(), locale === 'zh-CN' ? /新建/ : /new|create/i);
       assert.match(await homeImport.innerText(), locale === 'zh-CN' ? /导入/ : /import/i);
+      if (kind === 'univer') {
+        await homeNew.waitFor({ state: 'visible' });
+        assert.match(await homeNew.innerText(), locale === 'zh-CN' ? /新建/ : /new|create/i);
+      } else {
+        assert.equal(await homeNew.count(), 0);
+        assert.equal(await frame.locator('[data-app-toolbar] [data-action="new"]').count(), 0);
+        assert.equal((await client.listTools()).tools.some(tool => tool.name === 'new_document'), false);
+        result.steps.push('perspective-home-uses-import-as-its-entry');
+      }
       assert.equal(await frame.locator('.title').evaluate(element => element.readOnly), true);
       for (const action of ['save', 'export', 'reload']) assert.equal(
         await frame.locator(`[data-action="${action}"]`).isDisabled(), true,
@@ -155,23 +162,43 @@ try {
       await page.screenshot({ path: join(output, `${mode}-home.png`) });
       if (reducedMotion === 'reduce') {
         await page.setViewportSize({ width: 480, height: 860 });
-        await homeNew.scrollIntoViewIfNeeded();
+        if (kind === 'univer') await homeNew.scrollIntoViewIfNeeded();
         await homeImport.scrollIntoViewIfNeeded();
         await page.screenshot({ path: join(output, `${mode}-home-narrow.png`) });
         await page.setViewportSize({ width: 1360, height: 920 });
       }
       result.steps.push('localized-empty-home-and-disabled-document-actions');
 
-      await homeNew.click();
-      // A blank analysis deliberately shows its import prompt rather than a
-      // data viewer. The editor stage is the common ready surface here.
-      await frame.locator('#editor').waitFor({ state: 'visible' });
-      await ready();
-      const blank = await snapshot();
-      assert.equal(blank.dirty, false, 'Opening a blank document must not invent unsaved changes');
-      assert.equal((await readSaved(blank.documentId)).revision, blank.revision);
+      if (kind === 'univer') {
+        await homeNew.click();
+        await frame.locator('#editor').waitFor({ state: 'visible' });
+        await ready();
+        const blank = await snapshot();
+        assert.equal(blank.dirty, false, 'Opening a blank document must not invent unsaved changes');
+        assert.equal((await readSaved(blank.documentId)).revision, blank.revision);
+        result.steps.push('body-new-action-opens-a-clean-document');
+      } else {
+        const legacyTitle = 'Legacy empty analysis';
+        const legacy = (await call('import_document', { title: legacyTitle, data: { rows: [] } })).structuredContent;
+        await openLibrary();
+        await frame.locator('#library .document').getByText(legacyTitle, { exact: true }).click();
+        const empty = frame.locator('[data-analysis-empty]:visible');
+        await empty.waitFor({ state: 'visible' });
+        await ready();
+        assert.equal(await empty.getByRole('button').count(), 0);
+        const exportControls = frame.locator('[data-action="export"], [data-export-format]');
+        assert.equal(await frame.locator('.analysis-controls').isVisible(), false);
+        assert.equal(await frame.locator('perspective-viewer').isVisible(), false);
+        assert.equal(await exportControls.count(), 2);
+        for (const control of await exportControls.all()) assert.equal(await control.isVisible(), false);
+        assert.equal(await frame.locator('#status.error').count(), 0);
+        const blank = await snapshot();
+        assert.equal(blank.documentId, legacy.id);
+        assert.equal(blank.dirty, false);
+        assert.equal((await readSaved(legacy.id)).revision, legacy.revision);
+        result.steps.push('legacy-empty-analysis-opens-without-unavailable-controls');
+      }
       await openLibrary();
-      result.steps.push('body-new-action-opens-a-clean-document');
 
       // Exercise the body Import action and the browser file chooser, instead
       // of bypassing the action by setting the hidden input directly.
@@ -383,6 +410,19 @@ try {
       await page.screenshot({ path: join(output, `${mode}-collaboration.png`) });
       await openLibrary();
       const search = frame.locator('[data-document-search]');
+      if (kind === 'perspective') {
+        assert.equal(await frame.locator('[data-action="save"]').isHidden(), true);
+        await page.setViewportSize({ width: 1168, height: 640 });
+        await page.screenshot({ path: join(output, `${mode}-library.png`) });
+        await page.setViewportSize({ width: 400, height: 730 });
+        await page.evaluate(() => globalThis.bridge.setHostContext({ theme: 'dark' }));
+        await frame.locator('html[data-theme="dark"]').waitFor();
+        assert.ok(await frame.locator('#library').evaluate(element => element.scrollWidth <= element.clientWidth));
+        await page.screenshot({ path: join(output, `${mode}-library-narrow-dark.png`) });
+        await page.evaluate(() => globalThis.bridge.setHostContext({ theme: 'light' }));
+        await frame.locator('html[data-theme="light"]').waitFor();
+        await page.setViewportSize({ width: 1360, height: 920 });
+      }
       await search.fill(created.structuredContent.title);
       assert.equal(await frame.locator('#library .document').count(), 1, 'Search must find the agent-created document among local documents');
       assert.equal(await frame.locator('#library .document').getAttribute('data-document-id'), documentId);

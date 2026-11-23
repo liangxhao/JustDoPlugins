@@ -80,7 +80,7 @@ Perspective 的 patch 支持 `{ "panelId": "overview", "config": { "group_by": [
 
 ### 文档库状态
 
-手动入口首页提供文字新建、导入、格式说明和文档搜索。无当前文档时标题只读，保存、导出和重读禁用。回到已初始化的文档库时，App 通过 `updateModelContext` 发送显式空内容 `{ content: [] }`，清除该视图的旧文档上下文。后台摘要合并最新请求，与显式准备共用串行发送通道，请求代次让迟到的旧描述失效。上下文仍须与宿主的目标授权分别核验。
+手动入口首页提供导入、格式说明和文档搜索。Univer 还可新建空白文档。无当前文档时标题只读，保存、导出和重读禁用。回到已初始化的文档库时，App 通过 `updateModelContext` 发送显式空内容 `{ content: [] }`，清除该视图的旧文档上下文。后台摘要合并最新请求，与显式准备共用串行发送通道，请求代次让迟到的旧描述失效。上下文仍须与宿主的目标授权分别核验。
 
 Univer 与 Perspective 的文档库按最近修改顺序分页，每页最多 100 份，首页可继续加载更早的文档。搜索匹配当前已加载条目，尚有分页时界面明确标注该范围。`list_documents` 接受 `offset`、`limit`，返回 `documents`、`offset` 与 `hasMore`，调用方使用返回偏移加条目数继续读取。
 
@@ -88,7 +88,7 @@ Univer 与 Perspective 的文档库按最近修改顺序分页，每页最多 10
 
 `spreadsheet_query` 接收 `sheetId`、`startRow`、`startColumn`、`rowCount`、`columnCount`；默认 20×10，最大 100×20。结果包含实际范围、值和显式公式。它先提交正在编辑的单元格并等待公式计算。
 
-`analysis_query` 接收可选 `panelId` 及行列窗口；默认 25×20，最大 100×20。查询当前实际筛选、点击联动、分组及聚合后的引擎 view，返回 `totalRows`、`totalColumns`、分页信息、`rows` 和是否还有更多行列。分组路径为引擎的 `__ROW_PATH__`，不要当成源数据字段。单次查询最多 256 KiB，超出时明确要求缩小窗口。`analysis_inspect` 可读取完整未保存工作区、源数据页、选区、离线图表角色与动态样式/计算规范；样式参考通过无持久化的服务端只读预检复用真实引擎，不建立第二套业务存储。
+`analysis_query` 接收可选 `panelId` 及行列窗口；默认 25×20，最大 100×20。查询当前实际筛选、点击联动、分组及聚合后的引擎 view，返回 `totalRows`、`totalColumns`、分页信息、`rows` 和是否还有更多行列。分组路径为引擎的 `__ROW_PATH__`，不要当成源数据字段。单次查询最多 256 KiB，超出时明确要求缩小窗口。`analysis_inspect` 可读取完整未保存工作区、源数据页、选区、图表角色与动态样式/计算规范；样式参考通过无持久化的服务端只读预检复用真实引擎，不建立第二套业务存储。
 已保存的 `read_range` 和 `read_analysis` 同样按完整结构化结果限制为 256 KiB；后者的 `includeConfig: false` 可以省略大型配置，同时返回 `configOmitted: true`。行数上限不能替代 UTF-8 字节上限。
 
 ### 发送前准备
@@ -100,7 +100,7 @@ Univer 与 Perspective 的文档库按最近修改顺序分页，每页最多 10
 缺少 text context 能力、当前编辑器未就绪、同步被拒绝、关闭或同步期间又发生手改时，准备失败。调用方保留原草稿并处理失败，不能把发出了异步通知视为准备完成。此 metadata 是可选集成约定，不是所有 MCP 客户端都会执行的行为。
 
 独立 `prepare_document` 不使用该原生上下文约定：提交输入后返回 `status: ready` 与有界
-snapshot；只有已经初始化的文档库返回 `status: no-target`，加载、关闭及读取失败仍拒绝。
+snapshot；已初始化的文档库和仅显示文件原文的视图返回 `status: no-target`，加载、关闭及读取失败仍拒绝。
 可选 `workspace/live-editor` v1 公告真实工具名及依赖，仅在宿主精确接受 snapshot 准备模式时
 关闭自动原生摘要。旧 `prepare_context` 不降级、不改变 ACK 条件。
 

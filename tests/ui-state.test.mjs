@@ -52,7 +52,7 @@ globalThis.startFixture = () => mountApp('Univer', async (container, changed) =>
     async exportFile() { return {text:'',extension:'csv',mimeType:'text/csv'}; },
     async dispose() {}
   };
-}, {kind:'univer',spreadsheet:true,accept:'.csv',applySchema:z.object({}),async importFile(){return {};}});`,
+}, {kind:'univer',spreadsheet:true,accept:'.csv',applySchema:z.object({}),async importFile(){return {data:{}};}});`,
     resolveDir: process.cwd(),
     loader: 'ts',
   },

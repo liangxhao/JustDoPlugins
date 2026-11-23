@@ -5,6 +5,7 @@ import { MAX_COLUMNS, MAX_DOCUMENT_BYTES, MAX_ROWS, validateData } from '../../.
 import { csvRecords } from '../../../shared/csv';
 import { analysisWorkspaceSchema } from './workspace';
 import { inspectArrowInput } from './arrow-input';
+import { graphAnalysisInput } from './graph-input';
 
 export const analysisInputSchema = z.object({
   format: z.enum(['json', 'ndjson', 'columns', 'csv', 'tsv', 'arrow']),
@@ -15,6 +16,7 @@ export const analysisInputSchema = z.object({
   workspace: analysisWorkspaceSchema.optional(),
 }).strict();
 export type AnalysisInput = z.infer<typeof analysisInputSchema>;
+const analysisDocumentFields = new Set(['rows', 'schema', 'config', 'workspace']);
 
 /** Complete documents stay within the same byte budget as file imports. */
 export function serializeAnalysisDocument(data: Record<string, unknown>): string {
@@ -124,11 +126,15 @@ export async function parseAnalysisInput(
       const value: unknown = JSON.parse(source);
       if (input.format === 'columns') data = { rows: columnRecords(value) };
       else if (Array.isArray(value)) data = { rows: value };
-      else if (value && typeof value === 'object' && Object.hasOwn(value, 'rows'))
+      else if (value && typeof value === 'object' && Object.hasOwn(value, 'rows') &&
+        Object.keys(value).every(key => analysisDocumentFields.has(key)))
         data = value as Record<string, unknown>;
-      else data = { rows: columnRecords(value) };
+      else data = graphAnalysisInput(value, input.config === undefined && input.workspace === undefined)
+        ?? { rows: columnRecords(value) };
     }
   }
+  if (Array.isArray(data.rows) && data.rows.length > MAX_ROWS)
+    throw new Error('At most 5000 data rows are supported.');
   return validateData('perspective', {
     ...data,
     ...(input.schema ? { schema: { ...(data.schema as object | undefined), ...input.schema } } : {}),
