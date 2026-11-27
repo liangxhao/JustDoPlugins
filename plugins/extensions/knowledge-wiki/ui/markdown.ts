@@ -8,6 +8,10 @@ const MAX_MATH_CHARACTERS = 8192;
 const MAX_ARCHIVED_IMAGES = 24;
 const MAX_DIAGRAMS = 8;
 
+export function markdownBudget() {
+  return { math: MAX_MATH_EXPRESSIONS, mathCharacters: MAX_MATH_CHARACTERS, images: MAX_ARCHIVED_IMAGES, diagrams: MAX_DIAGRAMS };
+}
+
 function linkDestination(value: string): string | undefined {
   // Do not normalize relative or whitespace-obfuscated destinations into URLs.
   if (!/^(?:https?:\/\/|mailto:)/i.test(value) || /[\s\u0000-\u001f\u007f\\]/.test(value)) return;
@@ -20,13 +24,14 @@ function linkDestination(value: string): string | undefined {
 }
 
 /** Bounded Markdown with inert text, local MathML and opt-in archived image placeholders. */
-export function markdownContent(text: string, options: { wikiLinks?: boolean; archivedImages?: boolean } = {}): HTMLElement {
+export function markdownContent(text: string, options: {
+  wikiLinks?: boolean; archivedImages?: boolean; preserveSoftBreaks?: boolean; preserveListNumbers?: boolean;
+} = {}, budget = markdownBudget()): HTMLElement {
   const root = document.createElement('div'); root.className = 'markdown';
   const wikiLinks = options.wikiLinks === true, inline = markdownInline(wikiLinks);
-  let mathRemaining = MAX_MATH_EXPRESSIONS, mathCharacters = MAX_MATH_CHARACTERS, imageRemaining = MAX_ARCHIVED_IMAGES, diagramsRemaining = MAX_DIAGRAMS;
   const formula = (source: string, displayMode: boolean): HTMLElement | undefined => {
-    if (!source.trim() || source.length > MAX_MATH_LENGTH || source.length > mathCharacters || !mathRemaining) return;
-    mathRemaining--; mathCharacters -= source.length;
+    if (!source.trim() || source.length > MAX_MATH_LENGTH || source.length > budget.mathCharacters || !budget.math) return;
+    budget.math--; budget.mathCharacters -= source.length;
     const wrapper = document.createElement('span');
     wrapper.className = displayMode ? 'markdown-math markdown-math-display' : 'markdown-math';
     try {
@@ -51,9 +56,9 @@ export function markdownContent(text: string, options: { wikiLinks?: boolean; ar
         else button.dataset.wikiPageTitle = link.target.value;
         parent.append(button);
       } else if (image) {
-        const source = options.archivedImages && imageRemaining > 0 && /^knowledge:\/\/sources\/([0-9a-f-]{36})$/i.exec(imageDestination);
+        const source = options.archivedImages && budget.images > 0 && /^knowledge:\/\/sources\/([0-9a-f-]{36})$/i.exec(imageDestination);
         if (source && source[0] === imageDestination && idSchema.safeParse(source[1]).success) {
-          imageRemaining--;
+          budget.images--;
           const placeholder = document.createElement('span');
           placeholder.className = 'wiki-image-source'; placeholder.dataset.wikiImageSource = source[1].toLowerCase();
           placeholder.textContent = alt; parent.append(placeholder);
@@ -78,8 +83,8 @@ export function markdownContent(text: string, options: { wikiLinks?: boolean; ar
     if (next.value) parent.append(next.value);
   };
   const codeBlock = (value: string, hint?: string, closed = false) => {
-    if (closed && hint === 'mermaid' && diagramsRemaining > 0) {
-      diagramsRemaining--;
+    if (closed && hint === 'mermaid' && budget.diagrams > 0) {
+      budget.diagrams--;
       const graphic = mermaidFlow(value);
       if (graphic) { root.append(graphic); return; }
     }
@@ -93,7 +98,7 @@ export function markdownContent(text: string, options: { wikiLinks?: boolean; ar
     } else root.append(pre);
   };
   let list: HTMLUListElement | HTMLOListElement | undefined;
-  for (const block of markdownBlocks(text, wikiLinks)) {
+  for (const block of markdownBlocks(text, wikiLinks, options.preserveSoftBreaks)) {
     if (block.kind !== 'item') list = undefined;
     switch (block.kind) {
       case 'blank': break;
@@ -116,9 +121,15 @@ export function markdownContent(text: string, options: { wikiLinks?: boolean; ar
         break;
       }
       case 'item': {
-        const type = block.ordered ? 'OL' : 'UL';
-        if (!list || list.tagName !== type) { list = document.createElement(block.ordered ? 'ol' : 'ul'); root.append(list); }
+        const ordinal = block.ordinal;
+        const ordered = ordinal !== undefined;
+        if (!list || list.tagName !== (ordered ? 'OL' : 'UL')) {
+          list = document.createElement(ordered ? 'ol' : 'ul');
+          if (ordered && ordinal !== 1) list.setAttribute('start', String(ordinal));
+          root.append(list);
+        }
         const li = document.createElement('li');
+        if (ordered && options.preserveListNumbers) li.value = ordinal;
         if (block.checked !== undefined) {
           const checkbox = document.createElement('input'), label = document.createElement('span');
           checkbox.type = 'checkbox'; checkbox.checked = block.checked; checkbox.disabled = true;

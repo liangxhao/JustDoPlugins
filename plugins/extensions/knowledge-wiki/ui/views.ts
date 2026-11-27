@@ -1,12 +1,16 @@
 import { icon } from './icons';
 import { categoryMessages, type Message } from './i18n';
-import type { PageCategory } from '../contracts';
+import type { ExtractionSummary, PageCategory } from '../contracts';
 import { markdownContent } from './markdown';
 import { sourceReader, type SourceReadingState, type SourcePart } from './source-reader';
 
-export interface ReferenceView extends SourcePart { sourceId: string; extractionId?: string }
+export interface ReferenceView extends SourcePart { sourceId: string; extractionId?: string; sourceTitle?: string }
 export interface PageView { title: string; body: string; revision: string; references: ReferenceView[] }
-export interface SourceView { title: string; filename: string; type: string; status: string; state?: string; revision: string; folder?: string[]; references: ReferenceView[] }
+export interface SourceView {
+  title: string; filename: string; type: string; status: string; state?: string; revision: string; capturedAt: string;
+  folder?: string[]; extraction?: Pick<ExtractionSummary, 'provenance' | 'method' | 'methodVersion' | 'warnings' | 'warningsTruncated'>;
+  references: ReferenceView[];
+}
 export interface ArticleRevisionView { title: string; body: string; category?: PageCategory }
 interface ArticleChangeView extends ArticleRevisionView {
   expectedRevision: number;
@@ -79,9 +83,46 @@ export function listRow(title: string, subtitle: string, kind: string, click: ()
   row.addEventListener('click', click);
   return row;
 }
-export function reading(page: PageView, t: Translate, choose: (id: string, extractionId?: string) => void, back?: HTMLButtonElement, rename?: HTMLButtonElement, actions: HTMLButtonElement[] = []) {
-  const article = node('article', 'reader');
-  article.append(readerHeading(page.title, { back, actions: [rename, ...actions] }), node('p', 'meta reader-metadata', page.revision));
+function actionsDisclosure(label: string, actions: (HTMLButtonElement | undefined)[]) {
+  const secondary = actions.filter((action): action is HTMLButtonElement => Boolean(action));
+  if (!secondary.length) return;
+  const disclosure = node('details', 'detail-actions-disclosure');
+  const summary = node('summary', 'tool');
+  summary.title = label; summary.setAttribute('aria-label', label);
+  summary.append(icon('more'));
+  const options = node('div', 'article-action-list');
+  for (const action of secondary) {
+    action.classList.replace('tool', 'menu-action');
+    action.append(node('span', undefined, action.title));
+    action.addEventListener('click', () => { disclosure.open = false; summary.focus(); }, { capture: true });
+    options.append(action);
+  }
+  disclosure.append(summary, options);
+  disclosure.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !disclosure.open) return;
+    event.stopPropagation(); disclosure.open = false; summary.focus();
+  });
+  disclosure.addEventListener('focusout', event => {
+    if (event.relatedTarget instanceof Node && !disclosure.contains(event.relatedTarget)) disclosure.open = false;
+  });
+  return disclosure;
+}
+
+export function reading(page: PageView, t: Translate, choose: (id: string, extractionId?: string) => void, controls: {
+  back?: HTMLButtonElement;
+  edit?: HTMLButtonElement;
+  actions: HTMLButtonElement[];
+}) {
+  const article = node('article', 'reader article-reader');
+  const heading = readerHeading(page.title, { back: controls.back });
+  const actions = node('div', 'article-actions');
+  if (controls.edit) actions.append(controls.edit);
+  const menu = actionsDisclosure(t('articleActions'), controls.actions);
+  if (menu) { menu.classList.add('article-actions-disclosure'); actions.append(menu); }
+  const toolbar = node('div', 'article-reading-toolbar');
+  toolbar.append(node('p', 'meta reader-metadata', page.revision), actions);
+  heading.append(toolbar);
+  article.append(heading);
   // Knowledge content stays inert: no raw HTML, scripts, images or remote embeds.
   const body = markdownContent(page.body || t('noBody'), { wikiLinks: true, archivedImages: true });
   const headings = [...body.querySelectorAll<HTMLHeadingElement>('h3,h4,h5,h6')].slice(0, 40);
@@ -95,7 +136,19 @@ export function reading(page: PageView, t: Translate, choose: (id: string, extra
     outline.append(navigation); article.append(outline);
   }
   article.append(body);
-  if (page.references.length) article.append(node('h3', undefined, t('references')), references(page.references, choose));
+  if (page.references.length) {
+    const section = node('section', 'article-references');
+    section.append(node('h3', undefined, t('references')));
+    for (const reference of page.references) {
+      const link = textAction('', () => choose(reference.sourceId, reference.extractionId), 'article-reference');
+      link.title = [reference.sourceTitle, reference.label, reference.excerpt].filter(Boolean).join('\n');
+      link.append(icon('pages'), node('span', 'article-reference-title', reference.sourceTitle ?? reference.label));
+      if (reference.sourceTitle) link.append(node('span', 'meta article-reference-location', reference.label));
+      link.append(icon('nextPage'));
+      section.append(link);
+    }
+    article.append(section);
+  }
   return article;
 }
 export function sourceDetail(source: SourceView, t: Translate, controls: {
@@ -110,14 +163,47 @@ export function sourceDetail(source: SourceView, t: Translate, controls: {
   readingState?: SourceReadingState;
 } = {}) {
   const article = node('article', 'reader source-reader-view');
+  const parts = source.references.filter(part => part.excerpt?.trim());
+  const readable = parts.length > 0;
   const header = readerHeading(source.title, {
-    back: controls.back, status: statusBadge(source.status, source.state, true), actions: [controls.rename, controls.preview, controls.articles, controls.extract, controls.latest, controls.agentExtract, controls.remove],
+    back: controls.back, status: statusBadge(source.status, source.state, true),
+    actions: [readable ? controls.preview : undefined, controls.articles, controls.latest, readable ? controls.agentExtract : undefined],
   });
   header.classList.add('source-reader-heading');
-  article.append(sourceReader(source.references, t, controls.readingState ?? { key: '', page: 0 }));
+  const menu = actionsDisclosure(t('sourceActions'), [controls.rename, readable ? controls.extract : undefined, controls.remove]);
+  if (menu) { menu.classList.add('source-actions-disclosure'); header.append(menu); }
+  if (readable) {
+    const badges = node('div', 'source-reading-status');
+    if (source.state === 'partial') badges.append(statusBadge(t('partial'), 'partial'));
+    if (source.extraction?.provenance === 'reported') badges.append(node('span', 'badge source-reported', t('sourceReported')));
+    if (badges.childElementCount) article.append(badges);
+    article.append(sourceReader(parts, t, controls.readingState ?? { key: '', page: 0 }));
+  } else {
+    const state = node('section', 'source-empty-state');
+    const marker = node('span', 'source-empty-icon'); marker.append(icon('pages'));
+    const body = node('div', 'source-empty-copy');
+    const hint = source.state === undefined ? 'sourcePendingHint' : source.state === 'needs-ocr' ? 'sourceOcrHint' :
+      source.state === 'unsupported' ? 'sourceUnsupportedHint' : source.state === 'failed' ? 'sourceFailedHint' : undefined;
+    body.append(node('h3', undefined, source.state === 'complete' || source.state === 'partial' ? t('sourceNoText') : source.status));
+    if (hint) body.append(node('p', 'meta', t(hint)));
+    if (!controls.preview) body.append(node('p', 'meta', t('sourcePreviewUnavailable')));
+    const actions = node('div', 'source-empty-actions');
+    if (controls.preview) controls.preview.append(node('span', undefined, t('previewOriginal')));
+    for (const action of [controls.preview, controls.extract, controls.agentExtract]) if (action) actions.append(action);
+    if (actions.childElementCount) body.append(actions);
+    state.append(marker, body);
+    article.append(state);
+  }
   const metadata = node('details', 'source-original-metadata');
-  metadata.append(node('summary', 'meta', t('original')), node('p', 'meta', `${source.type} · ${source.filename}`), node('p', 'meta', source.revision));
+  metadata.append(node('summary', 'meta', t('sourceFileInfo')), node('p', 'meta', `${source.type} · ${source.filename}`), node('p', 'meta', source.revision));
   if (source.folder?.length) metadata.append(node('p', 'meta', `${t('archiveFolder')} · ${source.folder.join(' / ')}`));
+  if (source.capturedAt) metadata.append(node('p', 'meta', source.capturedAt));
+  if (source.extraction) {
+    const { provenance, method, methodVersion, warnings, warningsTruncated } = source.extraction;
+    metadata.append(node('p', 'meta', `${t(provenance === 'reported' ? 'sourceReported' : 'sourceLocal')} · ${method} ${methodVersion}`));
+    for (const warning of warnings) metadata.append(node('p', 'meta', warning));
+    if (warningsTruncated) metadata.append(node('p', 'meta', t('sourceWarningsTruncated')));
+  }
   article.append(metadata);
   return { article, header };
 }

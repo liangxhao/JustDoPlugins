@@ -144,7 +144,20 @@ export class WikiCatalog {
     if (pane.composing) return;
     this.cancelSearch(pane);
     pane.tree?.refresh();
-    void this.load(pane, pane.offset, pane.previous);
+    if (pane.state !== 'loading') void this.load(pane, pane.offset, pane.previous);
+  }
+
+  /** Seed a directory known to contain zero entries from the current library overview. */
+  seedEmpty(kind: CatalogKind): void {
+    this.syncOwner();
+    const pane = this.panes.get(kind)!;
+    this.cancelSearch(pane);
+    this.invalidateEntries(pane, true);
+    pane.value = { kind, items: [], total: 0, offset: 0, hasMore: false };
+    pane.state = 'ready';
+    pane.tree?.seedEmpty();
+    this.setCount(pane, 0);
+    this.renderRows(pane);
   }
 
   invalidate(): void {
@@ -219,7 +232,7 @@ export class WikiCatalog {
     notice.setAttribute('role', 'status');
     const pager = make('nav', 'collection-pager');
     const range = make('span', 'meta');
-    const retry = makeButton('action', () => this.refresh(kind));
+    const retry = makeButton('action wiki-catalog-retry', () => this.refresh(kind), 'refresh');
     const back = makeButton('tool', () => {
       const offset = pane.previous.at(-1) ?? 0;
       void this.load(pane, offset, pane.previous.slice(0, -1));
@@ -290,7 +303,7 @@ export class WikiCatalog {
     pane.sort.setAttribute('aria-label', t('sort'));
     pane.sort.options[0].textContent = t('sortUpdated');
     pane.sort.options[1].textContent = t('sortName');
-    pane.retry.textContent = t('load');
+    pane.retry.replaceChildren(icon('refresh'), t('load'));
     pane.pager.setAttribute('aria-label', t('pageNavigation'));
     pane.back.setAttribute('aria-label', t('previousPage'));
     pane.back.title = t('previousPage');

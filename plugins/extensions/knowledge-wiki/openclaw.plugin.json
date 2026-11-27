@@ -1,8 +1,8 @@
 {
   "id": "knowledge-wiki-app",
   "name": "Knowledge Wiki",
-  "version": "0.4.0",
-  "description": "Local source archives, versioned Wiki knowledge, retrieval and relationship graphs.",
+  "version": "0.6.3",
+  "description": "Build lasting Knowledge Wiki graphs from articles, papers, and bibliography lists with traceable sources. Archive material, search the Wiki, and extend saved graphs.",
   "enabledByDefault": false,
   "categories": ["productivity"],
   "skills": ["./skills"],

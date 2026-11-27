@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, rm, writeFile, readdir } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
+import { link, mkdtemp, readFile, rm, unlink, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build } from 'esbuild';
@@ -35,6 +36,98 @@ test('knowledge objects: immutable hash publication, repeat import and corruptio
     assert.throws(() => store.publish(bytes), /INTEGRITY/);
     assert.throws(() => store.read('../escape'), /INVALID_OBJECT/);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('editable source keeps one named file and refreshes exact evidence without replacing old quotes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'knowledge-editable-'));
+  const repo = new KnowledgeRepository(dir);
+  try {
+    const input = { operationId: op(), title: 'Project notes', name: '会议纪要.md', mimeType: 'text/markdown', text: 'Original notes', editable: true, deduplicate: true };
+    const source = repo.importSource(input);
+    const relative = repo.prepareEditableOriginal(source.id);
+    const path = join(dir, relative);
+    assert.equal(relative, ['files', source.sourceId, input.name].join('/'));
+    assert.deepEqual(await readdir(join(dir, 'objects')), []);
+    assert.deepEqual(await readdir(join(dir, 'files', source.sourceId)), [input.name]);
+    assert.deepEqual(repo.importSource({ ...input, operationId: op() }), source);
+
+    const first = repo.extract({ operationId: op(), sourceVersionId: source.id, action: 'run' });
+    const anchor = repo.read({ kind: 'source', id: source.id, ...defaults }).anchors[0];
+    await writeFile(path, 'Edited in another app');
+    assert.equal(repo.prepareEditableOriginal(source.id), relative);
+    assert.throws(() => repo.readOriginal(source.id), { code: 'SOURCE_EDITED' });
+    assert.throws(() => repo.extract({ operationId: op(), sourceVersionId: source.id }), { code: 'SOURCE_EDITED' });
+
+    const refresh = { operationId: op(), sourceVersionId: source.id, expectedExtractionId: first.extraction.id, action: 'refresh' };
+    const prepared = repo.prepareExtraction(refresh);
+    assert.equal(prepared.sourceHash, hashBytes('Edited in another app'));
+    await writeFile(path, 'Edited again while parsing');
+    assert.throws(() => repo.extract(refresh, undefined, {
+      expectedExtractionId: first.extraction.id,
+      sourceHash: prepared.sourceHash,
+    }), { code: 'CONFLICT' });
+    assert.equal(repo.overview().totals.sources, 1);
+
+    const updated = repo.extract(refresh);
+    assert.equal(updated.source.sourceId, source.sourceId);
+    assert.equal(updated.source.revision, 2);
+    assert.equal(repo.prepareEditableOriginal(updated.source.id), relative);
+    assert.equal(repo.readOriginal(updated.source.id).bytes.toString(), 'Edited again while parsing');
+    assert.throws(() => repo.prepareEditableOriginal(source.id), { code: 'HISTORICAL_SOURCE' });
+    assert.equal(repo.read({ kind: 'anchor', id: anchor.id, ...defaults }).quote, 'Original notes');
+    assert.deepEqual(repo.extract(refresh), updated);
+    assert.deepEqual(await readdir(join(dir, 'objects')), []);
+    assert.deepEqual(await readdir(join(dir, 'files', source.sourceId)), [input.name]);
+  } finally { repo.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('legacy originals keep shared archive evidence and use one stable editable file when opened', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'knowledge-editable-legacy-'));
+  const repo = new KnowledgeRepository(dir);
+  try {
+    const source = importText(repo, 'Shared immutable original');
+    const other = importText(repo, 'Shared immutable original');
+    assert.deepEqual(await readdir(join(dir, 'objects')), [source.sha256]);
+    const relative = repo.prepareEditableOriginal(source.id);
+    const path = join(dir, relative);
+    assert.equal(await readFile(path, 'utf8'), 'Shared immutable original');
+    await writeFile(path, 'Local edits');
+    assert.equal(repo.prepareEditableOriginal(source.id), relative);
+    assert.equal(repo.readOriginal(source.id).bytes.toString(), 'Shared immutable original');
+    assert.equal(repo.readOriginal(other.id).bytes.toString(), 'Shared immutable original');
+
+    const updated = importText(repo, 'Later archived update', source.sourceId);
+    assert.equal(updated.revision, 2);
+    assert.throws(() => repo.prepareEditableOriginal(updated.id), { code: 'HISTORICAL_SOURCE' });
+    assert.equal(await readFile(path, 'utf8'), 'Local edits');
+    assert.equal(repo.readOriginal(updated.id).bytes.toString(), 'Later archived update');
+    await writeFile(path, 'Later archived update');
+    assert.equal(repo.prepareEditableOriginal(updated.id), relative);
+
+    const alias = join(dir, 'unrelated-file.md');
+    await link(path, alias);
+    assert.throws(() => repo.prepareEditableOriginal(updated.id), { code: 'INTEGRITY' });
+    await unlink(alias);
+    assert.equal(repo.prepareEditableOriginal(updated.id), relative);
+  } finally { repo.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('cancelled editable import rolls back its record and removes the unpublished file', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'knowledge-editable-cancel-'));
+  const repo = new KnowledgeRepository(dir);
+  const namedFiles = () => readdirSync(join(dir, 'files'), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => entry.name);
+  try {
+    const input = { operationId: op(), title: 'Draft', name: 'draft.md', mimeType: 'text/markdown', text: 'Draft bytes', editable: true };
+    assert.throws(() => repo.importSource(input, () => {
+      if (namedFiles().includes(input.name)) throw new Error('Cancelled before commit.');
+    }), /Cancelled before commit/);
+    assert.equal(repo.overview().totals.sources, 0);
+    assert.deepEqual(namedFiles(), []);
+    assert.deepEqual(await readdir(join(dir, 'staging')), []);
+    const imported = repo.importSource(input);
+    assert.equal(await readFile(join(dir, repo.prepareEditableOriginal(imported.id)), 'utf8'), input.text);
+  } finally { repo.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test('knowledge repository: originals, Chinese short search, extraction provenance and persistent history', async () => {

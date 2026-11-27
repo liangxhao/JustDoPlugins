@@ -37,11 +37,12 @@ import {
   type WriteGuard,
 } from './contracts';
 import { KnowledgeRepository } from './repository';
+import { bibliographyToolSchema } from './bibliography-contracts';
 import { prepareKnowledgeDataDirectory } from './data-directory';
 import { extractPdf } from './pdf-extractor';
 import { sourceFormat } from './source-format';
 import { startKnowledgeProtocol, type KnowledgeProtocolTool } from './server/protocol';
-import { previewMimeType, PREVIEW_PART_BYTES } from './source-preview';
+import { managedFileSchema, PREPARE_MANAGED_FILE, previewMimeType, PREVIEW_PART_BYTES } from './source-preview';
 import { ARCHIVED_IMAGE_MAX_BYTES, archivedImageMimeType, inspectArchivedImage } from './archived-image';
 import {
   ResearchError, researchDraftResultSchema, researchDraftSchema, researchEvidenceResultSchema, researchEvidenceSchema, researchGraphSchema,
@@ -306,6 +307,13 @@ async function main() {
       { view: true },
     ),
     defineTool(
+      'knowledge_bibliography',
+      'Build or extend a Knowledge Wiki literature graph from a bibliography, survey reference list, or collected paper catalog. Archive the version 1 JSON manifest with knowledge_import_download first. Preview with its exact sourceVersionId. To publish after explicit authorization, pass the same sourceVersionId, libraryId, expectedChangeSequence and manifestHash from the preview plus an operationId. Returns counts and a Wiki page target, not the full catalog. For an unknown outcome look up operationId with knowledge_changes.',
+      bibliographyToolSchema,
+      false,
+      (input, guard) => ({ type: 'bibliography', data: repository.bibliography(input, guard) }),
+    ),
+    defineTool(
       'research_start',
       'Prepare a scoped paper graph from one to four exact archived source version IDs selected by the user. Requires usable text extraction. Returns numbered sources, limitations, policy and a research ID. Does not change Wiki articles or the global organization queue.',
       researchStartSchema,
@@ -315,7 +323,7 @@ async function main() {
     ),
     defineTool(
       'research_evidence',
-      'Read up to four short evidence windows from the research scope. Source and block numbers start at 1. Omit windows for one window per source. A query looks for a literal passage in the selected sources and suggests matching Wiki titles. Follow nextOffset or nextBlock only as needed. Cite ref and an exact excerpt in the draft.',
+      'Read selected source evidence. Use mode=passages with short terms to find citable excerpts across sources. Omitted terms and windows read source openings. Cite the returned passage ref directly. Exact windows accept source, block and optional offset (sources and blocks are 1-based).',
       researchEvidenceSchema,
       true,
       input => ({ type: 'research_evidence', data: repository.researchEvidence(input) }),
@@ -323,7 +331,7 @@ async function main() {
     ),
     defineTool(
       'research_draft',
-      'Read or patch a scoped research draft. action=read returns the current version and keys; specify detail to read one exact node or relation for editing. action=save edits a few nodes and relations by short local keys with verbatim evidence quotes. Use returned version for the next patch. Save does not publish.',
+      'List saved research, read a draft version and keys, or patch nodes and relations. Read uses action=read and id, plus optional detail, with no version input. Save requires id, version and operationId with short local keys and passage refs from research_evidence. List can match an exact set of source IDs. Save does not publish.',
       researchDraftSchema,
       false,
       (input, guard) => ({ type: 'research_draft', data: repository.researchDraft(input, guard) }),
@@ -347,27 +355,47 @@ async function main() {
     ),
     defineTool(
       'source_import',
-      'Archive one explicitly supplied original file or captured text, up to 32 MiB. Pass exactly one of text or base64. Optional folder supplies logical relative archive segments and cannot accompany sourceId. Optional deduplicate=true reuses identical bytes with the same original name, MIME type and current folder only when sourceId is absent. Prefer the native authorized download import for binary files so bytes stay outside model context. URL is metadata only; no network fetch or filesystem path is accepted.',
+      'Archive one explicitly supplied original or captured text, up to 32 MiB. Pass the expected libraryId and exactly one of text or base64. Prefer the native authorized download tool for binaries. Folder applies to new sources. Set deduplicate=true to reuse identical bytes with the same name, MIME and folder. URL is metadata only. No network fetch or file path is accepted.',
       sourceImportSchema,
       false,
       (input, writeGuard) => ({ type: 'source', data: repository.importSource(input, writeGuard) }),
     ),
     defineTool(
       'source_extract',
-      'Run an installed offline parser on an archived original or attach actual external extraction. Scans, images, formulas and OCR may need host tools. For delayed results set expectedExtractionId to the extraction ID observed before processing, or null for an unprocessed original. Records real limitations and distinguishes extracted from reported provenance.',
+      'Use an original in the expected libraryId. Run with reuse=true to reuse its saved extraction, or omit reuse to parse the exact version. Refresh reads a current managed original after explicit user action and returns a new source version when bytes changed. Refresh and attach use the expectedExtractionId seen before processing, or null if unprocessed. Attach accepts externally reported evidence.',
       sourceExtractSchema,
       false,
       async (input, writeGuard, signal) => {
-        // Confirmed retries preserve the original run hash without re-parsing a PDF.
-        if (input.action !== 'run' || repository.changes(changesSchema.parse({ operationId: input.operationId })).operation?.found)
+        if (input.action === 'attach')
           return { type: 'extraction', data: repository.extract(input, writeGuard) };
-        const { source, bytes } = repository.readOriginal(input.sourceVersionId);
-        if (sourceFormat({ bytes, name: source.name, mimeType: source.mimeType }) !== 'pdf') return { type: 'extraction', data: repository.extract(input, writeGuard) };
+        const preparation = repository.prepareExtraction(input);
+        if (!preparation) return { type: 'extraction', data: repository.extract(input, writeGuard) };
+        const { source, bytes, sourceHash } = preparation;
         writeGuard();
-        const extraction = await extractPdf({ sourceVersionId: source.id, bytes, assetDirectory: __dirname, signal });
+        const extraction = bytes && sourceFormat({ bytes, name: source.name, mimeType: source.mimeType }) === 'pdf'
+          ? await extractPdf({ sourceVersionId: source.id, bytes, assetDirectory: __dirname, signal }) : undefined;
         writeGuard();
-        return { type: 'extraction', data: repository.extract(input, writeGuard, { extraction, sourceHash: source.sha256 }) };
+        return { type: 'extraction', data: repository.extract(input, writeGuard, {
+          expectedExtractionId: source.extraction?.id ?? null, sourceHash: sourceHash ?? source.sha256, extraction,
+        }) };
       },
+    ),
+    defineTool(
+      PREPARE_MANAGED_FILE,
+      'Prepare the current source original for the host file viewer after a user action in the App.',
+      z.object({ libraryId: idSchema, sourceVersionId: idSchema }).strict(),
+      false,
+      ({ libraryId, sourceVersionId }, guard) => {
+        const assertCurrent = () => {
+          guard();
+          if (repository.library().id !== libraryId)
+            throw new KnowledgeError('CONFLICT', 'The requested library is no longer active.');
+        };
+        assertCurrent();
+        const path = repository.prepareEditableOriginal(sourceVersionId, assertCurrent);
+        return { type: 'source_managed_file', data: managedFileSchema.parse({ sourceVersionId, path }) };
+      },
+      { appOnly: true, ...researchOutput('source_managed_file', managedFileSchema) },
     ),
     defineTool(
       'wiki_commit',
@@ -447,7 +475,7 @@ async function main() {
     ),
     defineTool(
       'knowledge_changes',
-      'Read changes after a sequence and optionally look up the recorded result of an exact operation ID. Use this to resolve an uncertain write without blindly replaying it. Exact operation recovery takes priority over history; when the response is full, fetch remaining changes separately without operationId.',
+      'Read changes after a sequence. For an uncertain write use operationId with limit=0 to retrieve only its exact receipt before any retry.',
       changesSchema,
       true,
       input => ({ type: 'changes', data: repository.changes(input) }),

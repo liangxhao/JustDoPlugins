@@ -27,18 +27,27 @@ import {
 import { extractSource } from './extractors';
 import { articleLinkTokens } from './markdown-syntax';
 import { ObjectStore, hashBytes } from './repository/objects';
-import { patchResearch, readResearchDraft, researchGraph, researchLocator, researchPayload, researchReceipt, researchTitleKey, type ResearchRecord } from './repository/research';
+import { safeOriginalFilename } from './source-preview';
+import { patchResearch, readResearchDraft, researchGraph, researchLocator, researchPassageKey, researchPayload, researchReceipt, researchTitleKey, type ResearchRecord } from './repository/research';
+import { findPassages, passageAt } from './repository/passages';
+import { bibliographyToolSchema, BIBLIOGRAPHY_LIMITS, type BibliographyInput, type BibliographyReceipt } from './bibliography-contracts';
+import { planBibliography } from './repository/bibliography';
 import {
   RESEARCH_LIMITS, ResearchError, researchDraftSchema, researchEvidenceSchema, researchPublishSchema, researchStartSchema,
   type ResearchDraftInput, type ResearchDraftResult, type ResearchEvidenceInput, type ResearchEvidenceResult, type ResearchGraph,
-  type ResearchPublishInput, type ResearchReceipt, type ResearchScope, type ResearchStartInput,
+  type ResearchList, type ResearchPassage, type ResearchPublishInput, type ResearchReceipt, type ResearchScope, type ResearchStartInput,
 } from './research-contracts';
 import { searchSnippet, searchTerms } from './search-terms';
 
 type Row = Record<string, any>;
 type DeletionPage = Pick<WikiPage, 'id' | 'title' | 'revision' | 'citationIds'>;
+type WritePayload = Omit<Candidate['payload'], 'relations'> & { relations: (Omit<GraphEdge, 'id' | 'kind'> & { kind: Exclude<GraphEdge['kind'], 'reference'> })[] };
 const json = (value: unknown) => JSON.stringify(value);
 const now = () => new Date().toISOString();
+const relationId = (from: string, to: string, kind: GraphEdge['kind']) => hashBytes(json([from, to, kind]));
+const manifestText = (value: string) => value.replace(/[\\`*_~\[\]()!|<>$]/g, '\\$&');
+const manifestLink = (label: string, url: string) => `[${label}](${url.replace(/[()]/g, char => encodeURIComponent(char))})`;
+const manifestPageLink = (id: string, label: string) => manifestLink(label.replace(/[\[\]\\]/g, ' '), `knowledge://pages/${id}`);
 const PAGE_FROM = 'page_heads h CROSS JOIN pages p ON p.id=h.id AND p.revision=h.revision';
 const PAGE_CATEGORY = "coalesce(json_extract(p.data,'$.category'),'other')";
 const PAGE_METADATA = `json_set(json_remove(p.data,'$.markdown','$.citationIds'),'$.category',${PAGE_CATEGORY})`;
@@ -48,6 +57,7 @@ const PAGE_CITES_SOURCE = `EXISTS (SELECT 1 FROM json_each(p.data,'$.citationIds
 const SOURCE_FROM = "active_source_versions s LEFT JOIN display_names d ON d.kind='source' AND d.entity_id=s.source_id LEFT JOIN source_folders f ON f.source_id=s.source_id";
 const SOURCE_NAME = "coalesce(d.name,json_extract(s.data,'$.name'))";
 const SOURCE_SEARCH = `${SOURCE_NAME} || char(10) || json_extract(s.data,'$.name') || char(10) || json_extract(s.data,'$.title')`;
+const CURRENT_EXTRACTION = 'SELECT e.id FROM extractions e LEFT JOIN bibliography_extractions b ON b.id=e.id WHERE e.source_id=? ORDER BY b.id IS NULL DESC,e.rowid DESC LIMIT 1';
 const SOURCE_FOLDER = "coalesce(f.folder,'[]')";
 const SOURCE_FORMAT = `CASE
   WHEN lower(json_extract(s.data,'$.mimeType')) LIKE '%pdf%' OR lower(json_extract(s.data,'$.name')) LIKE '%.pdf' THEN 'pdf'
@@ -122,14 +132,18 @@ export class KnowledgeRepository {
       CREATE INDEX IF NOT EXISTS source_folders_folder ON source_folders(folder);
       CREATE TABLE IF NOT EXISTS display_names(kind TEXT NOT NULL CHECK(kind IN ('source','library')),entity_id TEXT NOT NULL,name TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(kind,entity_id));
       CREATE TABLE IF NOT EXISTS source_versions(id TEXT PRIMARY KEY,source_id TEXT NOT NULL REFERENCES sources(id),revision INTEGER NOT NULL,hash TEXT NOT NULL,data TEXT NOT NULL,UNIQUE(source_id,revision));
+      CREATE TABLE IF NOT EXISTS editable_originals(source_id TEXT PRIMARY KEY REFERENCES sources(id),source_version_id TEXT NOT NULL REFERENCES source_versions(id),name TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS deleted_source_versions(id TEXT PRIMARY KEY REFERENCES source_versions(id));
       CREATE VIEW IF NOT EXISTS active_source_versions AS SELECT s.rowid AS rowid,s.* FROM source_versions s WHERE NOT EXISTS(SELECT 1 FROM deleted_source_versions d WHERE d.id=s.id);
       CREATE TABLE IF NOT EXISTS extractions(id TEXT PRIMARY KEY,source_id TEXT NOT NULL REFERENCES source_versions(id),data TEXT NOT NULL,blocks TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS bibliography_extractions(id TEXT PRIMARY KEY REFERENCES extractions(id));
       CREATE TABLE IF NOT EXISTS anchors(id TEXT PRIMARY KEY,extraction_id TEXT NOT NULL REFERENCES extractions(id),source_id TEXT NOT NULL REFERENCES source_versions(id),data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pages(id TEXT NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(id,revision));
       CREATE TABLE IF NOT EXISTS page_heads(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,FOREIGN KEY(id,revision) REFERENCES pages(id,revision));
       CREATE TABLE IF NOT EXISTS candidates(id TEXT PRIMARY KEY,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS research(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS bibliography_aliases(collection TEXT NOT NULL,alias TEXT NOT NULL,page_id TEXT NOT NULL,PRIMARY KEY(collection,alias));
+      CREATE INDEX IF NOT EXISTS bibliography_aliases_page ON bibliography_aliases(collection,page_id);
       CREATE TABLE IF NOT EXISTS relations(id TEXT PRIMARY KEY,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS packs(id TEXT PRIMARY KEY,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS knowledge_policy(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);
@@ -184,11 +198,15 @@ export class KnowledgeRepository {
       guard?.();
       const receipt = (input as Row).kind === 'stage' ? { candidateId: (result as Candidate).id, contentHash: (result as Candidate).contentHash, baseRevision: (result as Candidate).baseRevision } : result;
       this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId, inputHash, json(receipt));
-      const logicalBytes = Number(this.one('PRAGMA page_count')!.page_count) * Number(this.one('PRAGMA page_size')!.page_size);
-      if (logicalBytes + this.objects.bytesUsed() > LIMITS.libraryBytes) fail('LIMIT_EXCEEDED', 'Knowledge library exceeds its 1 GiB storage limit.');
+      this.assertStorageQuota();
       this.db.exec('COMMIT');
       return result;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  private assertStorageQuota(extraBytes = 0): void {
+    const logicalBytes = Number(this.one('PRAGMA page_count')!.page_count) * Number(this.one('PRAGMA page_size')!.page_size);
+    if (logicalBytes + this.objects.bytesUsed() + extraBytes > LIMITS.libraryBytes)
+      fail('LIMIT_EXCEEDED', 'Knowledge library exceeds its 1 GiB storage limit.');
   }
   library(): LibraryRef {
     const row = this.one('SELECT * FROM library')!;
@@ -341,34 +359,132 @@ export class KnowledgeRepository {
     return this.importOriginal(input, bytes, operation, guard, hasher.digest('hex'));
   }
   private importOriginal(input: Omit<SourceImportInput, 'text' | 'base64'>, bytes: Uint8Array, operation: unknown, guard?: WriteGuard, precomputedHash?: string): SourceVersion {
-    return this.write(input.operationId, operation, guard, () => {
+    const sourceId = input.sourceId ?? randomUUID();
+    let discardUncommittedFile: (() => void) | undefined;
+    const commit = () => {
+      this.assertSourceLibrary(input.libraryId);
       if (!bytes.length || bytes.length > LIMITS.sourceBytes) fail('LIMIT_EXCEEDED', 'Source must contain 1 byte to 32 MiB.');
-      const sourceId = input.sourceId ?? randomUUID();
-      if (input.sourceId && !this.one('SELECT id FROM active_source_versions WHERE source_id=? LIMIT 1', sourceId)) fail('NOT_FOUND', 'Logical source does not exist in the current catalog.');
+      if (input.sourceId) {
+        const current = this.one('SELECT id FROM active_source_versions WHERE source_id=? ORDER BY revision DESC LIMIT 1', sourceId);
+        if (!current) fail('NOT_FOUND', 'Logical source does not exist in the current catalog.');
+        if (input.editable || this.source(current!.id).editable)
+          fail('CONFLICT', 'Update the existing editable original through its file rather than importing replacement bytes.');
+      }
       const hash = hashBytes(bytes);
       const same = !input.sourceId && input.deduplicate
-        ? this.one(`SELECT s.id FROM active_source_versions s LEFT JOIN source_folders f ON f.source_id=s.source_id WHERE s.hash=? AND json_extract(s.data,'$.name')=? AND json_extract(s.data,'$.mimeType')=? AND ${SOURCE_FOLDER}=? ORDER BY s.rowid LIMIT 1`, hash, input.name, input.mimeType, json(input.folder ?? []))
+        ? this.one(`SELECT s.id FROM active_source_versions s
+          LEFT JOIN source_folders f ON f.source_id=s.source_id
+          LEFT JOIN editable_originals e ON e.source_id=s.source_id
+          WHERE s.hash=? AND json_extract(s.data,'$.name')=? AND json_extract(s.data,'$.mimeType')=?
+          AND ${SOURCE_FOLDER}=? AND coalesce(json_extract(s.data,'$.editable'),0)=?
+          AND (e.source_id IS NULL OR e.source_version_id=s.id) ORDER BY s.rowid LIMIT 1`,
+          hash, input.name, input.mimeType, json(input.folder ?? []), Number(input.editable === true))
         : this.one('SELECT id FROM active_source_versions WHERE source_id=? AND hash=? ORDER BY revision DESC LIMIT 1', sourceId, hash);
       if (same) {
-        try { const existing = this.objects.read(hash); if (existing.length !== bytes.length) fail('INTEGRITY', 'Archived original length mismatch.'); }
-        catch { fail('INTEGRITY', 'Existing archived original is missing or corrupted.'); }
-        return this.source(same.id);
+        const source = this.source(same.id);
+        try {
+          if (this.sourceBytes(source).length !== bytes.length) fail('INTEGRITY', 'Original length mismatch.');
+          return source;
+        } catch (error) {
+          if (!source.editable) fail('INTEGRITY', 'Existing archived original is missing or corrupted.');
+          if (!(error instanceof KnowledgeError && ['SOURCE_EDITED', 'NOT_FOUND'].includes(error.code))) throw error;
+        }
       }
-      const object = this.objects.publish(bytes, guard);
-      guard?.();
+      const name = input.editable ? safeOriginalFilename(input.name) : undefined;
+      if (name) {
+        this.assertStorageQuota(bytes.length);
+        discardUncommittedFile = this.objects.publishEditable(sourceId, name, bytes, guard);
+        this.verifyEditableBytes(sourceId, name, hash, bytes.length);
+      } else this.objects.publish(bytes, guard);
       if (!input.sourceId) {
         this.db.prepare('INSERT INTO sources VALUES(?)').run(sourceId);
         this.db.prepare('INSERT INTO source_folders VALUES(?,?,0)').run(sourceId, json(input.folder ?? []));
       }
       const revision = Number(this.one('SELECT coalesce(max(revision),0)+1 AS n FROM source_versions WHERE source_id=?', sourceId)!.n);
       const id = randomUUID();
-      const source: Omit<SourceVersion, 'displayName' | 'nameRevision'> = { id, sourceId, revision, title: input.title, name: input.name, mimeType: input.mimeType, sha256: object.hash, byteLength: object.size, capturedAt: now(), ...(input.url ? { url: input.url } : {}), resourceUri: `knowledge://sources/${id}` };
-      this.db.prepare('INSERT INTO source_versions VALUES(?,?,?,?,?)').run(id, sourceId, revision, object.hash, json(source));
-      const current = this.source(id);
-      this.db.prepare('INSERT INTO search_docs(kind,id,revision,title,body) VALUES(?,?,?,?,?)').run('source', id, revision, sourceSearchTitle(current), '');
-      this.bump('source.imported', id, revision);
-      return current;
-    }, precomputedHash);
+      const source: Omit<SourceVersion, 'displayName' | 'nameRevision'> = { id, sourceId, revision, title: input.title, name: input.name, mimeType: input.mimeType, sha256: hash, byteLength: bytes.length, capturedAt: now(), ...(input.url ? { url: input.url } : {}), ...(name ? { editable: true } : {}), resourceUri: `knowledge://sources/${id}` };
+      const imported = this.insertSourceVersion(source);
+      if (name) this.db.prepare('INSERT INTO editable_originals VALUES(?,?,?)').run(sourceId, id, name);
+      return imported;
+    };
+    try { return this.write(input.operationId, operation, guard, commit, precomputedHash); }
+    catch (error) {
+      try {
+        if (discardUncommittedFile && !this.editableOriginal(sourceId)) discardUncommittedFile();
+      } catch { /* Preserve a changed file and the original import failure. */ }
+      throw error;
+    }
+  }
+  private insertSourceVersion(source: Omit<SourceVersion, 'displayName' | 'nameRevision'>): SourceVersion {
+    const { id, sourceId, revision, sha256 } = source;
+    this.db.prepare('INSERT INTO source_versions VALUES(?,?,?,?,?)').run(id, sourceId, revision, sha256, json(source));
+    const current = this.source(id);
+    this.db.prepare('INSERT INTO search_docs(kind,id,revision,title,body) VALUES(?,?,?,?,?)').run('source', id, revision, sourceSearchTitle(current), '');
+    this.bump('source.imported', id, revision);
+    return current;
+  }
+  private editableOriginal(sourceId: string): { name: string; sourceVersionId: string } | undefined {
+    const row = this.one('SELECT name,source_version_id FROM editable_originals WHERE source_id=?', sourceId);
+    return row ? { name: row.name, sourceVersionId: row.source_version_id } : undefined;
+  }
+  private isLatestSourceVersion(source: SourceVersion): boolean {
+    return this.one('SELECT id FROM source_versions WHERE source_id=? ORDER BY revision DESC LIMIT 1', source.sourceId)?.id === source.id;
+  }
+  private verifyEditableBytes(sourceId: string, name: string, hash: string, byteLength: number): Uint8Array {
+    const bytes = this.objects.readEditable(sourceId, name);
+    if (bytes.length !== byteLength || hashBytes(bytes) !== hash)
+      fail('SOURCE_EDITED', 'The editable original changed since this version was recorded.');
+    return bytes;
+  }
+  private sourceBytes(source: SourceVersion): Uint8Array {
+    if (!source.editable) return this.objects.read(source.sha256);
+    const original = this.editableOriginal(source.sourceId);
+    if (!original) return fail('INTEGRITY', 'The editable original location is missing.');
+    return this.verifyEditableBytes(source.sourceId, original.name, source.sha256, source.byteLength);
+  }
+  prepareEditableOriginal(sourceVersionId: string, guard?: WriteGuard): string {
+    idSchema.parse(sourceVersionId);
+    this.assertOpen();
+    guard?.();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const source = this.source(sourceVersionId, true);
+      if (source.removed || !this.isLatestSourceVersion(source))
+        fail('HISTORICAL_SOURCE', 'Only the current version has an editable original.');
+      const original = this.editableOriginal(source.sourceId);
+      const name = safeOriginalFilename(source.name);
+      if (original) {
+        if (original.name !== name) fail('HISTORICAL_SOURCE', 'This archived filename differs from the editable original.');
+        if (original.sourceVersionId !== source.id) {
+          try { this.verifyEditableBytes(source.sourceId, name, source.sha256, source.byteLength); }
+          catch (error) {
+            if (error instanceof KnowledgeError && ['SOURCE_EDITED', 'NOT_FOUND'].includes(error.code))
+              fail('HISTORICAL_SOURCE', 'This archived version differs from the editable original.');
+            throw error;
+          }
+          this.db.prepare('UPDATE editable_originals SET source_version_id=? WHERE source_id=?').run(source.id, source.sourceId);
+        }
+      } else {
+        if (source.editable) fail('INTEGRITY', 'The editable original location is missing.');
+        const archived = this.sourceBytes(source);
+        try { this.objects.prepareEditable(source.sourceId, name); }
+        catch (error) {
+          if (!(error instanceof KnowledgeError && error.code === 'NOT_FOUND')) throw error;
+          this.assertStorageQuota(archived.length);
+          try { this.objects.publishEditable(source.sourceId, name, archived, guard); }
+          catch (publishError) {
+            if (!(publishError instanceof KnowledgeError && publishError.code === 'CONFLICT')) throw publishError;
+          }
+        }
+        // A previously interrupted materialization is reusable only if it is still byte exact.
+        this.verifyEditableBytes(source.sourceId, name, source.sha256, source.byteLength);
+        this.db.prepare('INSERT INTO editable_originals VALUES(?,?,?)').run(source.sourceId, source.id, name);
+      }
+      const path = this.objects.prepareEditable(source.sourceId, name);
+      guard?.();
+      this.db.exec('COMMIT');
+      return path;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   private namedSource(source: Omit<SourceVersion, 'displayName' | 'nameRevision'>): SourceVersion {
     const label = this.one("SELECT name,revision FROM display_names WHERE kind='source' AND entity_id=?", source.sourceId);
@@ -377,23 +493,84 @@ export class KnowledgeRepository {
   }
   source(id: string, historical = false): SourceVersion {
     const source = this.namedSource(this.stored<Omit<SourceVersion, 'displayName' | 'nameRevision'>>(historical ? 'source_versions' : 'active_source_versions', id));
-    const extraction = this.one('SELECT data FROM extractions WHERE source_id=? ORDER BY rowid DESC LIMIT 1', id);
+    const extraction = this.one(`SELECT data FROM extractions WHERE id=(${CURRENT_EXTRACTION})`, id);
     const removed = historical && this.one('SELECT 1 FROM deleted_source_versions WHERE id=?', id);
     return { ...source, ...(extraction ? { extraction: JSON.parse(extraction.data) as ExtractionSummary } : {}), ...(removed ? { removed: true } : {}) };
   }
   readOriginal(sourceVersionId: string, historical = false): { source: SourceVersion; bytes: Uint8Array } {
     idSchema.parse(sourceVersionId);
     const source = this.source(sourceVersionId, historical);
-    return { source, bytes: this.objects.read(source.sha256) };
+    return { source, bytes: this.sourceBytes(source) };
   }
-  extract(value: SourceExtractInput, guard?: WriteGuard, trustedExtraction?: { extraction: ExtractionInput; sourceHash: string }): { source: SourceVersion; extraction: ExtractionSummary } {
+
+  private assertSourceLibrary(libraryId: string | undefined) {
+    if (libraryId !== undefined && this.library().id !== libraryId)
+      fail('CONFLICT', 'The requested library is no longer active. Reopen it before writing.');
+  }
+
+  private sourceForExtraction(input: SourceExtractInput, preparedExtractionId?: string | null): SourceVersion {
+    this.assertSourceLibrary(input.libraryId);
+    const source = this.source(input.sourceVersionId);
+    const current = source.extraction?.id ?? null;
+    if ((input.expectedExtractionId !== undefined && input.expectedExtractionId !== current) ||
+        (preparedExtractionId !== undefined && preparedExtractionId !== current))
+      fail('CONFLICT', 'The current extraction no longer matches the expected version. Read its metadata before another attempt.');
+    return source;
+  }
+
+  private refreshableOriginal(source: SourceVersion): { name: string; sourceVersionId: string } {
+    const original = this.editableOriginal(source.sourceId);
+    if (!original) return fail('NOT_FOUND', 'This source does not have an editable original.');
+    if (original.sourceVersionId !== source.id || !this.isLatestSourceVersion(source))
+      fail('HISTORICAL_SOURCE', 'Refresh requires the current editable original version.');
+    return original;
+  }
+  prepareExtraction(value: SourceExtractInput): { source: SourceVersion; bytes?: Uint8Array; sourceHash?: string } | undefined {
     const input = sourceExtractSchema.parse(value);
-    if (trustedExtraction && input.action !== 'run') fail('INVALID_INPUT', 'Trusted extraction is only accepted for built-in run.');
-    return this.write(input.operationId, { kind: 'extraction', ...input }, guard, () => {
-      const { source, bytes } = this.readOriginal(input.sourceVersionId);
-      if (input.expectedExtractionId !== undefined && (source.extraction?.id ?? null) !== input.expectedExtractionId) fail('CONFLICT', 'A newer extraction is already saved for this original. Read its current version before another attempt.');
-      if (trustedExtraction && trustedExtraction.sourceHash !== source.sha256) fail('CONFLICT', 'Parsed original does not match this archived source version.');
-      const content = extractionInputSchema.parse(input.action === 'attach' ? input.extraction : trustedExtraction?.extraction ?? extractSource({ bytes, name: source.name, mimeType: source.mimeType }));
+    return this.readSnapshot(() => {
+      // A recorded operation, including one with mismatched input, goes directly
+      // through the write path's existing exact fingerprint and receipt check.
+      if (this.one('SELECT 1 FROM operations WHERE id=?', input.operationId)) return;
+      const source = this.sourceForExtraction(input);
+      if (input.reuse && source.extraction) return { source };
+      if (input.action === 'refresh') {
+        const bytes = this.objects.readEditable(source.sourceId, this.refreshableOriginal(source).name);
+        if (!bytes.length) fail('INVALID_INPUT', 'The editable original is empty.');
+        return { source, bytes, sourceHash: hashBytes(bytes) };
+      }
+      return { source, bytes: this.sourceBytes(source) };
+    });
+  }
+
+  private extractionResult(source: SourceVersion, extraction: ExtractionSummary, reused = false) {
+    const projected = extractionPreview(extraction);
+    return { source: { ...source, extraction: projected }, extraction: projected, ...(reused ? { reused: true as const } : {}) };
+  }
+
+  extract(value: SourceExtractInput, guard?: WriteGuard, prepared?: { expectedExtractionId?: string | null; sourceHash: string; extraction?: ExtractionInput }): { source: SourceVersion; extraction: ExtractionSummary; reused?: true } {
+    const input = sourceExtractSchema.parse(value);
+    if (prepared && input.action === 'attach') fail('INVALID_INPUT', 'Prepared extraction is only accepted for built-in extraction.');
+    let verifyOriginal: (() => void) | undefined;
+    return this.write(input.operationId, { kind: 'extraction', ...input }, () => {
+      verifyOriginal?.();
+      guard?.();
+    }, () => {
+      let source = this.sourceForExtraction(input, prepared?.expectedExtractionId);
+      if (input.reuse && source.extraction) return this.extractionResult(source, source.extraction, true);
+      const managed = input.action === 'refresh'
+        ? this.refreshableOriginal(source)
+        : source.editable ? this.editableOriginal(source.sourceId) : undefined;
+      const bytes = input.action === 'refresh' && managed
+        ? this.objects.readEditable(source.sourceId, managed.name)
+        : this.sourceBytes(source);
+      if (input.action === 'refresh' && !bytes.length) fail('INVALID_INPUT', 'The editable original is empty.');
+      const sourceId = source.sourceId;
+      const hash = input.action === 'refresh' ? hashBytes(bytes) : source.sha256;
+      if (prepared && prepared.sourceHash !== hash) fail('CONFLICT', 'The original changed during extraction.');
+      if (managed && (source.editable || input.action === 'refresh')) {
+        verifyOriginal = () => { this.verifyEditableBytes(sourceId, managed.name, hash, bytes.length); };
+      }
+      const content = extractionInputSchema.parse(input.action === 'attach' ? input.extraction : prepared?.extraction ?? extractSource({ bytes, name: source.name, mimeType: source.mimeType }));
       if (input.action === 'attach' && content.status === 'complete' && !content.blocks.length) fail('INVALID_INPUT', 'Complete external extraction must contain evidence blocks.');
       if (Buffer.byteLength(json(content.blocks)) > LIMITS.extractionBytes) fail('LIMIT_EXCEEDED', 'Extraction exceeds 512 KiB.');
       const blockIds = new Set<string>();
@@ -402,20 +579,170 @@ export class KnowledgeRepository {
         blockIds.add(block.id);
         if (block.locator.kind === 'text' && block.locator.endLine < block.locator.startLine) fail('INVALID_INPUT', 'Text locator has an invalid line range.');
       }
-      const id = randomUUID();
-      const extraction: ExtractionSummary = { id, sourceVersionId: source.id, method: content.method, methodVersion: content.methodVersion, status: content.status, warnings: content.warnings, blockCount: content.blocks.length, provenance: input.action === 'attach' ? 'reported' : 'extracted', createdAt: now() };
-      this.db.prepare('INSERT INTO extractions VALUES(?,?,?,?)').run(id, source.id, json(extraction), json(content.blocks));
-      this.db.prepare("DELETE FROM search_docs WHERE kind='source' AND id=?").run(source.id);
-      if (!content.blocks.length) this.db.prepare('INSERT INTO search_docs(kind,id,revision,title,body) VALUES(?,?,?,?,?)').run('source', source.id, source.revision, sourceSearchTitle(source), '');
-      for (const block of content.blocks) {
-        const anchor: Anchor = { id: randomUUID(), sourceVersionId: source.id, extractionId: id, blockId: block.id, locator: block.locator, quote: block.text, quoteHash: hashBytes(block.text), provenance: extraction.provenance };
-        this.db.prepare('INSERT INTO anchors VALUES(?,?,?,?)').run(anchor.id, id, source.id, json(anchor));
-        this.db.prepare('INSERT INTO search_docs VALUES(?,?,?,?,?,?)').run('source', source.id, source.revision, anchor.id, sourceSearchTitle(source), block.text);
+      if (input.action === 'refresh' && hash !== source.sha256) {
+        const { displayName: _displayName, nameRevision: _nameRevision, folder: _folder, folderRevision: _folderRevision, extraction: _extraction, ...record } = source;
+        const id = randomUUID();
+        source = this.insertSourceVersion({
+          ...record, id, revision: source.revision + 1, sha256: hash, byteLength: bytes.length,
+          capturedAt: now(), editable: true, resourceUri: `knowledge://sources/${id}`,
+        });
+        this.db.prepare('UPDATE editable_originals SET source_version_id=? WHERE source_id=?').run(id, sourceId);
       }
-      this.bump('source.extracted', source.id, source.revision);
-      const projected = extractionPreview(extraction);
-      return { source: { ...source, extraction: projected }, extraction: projected };
+      const extraction = this.saveExtraction(source, content, input.action === 'attach' ? 'reported' : 'extracted');
+      return this.extractionResult(source, extraction);
     });
+  }
+  private saveExtraction(source: SourceVersion, content: ExtractionInput, provenance: ExtractionSummary['provenance'], index = true): ExtractionSummary {
+    const id = randomUUID();
+    const extraction: ExtractionSummary = { id, sourceVersionId: source.id, method: content.method, methodVersion: content.methodVersion, status: content.status, warnings: content.warnings, blockCount: content.blocks.length, provenance, createdAt: now() };
+    this.db.prepare('INSERT INTO extractions VALUES(?,?,?,?)').run(id, source.id, json(extraction), json(content.blocks));
+    if (index) this.db.prepare("DELETE FROM search_docs WHERE kind='source' AND id=?").run(source.id);
+    if (index && !content.blocks.length) this.db.prepare('INSERT INTO search_docs(kind,id,revision,title,body) VALUES(?,?,?,?,?)').run('source', source.id, source.revision, sourceSearchTitle(source), '');
+    for (const block of content.blocks) {
+      const anchorId = this.saveAnchor(extraction, block.id, block.locator, block.text);
+      if (index) this.db.prepare('INSERT INTO search_docs VALUES(?,?,?,?,?,?)').run('source', source.id, source.revision, anchorId, sourceSearchTitle(source), block.text);
+    }
+    this.bump('source.extracted', source.id, source.revision);
+    return extraction;
+  }
+  private saveAnchor(extraction: ExtractionSummary, blockId: string, locator: Anchor['locator'], quote: string): string {
+    const { sourceVersionId, id: extractionId, provenance } = extraction;
+    const anchor: Anchor = { id: randomUUID(), sourceVersionId, extractionId, blockId, locator, quote, quoteHash: hashBytes(quote), provenance };
+    this.db.prepare('INSERT INTO anchors VALUES(?,?,?,?)').run(anchor.id, extractionId, sourceVersionId, json(anchor));
+    return anchor.id;
+  }
+  bibliography(value: BibliographyInput, guard?: WriteGuard): BibliographyReceipt {
+    const input = bibliographyToolSchema.parse(value);
+    if (input.action === 'preview') return this.readSnapshot(() => this.prepareBibliography(input).receipt);
+    return this.write(input.operationId, { kind: 'bibliography.publish', ...input }, guard, () => {
+      const { plan, source, receipt, revisions, pendingRelations } = this.prepareBibliography(input);
+      const aliasInsert = this.db.prepare('INSERT INTO bibliography_aliases VALUES(?,?,?) ON CONFLICT(collection,alias) DO NOTHING');
+      let aliasesAdded = false;
+      for (const paper of plan.papers) for (const alias of paper.aliases) {
+        if (aliasInsert.run(plan.collection, alias, paper.id).changes) aliasesAdded = true;
+      }
+
+      const payload: WritePayload = { pages: [], relations: [] };
+      const anchor = this.bibliographyAnchors(source, plan.titles);
+      const page = (id: string, title: string, category: WikiPage['category'], body: () => string, cite: () => string) => {
+        if (revisions.has(id)) return;
+        payload.pages.push(pageMutationSchema.parse({ id, expectedRevision: 0, title, category, markdown: body(), citationIds: [cite()] }));
+      };
+      const edge = (from: string, to: string, kind: 'listed_in' | 'subcategory_of', cite: () => string) => {
+        if (pendingRelations.has(relationId(from, to, kind)))
+          payload.relations.push({ from, to, kind, anchorIds: [cite()] });
+      };
+      const titleAnchor = (entry: number) => anchor(`/entries/${entry}/title`, plan.titles[entry], entry);
+      const groupEvidence = new Map<string, () => string>();
+      page(plan.rootId, plan.title, 'overview', () => `# ${manifestText(plan.title)}\n\n${plan.groups.filter(group => group.parentId === plan.rootId).map(group => `- ${manifestPageLink(group.id, group.title)}`).join('\n')}`, () => anchor('/title', plan.title, 0));
+      for (const paper of plan.papers) {
+        const entry = paper.titleEntry;
+        page(paper.id, paper.title, 'entity', () => [
+          `# ${manifestText(paper.title)}`,
+          ...(paper.year ? [`- ${paper.year}`] : []),
+          ...(paper.doi ? [`- ${manifestLink(manifestText(`DOI ${paper.doi}`), `https://doi.org/${encodeURI(paper.doi).replace(/[?#]/g, char => encodeURIComponent(char))}`)}`] : []),
+          ...(paper.arxiv ? [`- ${manifestLink(`arXiv ${paper.arxiv}`, `https://arxiv.org/abs/${paper.arxiv}`)}`] : []),
+          ...(paper.url ? [`- ${manifestLink('URL', paper.url)}`] : []),
+          ...(paper.metadataSourceUrl && paper.metadataSourceUrl !== paper.url ? [`- ${manifestLink(new URL(paper.metadataSourceUrl).hostname, paper.metadataSourceUrl)}`] : []),
+        ].join('\n\n'), () => titleAnchor(entry));
+        for (const member of paper.memberships) {
+          const cite = () => anchor(`/entries/${member.entry}/groups/${member.groupIndex}`, json(member.path), member.entry);
+          if (!groupEvidence.has(member.groupId)) groupEvidence.set(member.groupId, cite);
+          if (member.direct) edge(paper.id, member.groupId, 'listed_in', cite);
+        }
+        if (!paper.memberships.length) edge(paper.id, plan.rootId, 'listed_in', () => titleAnchor(entry));
+      }
+      for (const group of plan.groups) {
+        const cite = groupEvidence.get(group.id)!;
+        page(group.id, group.title, 'concept', () => `# ${manifestText(group.title)}\n\n${group.path.map(manifestText).join(' › ')}`, cite);
+        edge(group.id, group.parentId, 'subcategory_of', cite);
+      }
+      if (payload.pages.length || payload.relations.length || aliasesAdded) {
+        this.validatePayload(payload);
+        this.commitPayload(payload);
+        this.db.prepare('UPDATE library SET revision=revision+1').run();
+        this.bump('bibliography.published', plan.rootId, this.page(plan.rootId).revision);
+      }
+      return { ...receipt, status: 'published', target: { kind: 'page', id: plan.rootId, revision: this.page(plan.rootId).revision } };
+    });
+  }
+
+  private prepareBibliography(input: BibliographyInput) {
+    const library = this.library();
+    this.assertSourceLibrary(input.libraryId);
+    const source = this.source(input.sourceVersionId);
+    if (input.action === 'publish' && (library.changeSequence !== input.expectedChangeSequence || source.sha256 !== input.manifestHash))
+      fail('CONFLICT', 'The manifest or library changed. Review a new bibliography preview.');
+    if (source.byteLength > BIBLIOGRAPHY_LIMITS.bytes) fail('LIMIT_EXCEEDED', 'The bibliography manifest exceeds 1 MiB.');
+    const aliases = this.db.prepare('SELECT page_id FROM bibliography_aliases WHERE collection=? AND alias=?');
+    const plan = planBibliography(this.sourceBytes(source), (collection, alias) => aliases.get(collection, alias)?.page_id as string | undefined);
+    const savedAliases = this.db.prepare('SELECT alias FROM bibliography_aliases WHERE collection=? AND page_id=?');
+    let newAliases = 0;
+    for (const paper of plan.papers) {
+      const saved = new Set(savedAliases.all(plan.collection, paper.id).map(row => String(row.alias)));
+      newAliases += paper.aliases.filter(alias => !saved.has(alias)).length;
+      const identifiers = new Set([...paper.aliases, ...saved]);
+      if (['doi:', 'arxiv:'].some(prefix => [...identifiers].filter(id => id.startsWith(prefix)).length > 1))
+        fail('CONFLICT', `Bibliography entry ${paper.entries[0] + 1} conflicts with a saved paper identifier.`);
+    }
+    const ids = [plan.rootId, ...plan.papers.map(paper => paper.id), ...plan.groups.map(group => group.id)];
+    const revisions = new Map(this.all('SELECT id,revision FROM page_heads WHERE id IN (SELECT value FROM json_each(?))', json(ids)).map(row => [String(row.id), Number(row.revision)]));
+    const absent = ids.filter(id => !revisions.has(id));
+    const deleted = absent.length ? this.one('SELECT id FROM pages WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id=? DESC LIMIT 1', json(absent), plan.rootId) : undefined;
+    if (deleted?.id === plan.rootId)
+      fail('CONFLICT', 'This collection was deleted. Use a new collection identifier to import it again.');
+    if (deleted) {
+      const paper = plan.papers.find(item => item.id === deleted.id);
+      const scope = paper ? `entry ${paper.entries[0] + 1}` : 'a group';
+      fail('CONFLICT', `The manifest refers to a deleted Wiki page for ${scope}. Remove that reference or use a new collection.`);
+    }
+    const existingPapers = plan.papers.filter(paper => revisions.has(paper.id)).length;
+    const pendingRelations = new Set<string>();
+    const relationship = this.db.prepare('SELECT 1 FROM relations WHERE id=?');
+    const check = (from: string, to: string, kind: 'listed_in' | 'subcategory_of') => {
+      const id = relationId(from, to, kind);
+      if (!relationship.get(id)) pendingRelations.add(id);
+    };
+    let memberships = 0;
+    for (const paper of plan.papers) {
+      const groups = paper.memberships.filter(member => member.direct).map(member => member.groupId);
+      if (!groups.length) groups.push(plan.rootId);
+      for (const groupId of groups) check(paper.id, groupId, 'listed_in');
+      memberships += groups.length;
+    }
+    const newMemberships = pendingRelations.size;
+    for (const group of plan.groups) check(group.id, group.parentId, 'subcategory_of');
+    const receipt: BibliographyReceipt = {
+      status: 'preview', sourceVersionId: source.id, libraryId: library.id, manifestHash: source.sha256, expectedChangeSequence: library.changeSequence,
+      collection: plan.collection, title: revisions.has(plan.rootId) ? this.page(plan.rootId).title : plan.title,
+      entries: plan.entries, papers: plan.papers.length, duplicateEntries: plan.entries - plan.papers.length,
+      newPapers: plan.papers.length - existingPapers, existingPapers, groups: plan.groups.length, newGroups: plan.groups.filter(group => !revisions.has(group.id)).length,
+      metadataReported: plan.papers.filter(paper => paper.metadataSourceUrl).length,
+      memberships, newMemberships, newAliases,
+    };
+    return { plan, source, receipt, revisions, pendingRelations };
+  }
+
+  private bibliographyAnchors(source: SourceVersion, titles: string[]) {
+    let extraction: ExtractionSummary | undefined;
+    const anchors = new Map<string, string>();
+    return (pointer: string, quote: string, entry: number) => {
+      if (!extraction) {
+        const blocks: ExtractionBlock[] = [];
+        for (let index = 0; index < titles.length; index += 3)
+          blocks.push({ id: `entries-${index}`, text: titles.slice(index, index + 3).join('\n'), locator: { kind: 'json', pointer: '/entries' } });
+        extraction = this.saveExtraction(source, {
+          method: 'bibliography-manifest', methodVersion: '1', status: 'partial',
+          warnings: ['The bibliography title index is partial. The archived JSON contains the complete submitted metadata.'], blocks,
+        }, 'reported', !source.extraction);
+        this.db.prepare('INSERT INTO bibliography_extractions VALUES(?)').run(extraction.id);
+      }
+      const stored = anchors.get(pointer);
+      if (stored) return stored;
+      const id = this.saveAnchor(extraction, `entries-${entry - entry % 3}`, { kind: 'json', pointer }, quote);
+      anchors.set(pointer, id);
+      return id;
+    };
   }
   private page(id: string, revision?: number): WikiPage {
     const row = revision === undefined ? this.one('SELECT p.data FROM pages p JOIN page_heads h ON p.id=h.id AND p.revision=h.revision WHERE p.id=?', id) : this.one('SELECT data FROM pages WHERE id=? AND revision=?', id, revision);
@@ -614,7 +941,7 @@ export class KnowledgeRepository {
       if (extraction && extraction.sourceVersionId !== source.id) fail('INVALID_INPUT', 'Extraction belongs to a different source version.');
       source.extraction = extraction ? extractionPreview(extraction) : undefined;
       const blocks: ExtractionBlock[] = extraction ? JSON.parse(this.one('SELECT blocks FROM extractions WHERE id=?', extraction.id)!.blocks) : [];
-      const allAnchors = extraction ? this.all('SELECT data FROM anchors WHERE extraction_id=?', extraction.id).map(row => JSON.parse(row.data) as Anchor) : [];
+      const allAnchors = extraction ? this.all('SELECT data FROM anchors WHERE extraction_id=? ORDER BY rowid', extraction.id).map(row => JSON.parse(row.data) as Anchor) : [];
       const selected: ExtractionBlock[] = [], anchors: AnchorPreview[] = [], partialBlockIds: string[] = [];
       let diagnostics = extraction;
       const result = (): SourceDetail => ({ source, ...(diagnostics ? { extraction: diagnostics } : {}), blocks: selected, anchors, ...(partialBlockIds.length ? { partialBlockIds } : {}), offset: input.offset, hasMore: input.offset + selected.length < blocks.length });
@@ -714,6 +1041,7 @@ export class KnowledgeRepository {
     return this.readSnapshot(() => {
       const record = this.stored<ResearchRecord>('research', input.id);
       if (record.status === 'draft') this.assertResearchSources(record);
+      if (input.mode === 'passages') return this.researchPassages(record, input);
       const search = input.query ? new RegExp(input.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu') : undefined;
       const windows = input.windows ?? record.sources.map(({ number }, index) => {
         if (search) {
@@ -744,8 +1072,44 @@ export class KnowledgeRepository {
     });
   }
 
+  private researchPassages(record: ResearchRecord, input: ResearchEvidenceInput): ResearchEvidenceResult {
+    const terms = input.terms ?? (input.query && !input.windows ? [input.query] : undefined);
+    let passages: ResearchPassage[];
+    if (terms) {
+      const groups = record.sources.map((source, index) => {
+        const saved = this.one('SELECT blocks FROM extractions WHERE id=?', record.extractionIds[index]);
+        return findPassages(source.number, JSON.parse(saved!.blocks) as ExtractionBlock[], terms);
+      });
+      // Give the first match from each source priority over any second match.
+      passages = [0, 1].flatMap(index => groups.flatMap(group => group[index] ? [group[index]] : []));
+    } else {
+      const windows = input.windows ?? record.sources.map(source => ({ source: source.number, block: 1, offset: 0 }));
+      passages = windows.flatMap((window, index) => {
+        const { source, block } = window;
+        const item = this.researchBlock(record, source, block, ['windows', index]);
+        const passage = passageAt(source, block, record.sources[source - 1].blocks, item, window.offset ?? 0);
+        if (!passage && input.windows) throw new ResearchError('INVALID_INPUT', 'Select an offset with text in this evidence block.', ['windows', index, 'offset']);
+        return passage ? [passage] : [];
+      });
+    }
+    const considered = input.windows ? [...new Set(input.windows.map(window => window.source))] : record.sources.map(source => source.number);
+    const matched = new Set(passages.map(passage => passage.source));
+    const query = input.query ?? terms?.[0];
+    const related = query ? this.search(searchSchema.parse({ query, kinds: ['page'], limit: 5 })).hits.map(({ id, revision, title }) => ({ id, revision, title })) : [];
+    const result: Extract<ResearchEvidenceResult, { mode: 'passages' }> = {
+      id: record.id, mode: 'passages', related, missingSources: considered.filter(source => !matched.has(source)),
+      passages: passages.map(passage => ({ ...passage, ref: researchPassageKey(record.id, passage.ref) })),
+    };
+    while (result.passages.length && Buffer.byteLength(json(result)) > RESEARCH_LIMITS.passageBytes) {
+      result.passages.pop();
+      result.truncated = true;
+    }
+    return result;
+  }
+
   researchDraft(value: ResearchDraftInput, guard?: WriteGuard): ResearchDraftResult {
     const input = researchDraftSchema.parse(value);
+    if (input.action === 'list') return this.listResearch(input);
     if (input.action === 'read') return readResearchDraft(this.stored<ResearchRecord>('research', input.id), input.detail);
     return this.write(input.operationId, { kind: 'research.save', ...input }, guard, () => {
       const record = this.researchAtVersion(input.id, input.version);
@@ -757,7 +1121,7 @@ export class KnowledgeRepository {
         if (cached) return cached;
         const [source, block] = ref.split(':').map(Number);
         const item = this.researchBlock(record, source, block, path);
-        const row = this.one("SELECT data FROM anchors WHERE extraction_id=? AND json_extract(data,'$.blockId')=?", record.extractionIds[source - 1], item.id);
+        const row = this.one("SELECT data FROM anchors WHERE extraction_id=? AND json_extract(data,'$.blockId')=? ORDER BY rowid LIMIT 1", record.extractionIds[source - 1], item.id);
         if (!row) throw new ResearchError('INTEGRITY', 'The saved extraction has no anchor for this block.', path);
         const anchor: Anchor = JSON.parse(row.data);
         anchors.set(ref, anchor);
@@ -769,6 +1133,26 @@ export class KnowledgeRepository {
       this.bump('research.updated', next.id, next.version);
       return researchReceipt(next);
     });
+  }
+
+  private listResearch(input: Extract<ResearchDraftInput, { action: 'list' }>): ResearchList {
+    const sourceIds = input.sourceIds ? [...new Set(input.sourceIds)] : undefined;
+    if (input.sourceIds && sourceIds!.length !== input.sourceIds.length)
+      throw new ResearchError('INVALID_INPUT', 'Select each source version once.', ['sourceIds']);
+    const filters = sourceIds ? `WHERE json_array_length(data,'$.sources')=? AND NOT EXISTS (
+      SELECT 1 FROM json_each(?) AS picked WHERE NOT EXISTS (
+        SELECT 1 FROM json_each(research.data,'$.sources') AS saved WHERE json_extract(saved.value,'$.id')=picked.value
+      )
+    )` : '';
+    const rows = this.all(`SELECT id, json_extract(data,'$.version') AS version, json_extract(data,'$.status') AS status,
+      json_extract(data,'$.sources') AS sources FROM research ${filters} ORDER BY rowid DESC LIMIT ? OFFSET ?`,
+    ...(sourceIds ? [sourceIds.length, json(sourceIds)] : []), input.limit + 1, input.offset);
+    const items = rows.slice(0, input.limit).map(row => ({
+      id: String(row.id), version: Number(row.version), status: row.status as ResearchList['items'][number]['status'],
+      sources: (JSON.parse(row.sources) as ResearchScope['sources']).map(({ id, title }) => ({ id, title: safePrefix(title, 120) })),
+      target: { kind: 'research' as const, id: String(row.id), version: Number(row.version) },
+    }));
+    return { status: 'list', items, offset: input.offset, hasMore: rows.length > input.limit };
   }
 
   researchPublish(value: ResearchPublishInput, guard?: WriteGuard): ResearchReceipt {
@@ -850,7 +1234,7 @@ export class KnowledgeRepository {
       return candidate;
     });
   }
-  private validatePayload(payload: Candidate['payload']) {
+  private validatePayload(payload: WritePayload) {
     const ids = new Set<string>();
     for (const mutation of payload.pages) {
       if (ids.has(mutation.id)) fail('INVALID_INPUT', 'A batch cannot update a page twice.');
@@ -909,7 +1293,7 @@ export class KnowledgeRepository {
       return { candidateId: candidate.id, status: 'committed', pages, revision };
     });
   }
-  private commitPayload(payload: Candidate['payload']): PageSummary[] {
+  private commitPayload(payload: WritePayload): PageSummary[] {
     const pages = payload.pages.map(mutation => {
       const category = mutation.category ?? (mutation.expectedRevision ? this.page(mutation.id).category : 'other') ?? 'other';
       const page: WikiPage = { id: mutation.id, revision: mutation.expectedRevision + 1, title: mutation.title, markdown: mutation.markdown, tags: mutation.tags, citationIds: mutation.citationIds, category, updatedAt: now() };
@@ -917,7 +1301,7 @@ export class KnowledgeRepository {
       return summary(page);
     });
     for (const relation of payload.relations) {
-      const id = hashBytes(json([relation.from, relation.to, relation.kind]));
+      const id = relationId(relation.from, relation.to, relation.kind);
       const edge: GraphEdge = { id, ...relation };
       this.db.prepare('INSERT INTO relations VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(id, json(edge));
     }
@@ -1129,7 +1513,7 @@ export class KnowledgeRepository {
         return existing;
       }
       const refs = input.sourceRefs ?? this.all(`SELECT e.source_id,e.id FROM extractions e JOIN active_source_versions s ON s.id=e.source_id
-        WHERE e.rowid=(SELECT max(latest.rowid) FROM extractions latest WHERE latest.source_id=e.source_id)
+        WHERE e.id=(${CURRENT_EXTRACTION.replace('?', 's.id')})
         AND json_extract(e.data,'$.blockCount')>0 AND json_extract(e.data,'$.status') IN ('complete','partial')
         AND NOT EXISTS(SELECT 1 FROM organization_receipts r WHERE r.source_id=e.source_id AND r.extraction_id=e.id)
         ORDER BY e.rowid LIMIT 10`).map(row => ({ sourceVersionId: String(row.source_id), extractionId: String(row.id) }));
@@ -1196,7 +1580,7 @@ export class KnowledgeRepository {
   }
   changes(value: ChangesInput): ChangesResult {
     const input = changesSchema.parse(value);
-    const rows = this.all('SELECT * FROM changes WHERE sequence>? ORDER BY sequence LIMIT ?', input.afterSequence, input.limit + 1);
+    const rows = input.limit === 0 ? [] : this.all('SELECT * FROM changes WHERE sequence>? ORDER BY sequence LIMIT ?', input.afterSequence, input.limit + 1);
     const operation = input.operationId ? this.one('SELECT result FROM operations WHERE id=?', input.operationId) : undefined;
     const result: ChangesResult = { changes: rows.slice(0, input.limit).map(r => ({ sequence: Number(r.sequence), kind: r.kind, entityId: r.entity_id, revision: Number(r.revision), createdAt: r.created_at })), hasMore: rows.length > input.limit, ...(input.operationId ? { operation: { id: input.operationId, found: Boolean(operation), ...(operation ? { result: operationPreview(JSON.parse(operation.result)) } : {}) } } : {}) };
     // Preserve an exact operation receipt first; change history can be fetched

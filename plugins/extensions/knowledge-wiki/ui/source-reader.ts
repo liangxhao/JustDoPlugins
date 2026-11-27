@@ -1,6 +1,7 @@
 import type { Locator } from '../contracts';
 import { icon } from './icons';
 import type { Message } from './i18n';
+import { markdownBudget, markdownContent } from './markdown';
 
 export interface SourceReadingState { key: string; page: number }
 export interface SourcePart { label: string; excerpt?: string; locator?: Locator; partial?: boolean }
@@ -12,12 +13,16 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 };
 
-/** Extracted evidence stays plain text; presentation never guesses Markdown or rewrites it. */
-function textContent(part: SourcePart) {
-  const body = el('div', 'source-page-text');
-  for (const paragraph of (part.excerpt ?? '').split(/\n[\t ]*\n+/)) {
-    if (paragraph.trim()) body.append(el('p', undefined, paragraph));
+function sourceBody(part: SourcePart, budget: ReturnType<typeof markdownBudget>) {
+  const value = part.excerpt ?? '';
+  // A cell or JSON value is a literal datum. Prose accepts Markdown within its own locator.
+  if (part.locator?.kind === 'table' || part.locator?.kind === 'json') {
+    const body = el('div', 'source-page-text');
+    body.append(el('p', undefined, value));
+    return body;
   }
+  const body = markdownContent(value, { preserveSoftBreaks: true, preserveListNumbers: true }, budget);
+  body.classList.add('source-page-text');
   return body;
 }
 
@@ -26,11 +31,12 @@ export function sourceReader(parts: SourcePart[], t: Translate, state: SourceRea
   reader.setAttribute('aria-label', t('parsedContent'));
   const pdf = parts.length > 0 && parts.every(part => part.locator?.kind === 'pdf');
   if (!pdf) {
+    const budget = markdownBudget();
     for (const part of parts) {
       const block = el('section', 'source-text-block');
       const label = el('h3', 'source-part-label', part.label);
       if (part.partial) label.append(el('span', 'badge', t('excerpt')));
-      block.append(label, textContent(part));
+      block.append(label, sourceBody(part, budget));
       reader.append(block);
     }
     if (!parts.length) reader.append(el('p', 'meta', t('noBody')));
@@ -78,7 +84,8 @@ export function sourceReader(parts: SourcePart[], t: Translate, state: SourceRea
     const blocks = pages.get(state.page)!;
     excerpt.hidden = !blocks.some(part => part.partial);
     sheet.setAttribute('aria-label', label(state.page));
-    sheet.replaceChildren(...blocks.map(textContent));
+    const budget = markdownBudget();
+    sheet.replaceChildren(...blocks.map(part => sourceBody(part, budget)));
   }
   render(); reader.append(toolbar, sheet);
   return reader;

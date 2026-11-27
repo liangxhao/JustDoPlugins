@@ -41,7 +41,7 @@ export class CatalogTree {
   private readonly breadcrumb = make('nav', 'catalog-breadcrumb');
   private readonly groupRows = make('div', 'catalog-group-rows');
   private readonly status = make('p', 'meta');
-  private readonly retry = button('action', () => this.refresh());
+  private readonly retry = button('action wiki-catalog-retry', () => this.refresh(), 'refresh');
   private readonly pager = make('nav', 'collection-pager catalog-folder-pager');
   private readonly range = make('span', 'meta');
   private readonly back = button('tool', () => {
@@ -92,7 +92,20 @@ export class CatalogTree {
   }
 
   refresh(): void {
-    void this.load(this.offset, this.previous);
+    if (this.state !== 'loading') void this.load(this.offset, this.previous);
+  }
+
+  seedEmpty(): void {
+    this.epoch++;
+    this.offset = 0;
+    this.previous = [];
+    this.category = undefined;
+    const empty = { items: [], total: 0, offset: 0, hasMore: false };
+    this.value = this.options.kind === 'page'
+      ? { ...empty, kind: 'page', groupBy: 'category' }
+      : { ...empty, kind: 'source', groupBy: 'folder' };
+    this.state = 'ready';
+    this.drawGroups();
   }
 
   invalidate(): void {
@@ -113,7 +126,7 @@ export class CatalogTree {
   update(translated = false): void {
     if (translated) {
       const t = this.options.t;
-      this.retry.textContent = t('catalogRetryGroups');
+      this.retry.replaceChildren(icon('refresh'), t('catalogRetryGroups'));
       this.breadcrumb.setAttribute('aria-label', t('catalogFolders'));
       this.pager.setAttribute('aria-label', t('catalogFolderPagination'));
       this.back.setAttribute('aria-label', t('previousPage'));

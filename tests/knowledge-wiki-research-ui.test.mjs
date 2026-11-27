@@ -79,7 +79,7 @@ test('knowledge-wiki: a scoped paper graph exposes evidence and verifies an unkn
     await graph.click({ position: edgePoint });
     assert.equal(await relation.evaluate(node => node.open), true, 'Clicking an actual edge must reveal its evidence.');
     assert.deepEqual(await relation.locator('blockquote').allTextContents(), [firstQuote, secondQuote]);
-    assert.deepEqual(await relation.locator('.research-evidence .meta').allTextContents(), ['Indexing paper · 行 1–1', 'Caching paper · 行 1–1']);
+    assert.deepEqual(await relation.locator('.research-evidence .meta').allTextContents(), ['Indexing paper · 第 1 行', 'Caching paper · 第 1 行']);
     assert.equal(await frame.locator('[data-app-content]').evaluate(node => node.scrollWidth <= node.clientWidth), true);
     await page.setViewportSize({ width: 1080, height: 760 });
     assert.equal(await relation.evaluate(node => node.open), true);
@@ -139,6 +139,78 @@ test('knowledge-wiki: an unresolved graph publication still allows another scope
     assert.equal(await panel.locator('.graph-node[aria-label="初次评审"]').count(), 0);
     assert.equal(await publish.isDisabled(), true);
     assert.deepEqual(await page.evaluate(() => globalThis.calls.filter(name => ['research_publish', 'knowledge_changes'].includes(name))), ['research_publish', 'knowledge_changes']);
+    assert.deepEqual(fixture.errors, []);
+    assert.deepEqual(fixture.requests, []);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('knowledge-wiki: research history reopens exact saved results and historical cards avoid live tools', { timeout: 90000 }, async () => {
+  const fixture = await openKnowledgeFixture();
+  try {
+    const { client, page, frame } = fixture;
+    const call = (name, args) => knowledgeCall(client, name, args);
+    const write = (name, args) => call(name, { ...args, operationId: randomUUID() });
+    const papers = new Map();
+    for (let index = 0; index < 7; index++) {
+      const title = `Paper source ${index}`, nodeTitle = `Evidence topic ${index}`;
+      const quote = `Synthetic evidence number ${index}.`;
+      const source = (await write('source_import', { title, name: `${title}.txt`, mimeType: 'text/plain', text: quote })).data;
+      await write('source_extract', { action: 'run', sourceVersionId: source.id });
+      const start = (await write('research_start', { sourceIds: [source.id] })).data;
+      const nodes = [{ key: 'paper', kind: 'paper', title: nodeTitle, claims: [{ text: quote, evidence: [{ ref: '1:1', quote }] }] }];
+      const draft = (await write('research_draft', { action: 'save', id: start.id, version: start.version, nodes })).data;
+      papers.set(start.id, { title, nodeTitle, draft });
+    }
+    const firstDraft = papers.values().next().value.draft;
+    const published = (await write('research_publish', { id: firstDraft.id, version: firstDraft.version })).data;
+    const firstPage = (await call('research_draft', { action: 'list', limit: 6 })).data;
+    assert.equal(firstPage.items.length, 6);
+    assert.equal(firstPage.hasMore, true);
+    const lastPage = (await call('research_draft', { action: 'list', offset: firstPage.items.length, limit: 6 })).data;
+    assert.equal(lastPage.items.length, 1);
+    const lastItem = lastPage.items[0], lastPaper = papers.get(lastItem.id);
+
+    const overview = await call('open_knowledge', {});
+    await page.evaluate(result => globalThis.sendResult({ content: [], structuredContent: result }), overview);
+    const toolbar = frame.locator('[data-app-toolbar]');
+    await toolbar.getByRole('button', { name: '更多', exact: true }).click();
+    await frame.getByRole('button', { name: '研究记录', exact: true }).click();
+    const history = frame.getByRole('dialog', { name: '研究记录', exact: true });
+    await history.getByRole('button', { name: '下一页', exact: true }).click();
+    assert.equal(await history.getByRole('button', { name: '下一页', exact: true }).count(), 0);
+    await history.getByRole('button', { name: new RegExp(lastPaper.title) }).click();
+    const panel = frame.locator('.research-graph');
+    await panel.locator(`.graph-node[aria-label="${lastPaper.nodeTitle}"]`).waitFor();
+    assert.equal(await panel.getAttribute('data-status'), lastItem.status);
+    assert.equal(await history.count(), 0);
+    assert.equal(await page.evaluate(() => globalThis.calls.includes('knowledge_view')), false, 'Opening a stored research scope needs only its exact App read.');
+
+    const held = fixture.holdNextResponse('research_draft', undefined);
+    await toolbar.getByRole('button', { name: '全部知识', exact: true }).click();
+    await toolbar.getByRole('button', { name: '更多', exact: true }).click();
+    await frame.getByRole('button', { name: '研究记录', exact: true }).click();
+    await held.captured;
+    const otherLibrary = await fixture.alternateLibrary();
+    const otherOverview = await knowledgeCall(otherLibrary.client, 'open_knowledge', {});
+    otherLibrary.activate();
+    await page.evaluate(result => globalThis.sendResult({ content: [], structuredContent: result }), otherOverview);
+    await history.waitFor({ state: 'hidden' });
+    const drained = page.waitForResponse(response => response.url().endsWith('/tool') && response.request().postDataJSON()?.name === 'research_draft');
+    held.release();
+    await drained;
+    assert.equal(await frame.locator('#history-heading + .list').count(), 0, 'A reply for the previous library cannot populate the closed dialog.');
+
+    const pastCard = await call('knowledge_view', { target: published.target });
+    const callsBefore = await page.evaluate(() => globalThis.calls.length);
+    await page.evaluate(result => {
+      globalThis.updateContext({ 'ui/view-read-only': true });
+      return globalThis.sendResult({ content: [], structuredContent: result });
+    }, pastCard);
+    await frame.getByText(/更多 → 研究记录/).waitFor();
+    assert.equal(await frame.getByRole('button', { name: '发布论文图谱', exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => globalThis.calls.length), callsBefore);
     assert.deepEqual(fixture.errors, []);
     assert.deepEqual(fixture.requests, []);
   } finally {

@@ -134,6 +134,53 @@ test('native knowledge import: real public SDK reads authorized bytes and shares
   } finally { await f.close(); }
 });
 
+test('native knowledge import binds requested library and refuses credentials in source URLs', async () => {
+  const f = await fixture();
+  try {
+    const repo = f.inspect();
+    const { id: libraryId } = repo.library();
+    repo.close();
+    const rejectedOperation = randomUUID();
+    const wrongLibrary = await f.run({ libraryId: randomUUID(), operationId: rejectedOperation });
+    assert.equal(wrongLibrary.details.error.code, 'CONFLICT');
+    assert.equal(wrongLibrary.details.state, 'rejected');
+
+    const credentialUrl = await f.run({ libraryId, url: 'https://synthetic-user:synthetic-password@example.invalid/paper' });
+    assert.equal(credentialUrl.details.error.code, 'INVALID_INPUT');
+    assert.ok(!JSON.stringify(credentialUrl).includes('synthetic-password'));
+    const archived = await f.run({ libraryId, url: 'https://example.invalid/paper' });
+    assert.equal(archived.details.library.id, libraryId);
+    const check = f.inspect();
+    try {
+      assert.equal(check.overview().totals.sources, 1);
+      assert.equal(check.changes({ operationId: rejectedOperation, afterSequence: 0, limit: 20 }).operation.found, false);
+    } finally { check.close(); }
+  } finally { await f.close(); }
+});
+
+test('native knowledge import: a concurrent extraction cannot be replaced by an older prepared run', async () => {
+  const f = await fixture();
+  try {
+    const archived = (await f.run()).details;
+    const libraryId = archived.library.id;
+    const sourceVersionId = archived.data.id;
+    const original = f.inspect(), concurrent = f.inspect();
+    try {
+      const run = { libraryId, sourceVersionId, operationId: randomUUID(), action: 'run' };
+      const preparation = original.prepareExtraction(run);
+      assert.equal(preparation.source.extraction, undefined);
+      const newer = concurrent.extract({
+        libraryId, sourceVersionId, operationId: randomUUID(), action: 'attach', expectedExtractionId: null,
+        extraction: { method: 'synthetic', methodVersion: '1', status: 'partial', blocks: [{ id: 't1', text: 'A newer evidence block.', locator: { kind: 'text', startLine: 1, endLine: 1 } }] },
+      });
+      assert.throws(() => original.extract(run, undefined, { expectedExtractionId: null, sourceHash: preparation.source.sha256 }), { code: 'CONFLICT' });
+      assert.throws(() => original.extract({ ...run, expectedExtractionId: null }, undefined, { sourceHash: preparation.source.sha256 }), { code: 'CONFLICT' });
+      assert.equal(original.source(sourceVersionId).extraction.id, newer.extraction.id);
+      assert.equal(original.changes({ operationId: run.operationId, afterSequence: 0, limit: 20 }).operation.found, false);
+    } finally { original.close(); concurrent.close(); }
+  } finally { await f.close(); }
+});
+
 test('native knowledge import uses matching SDK and MCP directories without treating MCP ownership as authority', async () => {
   const f = await fixture();
   try {

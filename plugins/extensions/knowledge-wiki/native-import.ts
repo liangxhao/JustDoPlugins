@@ -19,6 +19,7 @@ export const KNOWLEDGE_SOURCE_FILE_TOOL = 'knowledge_source_file';
 const SERVER = 'knowledge-wiki';
 const schema = z.object({
   operationId: operationIdSchema,
+  libraryId: sourceImportSchema.shape.libraryId,
   path: z.string().min(1).max(2048),
   sourceId: sourceImportSchema.shape.sourceId,
   deduplicate: sourceImportSchema.shape.deduplicate,
@@ -115,7 +116,7 @@ function createDownloadTool(api: OpenClawPluginApi, context: Context): AnyAgentT
   return {
     name: KNOWLEDGE_DOWNLOAD_TOOL,
     label: 'Import downloaded knowledge source',
-    description: 'Archive one already downloaded file from the current authorized local workspace into Knowledge Wiki. Supply a normalized relative path and operationId; bytes stay outside model context. Set deduplicate to reuse a matching name, MIME type, SHA-256 and archive folder. Use the returned source version as the actual archived identity. A sourceId update keeps its existing folder. Does not fetch URLs or extract the document. Query knowledge_changes after an uncertain result before another import.',
+    description: 'Archive one already downloaded file from the authorized local workspace. Supply the confirmed relative path, expected libraryId and operationId; bytes stay outside model context. Set deduplicate to reuse a matching name, MIME type, SHA-256 and folder. A sourceId update keeps its folder. Does not fetch URLs or extract documents. Resolve an uncertain result with knowledge_changes.',
     parameters: z.toJSONSchema(schema, { target: 'draft-7' }) as AnyAgentTool['parameters'],
     async execute(_toolCallId, value, signal) {
       let repository: KnowledgeRepository | undefined;
@@ -155,10 +156,13 @@ function createDownloadTool(api: OpenClawPluginApi, context: Context): AnyAgentT
         assertFileCurrent();
         context.assertInputCommitAllowed?.();
         repository = new KnowledgeRepository(dataDirectory);
+        if (input.libraryId && repository.library().id !== input.libraryId)
+          throw new KnowledgeError('CONFLICT', 'The requested library is no longer active. Reopen it before writing.');
         assertFileCurrent();
         const name = path.basename(relative);
         const request = {
           operationId: input.operationId,
+          ...(input.libraryId ? { libraryId: input.libraryId } : {}),
           ...(input.sourceId ? { sourceId: input.sourceId } : {}),
           ...(input.deduplicate === undefined ? {} : { deduplicate: input.deduplicate }),
           ...(input.folder === undefined ? {} : { folder: input.folder }),

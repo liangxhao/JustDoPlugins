@@ -81,7 +81,7 @@ test('knowledge MCP: real discovery publishes explicit UI and keeps ordinary rea
     const { tools } = await client.listTools();
     const modelNames = tools.filter(tool => (tool._meta?.ui?.visibility ?? ['model', 'app']).includes('model')).map(tool => tool.name).sort();
     assert.deepEqual(modelNames, [
-      'evidence_pack', 'knowledge_catalog_update', 'knowledge_changes', 'knowledge_delete', 'knowledge_export', 'knowledge_graph', 'knowledge_health', 'knowledge_list',
+      'evidence_pack', 'knowledge_bibliography', 'knowledge_catalog_update', 'knowledge_changes', 'knowledge_delete', 'knowledge_export', 'knowledge_graph', 'knowledge_health', 'knowledge_list',
       'knowledge_policy', 'knowledge_read', 'knowledge_rename', 'knowledge_search', 'knowledge_view', 'organization_batch',
       'research_draft', 'research_evidence', 'research_publish', 'research_start',
       'source_extract', 'source_import', 'wiki_apply', 'wiki_commit',
@@ -411,6 +411,47 @@ test('knowledge MCP: offline PDF text enters the real source queue with physical
     const recognized = await call(client, 'source_extract', { operationId: operation('pdf_sniffed'), sourceVersionId: unknown.data.id });
     assert.equal(recognized.data.extraction.method, 'pdfjs');
     assert.equal(recognized.data.extraction.status, 'complete');
+  } finally { await env.close(); }
+});
+
+test('knowledge MCP: bound imports and extraction reuse preserve exact saved receipts', async () => {
+  const env = await fixture();
+  try {
+    const client = await env.connect();
+    const initial = await call(client, 'knowledge_read', { kind: 'library' });
+    const libraryId = initial.library.id;
+    const pdf = knowledgeSources().find(source => source.mimeType === 'application/pdf');
+    const original = { title: pdf.title, name: pdf.name, mimeType: pdf.mimeType, base64: pdf.bytes.toString('base64') };
+    const foreignLibraryId = randomUUID();
+    const denied = await client.callTool({ name: 'source_import', arguments: { ...original, operationId: operation('wrong_library'), libraryId: foreignLibraryId } });
+    assert.equal(denied.structuredContent.error.code, 'CONFLICT');
+    const privateUrl = await client.callTool({ name: 'source_import', arguments: { ...original, operationId: operation('private_url'), libraryId, url: 'https://synthetic-user:synthetic-password@example.invalid/paper' } });
+    assert.equal(privateUrl.structuredContent.error.code, 'INVALID_INPUT');
+    assert.ok(!JSON.stringify(privateUrl).includes('synthetic-password'));
+    assert.equal((await call(client, 'knowledge_read', { kind: 'library' })).data.totals.sources, 0);
+
+    const archived = (await call(client, 'source_import', { ...original, libraryId, operationId: operation('archive') })).data;
+    const sourceVersionId = archived.id;
+    const base = { sourceVersionId, action: 'run' };
+    const wrongScope = await client.callTool({ name: 'source_extract', arguments: { ...base, libraryId: foreignLibraryId, operationId: operation('wrong_extraction_scope') } });
+    assert.equal(wrongScope.structuredContent.error.code, 'CONFLICT');
+    const firstInput = { ...base, expectedExtractionId: null, operationId: operation('first_pdf') };
+    const first = await call(client, 'source_extract', firstInput);
+    assert.equal(first.data.extraction.status, 'complete');
+
+    const reuseInput = { ...base, libraryId, reuse: true, operationId: operation('reuse_pdf') };
+    const reused = await call(client, 'source_extract', reuseInput);
+    assert.equal(reused.data.reused, true);
+    assert.deepEqual(reused.data.extraction, first.data.extraction);
+    assert.equal(reused.library.changeSequence, first.library.changeSequence);
+    const reprocess = await call(client, 'source_extract', { ...base, libraryId, expectedExtractionId: first.data.extraction.id, operationId: operation('rerun_pdf') });
+    assert.notEqual(reprocess.data.extraction.id, first.data.extraction.id);
+    assert.equal(reprocess.library.changeSequence, first.library.changeSequence + 1);
+    const stale = await client.callTool({ name: 'source_extract', arguments: { ...base, libraryId, expectedExtractionId: first.data.extraction.id, reuse: true, operationId: operation('stale_pdf') } });
+    assert.equal(stale.structuredContent.error.code, 'CONFLICT');
+    assert.deepEqual((await call(client, 'source_extract', firstInput)).data, first.data);
+    assert.deepEqual((await call(client, 'source_extract', reuseInput)).data, reused.data);
+    assert.deepEqual((await call(client, 'knowledge_changes', { operationId: reuseInput.operationId })).data.operation.result, reused.data);
   } finally { await env.close(); }
 });
 

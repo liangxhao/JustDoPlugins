@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
 import { changePayloadSchema, type Anchor, type Candidate, type Locator } from '../contracts';
+import { hashBytes } from './objects';
 import {
   RESEARCH_LIMITS, ResearchError, type ResearchDraftInput, type ResearchDraftResult, type ResearchEvidence,
-  type ResearchGraph, type ResearchReceipt, type ResearchScope,
+  type ResearchGraph, type ResearchReceipt, type ResearchReference, type ResearchScope,
 } from '../research-contracts';
 
 type Path = (string | number)[];
@@ -19,6 +20,7 @@ export type ResearchRecord = Omit<ResearchGraph, 'nodes' | 'relations' | 'missin
 };
 
 export const researchTitleKey = (title: string) => title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+export const researchPassageKey = (id: string, range: string) => `${range}~${hashBytes(`${id}:${range}`).slice(0, 8)}`;
 
 export function researchLocator(locator: Locator): Locator {
   if (locator.kind !== 'table') return locator;
@@ -55,7 +57,7 @@ export function readResearchDraft(record: ResearchRecord, request?: Extract<Rese
   const relations = record.relations.map(({ key, kind, from, to }) => ({ key, kind, from: keys.get(from)!, to: keys.get(to)! }));
   if (!request) return { ...receipt, outline: { nodes, relations } };
 
-  const references = (items: Evidence[]) => items.map(({ ref, quote }) => ({ ref, quote }));
+  const references = (items: Evidence[]) => items.map(({ ref, quote }) => ref.includes('@') ? ref : { ref, quote });
   if (request.kind === 'node') {
     const node = record.nodes.find(item => item.key === request.key);
     if (!node) throw new ResearchError('NOT_FOUND', 'The node key is absent from this draft.', ['detail', 'key']);
@@ -84,11 +86,26 @@ export function patchResearch(record: ResearchRecord, patch: DraftPatch, lookup:
   checkPatchKeys(nodes, removeNodes, 'nodes');
   checkPatchKeys(relations, removeRelations, 'relations');
 
-  const evidence = (items: { ref: string; quote: string }[], field: Path): Evidence[] => items.map((item, index) => {
+  const evidence = (items: ResearchReference[], field: Path): Evidence[] => items.map((item, index) => {
     const path = [...field, index];
-    const anchor = lookup(item.ref, [...path, 'ref']);
-    if (!anchor.quote.includes(item.quote)) throw new ResearchError('INVALID_INPUT', 'Use a verbatim short quote from the referenced evidence block.', [...path, 'quote']);
-    return { source: Number(item.ref.split(':')[0]), ref: item.ref, anchorId: anchor.id, quote: item.quote, locator: researchLocator(anchor.locator) };
+    const ref = typeof item === 'string' ? item : item.ref;
+    const [range] = ref.split('~');
+    const [block, span] = range.split('@');
+    if (typeof item === 'string' && researchPassageKey(record.id, range) !== ref)
+      throw new ResearchError('INVALID_INPUT', 'Use a passage reference returned for this research.', path);
+    const anchor = lookup(block, typeof item === 'string' ? path : [...path, 'ref']);
+    let quote: string;
+    if (typeof item === 'string') {
+      const [start, length] = span.split('+').map(Number);
+      const characters = [...anchor.quote];
+      quote = characters.slice(start, start + length).join('');
+      if (start + length > characters.length || !quote || quote !== quote.trim() || quote.length > 240)
+        throw new ResearchError('INVALID_INPUT', 'Use an exact passage reference from research_evidence.', path);
+    } else {
+      quote = item.quote;
+      if (!anchor.quote.includes(quote)) throw new ResearchError('INVALID_INPUT', 'Use a verbatim short quote from the referenced evidence block.', [...path, 'quote']);
+    }
+    return { source: Number(block.split(':')[0]), ref, anchorId: anchor.id, quote, locator: researchLocator(anchor.locator) };
   });
 
   const updatedNodes = new Map(record.nodes.map(node => [node.key, node]));

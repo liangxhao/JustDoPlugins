@@ -6,9 +6,10 @@ import './ui/workspace.css';
 import './ui/catalog-tree.css';
 import './ui/graph-explorer.css';
 import './ui/research-graph.css';
+import './ui/home.css';
 
 import { createAppContextPublisher, registerAppContextPreparation } from '../../../shared/app-context';
-import { applySharedHeader, createApp } from '../../../shared/app-presentation';
+import { applySharedHeader, createApp, isReadOnlyAppView } from '../../../shared/app-presentation';
 import { icon } from './ui/icons';
 import { categoryMessages, messages, type Locale, type Message } from './ui/i18n';
 import { z } from 'zod';
@@ -19,7 +20,7 @@ import { analyzeGraph, graphNodeType, type GraphAnalysis, type GraphType } from 
 import { GraphExplorer, type GraphColorMode } from './ui/graph-explorer';
 import { buildGraphResearchPrompt, type GraphResearchTarget } from './ui/graph-research';
 import { ResearchGraphView } from './ui/research-graph';
-import { researchDraftResultSchema, researchGraphSchema, researchPublishedSchema, researchReceiptSchema, type ResearchGraph } from './research-contracts';
+import { researchDraftResultSchema, researchGraphSchema, researchListSchema, researchPublishedSchema, researchReceiptSchema, type ResearchGraph } from './research-contracts';
 import { RenameDialog } from './ui/rename';
 import { PageEditor } from './ui/page-editor';
 import { WorkspaceShell } from './ui/workspace';
@@ -34,7 +35,7 @@ import { LibraryTools } from './ui/library-tools';
 import { UrlImportPanel } from './ui/url-import';
 import { ArchivedInlineImages } from './ui/archived-inline-images';
 import { ARCHIVED_IMAGE_MAX_BYTES, archivedImageMimeType } from './archived-image';
-import { originalPreview, RESOURCE_PREVIEW } from './source-preview';
+import { managedFileSchema, OPEN_MANAGED_FILE, originalPreview, PREPARE_MANAGED_FILE, RESOURCE_PREVIEW, safeOriginalFilename } from './source-preview';
 import { buildExtractionPrompt } from './extraction-prompt';
 import { sourceFormat } from './source-format';
 import { searchTerms } from './search-terms';
@@ -61,6 +62,7 @@ type ResearchTarget = Extract<InitialTarget, { kind: 'research' }>;
 let researchTarget: ResearchTarget | undefined;
 let researchData: ResearchGraph | undefined;
 let researchUnavailable = false;
+let lastReadOnlyContext = false;
 const researchPanel = new ResearchGraphView();
 let searchResult: SearchResult | undefined;
 let searchKind = '';
@@ -108,6 +110,8 @@ const graphState = createGraphState();
 let graphScope: { centerId: string; depth: 1 | 2 } | undefined;
 let graphBeforeFocus: { graph: KnowledgeGraph; x: number; y: number; zoom: number } | undefined;
 let writeBusy = false;
+let libraryReadToken: number | undefined;
+let overviewSequence: number | undefined;
 const uncertainOperations = new Map<string, string>();
 const pendingDeletions = new Map<string, { operationId: string; plan: DeletionSummary }>();
 const pendingCreations = new Map<string, { operationId: string; id: string; title: string; markdown: string }>();
@@ -166,7 +170,7 @@ const catalog = new WikiCatalog({
   groups: args => call('knowledge_groups', args),
   library: () => library?.id,
   t, locale: () => locale,
-  blocked: () => writeBusy,
+  blocked: () => writeBusy || isReadOnlyAppView(app),
   canWrite: () => Boolean(library) && !deletionBlocked(),
   choose: (kind, id) => void choose(kind, id),
   remove: (kind, id) => void openDelete(kind, id),
@@ -218,9 +222,9 @@ const urlImport = new UrlImportPanel({ app, library: () => library, locale: () =
 const renameDialog = new RenameDialog(t);
 const pageEditor = new PageEditor(t);
 
-async function call(name: string, args: Record<string, unknown>): Promise<KnowledgeResult> {
+async function call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<KnowledgeResult> {
   if (disposed) throw new Error('CLOSED');
-  const response = await app.callServerTool({ name, arguments: args });
+  const response = await app.callServerTool({ name, arguments: args }, signal ? { signal } : undefined);
   if (disposed) throw new Error('CLOSED');
   if (response.isError) {
     const failure = z.object({ state: z.enum(['rejected', 'unknown']), error: z.object({ message: z.string().max(1000), code: z.string().max(80).optional(), path: z.array(z.union([z.string(), z.number()])).optional() }) }).safeParse(response.structuredContent);
@@ -238,7 +242,7 @@ function acceptLibrary(value: LibraryRef) {
     pageEditor.resetLibrary(); historyDialog.close(); historyVersion++;
     organization.resetLibrary(); libraryTools.resetLibrary(); urlImport.resetLibrary();
     bodyLinks = undefined; manualAgentRequest?.dialog.close();
-    overview = undefined; graph = undefined; searchResult = undefined; selected = undefined;
+    overview = undefined; overviewSequence = undefined; graph = undefined; searchResult = undefined; selected = undefined;
     clearResearch();
     pageDetail = undefined; sourceData = undefined; candidateData = undefined; query = ''; searchInput.value = '';
     clearCandidateReview();
@@ -257,15 +261,32 @@ async function read<T>(name: string, args: Record<string, unknown>, schema: z.Zo
   if (owner && response.library.id !== owner && !(name === 'knowledge_read' && args.kind === 'library')) throw new BusinessError(t('error'));
   const value = schema.parse(response.data); acceptLibrary(response.library); return value;
 }
-async function runRead(work: (token: number) => Promise<void>) {
+function overviewTotal(value: Overview, kind: 'page' | 'source' | 'candidate') {
+  return value.totals[kind === 'page' ? 'pages' : kind === 'source' ? 'sources' : 'candidates'];
+}
+function adoptOverview(value: Overview) {
+  const sequence = library?.changeSequence;
+  if (overview && overviewSequence !== sequence) catalog.invalidate();
+  overview = value;
+  overviewSequence = sequence;
+  for (const kind of ['page', 'source', 'candidate'] as const) {
+    if (overviewTotal(value, kind) === 0) catalog.seedEmpty(kind);
+  }
+}
+async function runRead(work: (token: number) => Promise<void>, isLibraryRead = false) {
   if (disposed || writeBusy) return;
-  const token = ++generation; busy = true; feedback = ''; render();
+  const token = ++generation;
+  if (isLibraryRead) libraryReadToken = token;
+  busy = true; feedback = ''; feedbackError = false; render();
   try { await work(token); }
   catch (error) { if (token === generation && !disposed) setFeedback(error instanceof Error ? error.message : t('error'), true); }
-  finally { if (token === generation && !disposed) { busy = false; render(); } }
+  finally {
+    if (libraryReadToken === token) libraryReadToken = undefined;
+    if (token === generation && !disposed) { busy = false; render(); }
+  }
 }
 async function loadLibrary(deletion?: DeletionSummary) {
-  if (disposed || writeBusy) return;
+  if (disposed || writeBusy || libraryReadToken === generation || isReadOnlyAppView(app)) return;
   let deletionOwner = deletion ? library?.id : undefined;
   const refreshGraph = ++graphRequest;
   graphLoading = false;
@@ -279,7 +300,7 @@ async function loadLibrary(deletion?: DeletionSummary) {
       catch { if (token === generation && !disposed) setFeedback(t('unknown'), true); }
       if (token !== generation || disposed) return;
     } else if (pendingOperation) {
-      const checked = await call('knowledge_changes', { operationId: pendingOperation });
+      const checked = await call('knowledge_changes', { operationId: pendingOperation, limit: 0 });
       if (token !== generation || disposed) return;
       const state = z.object({ operation: z.object({ id: z.string(), found: z.boolean(), result: z.unknown().optional() }).optional() }).parse(checked.data);
       if (!state.operation?.found) { setFeedback(t('unknown'), true); return; }
@@ -304,10 +325,16 @@ async function loadLibrary(deletion?: DeletionSummary) {
       rememberUncertainOperation();
     }
     if (deletion) adoptDeletion(deletion);
-    const value = await read('knowledge_read', { kind: 'library' }, data.overview, token);
+    let value: Overview | undefined;
+    try { value = await read('knowledge_read', { kind: 'library' }, data.overview, token); }
+    catch (error) {
+      const rateLimited = error instanceof Error && /(?:^|:\s*)MCP App request rate limit reached$/i.test(error.message.trim());
+      throw new BusinessError(t(rateLimited ? 'libraryRateLimited' : 'libraryReadFailed'));
+    }
+    if (!value) return;
     if (deletionOwner !== library?.id) deletion = undefined;
     if (value) {
-      overview = value;
+      adoptOverview(value);
       if (graphScope && graphRequest === refreshGraph) {
         const scope = graphScope;
         try {
@@ -357,7 +384,7 @@ async function loadLibrary(deletion?: DeletionSummary) {
     if (token !== generation || disposed) return;
     if (!searchResult && (!fullReading || workspaceActive())) {
       const kind = workspaceActive() ? catalogKind : collectionKind();
-      if (kind) catalog.refresh(kind);
+      if (kind && (!workspaceActive() || catalogOpen) && overviewTotal(value, kind) > 0) catalog.refresh(kind);
     }
     if (value && tab === 'graph' && !fullReading && (!selected || selected.kind === 'candidate')) {
       const firstPage = value.pages[0];
@@ -368,7 +395,7 @@ async function loadLibrary(deletion?: DeletionSummary) {
     }
     if (deletion && token === generation) setFeedback(t('deletedItem'));
     if (discardedOwner && library?.id === discardedOwner && token === generation) setFeedback(t('candidateDiscarded'));
-  });
+  }, true);
 }
 function clearResearch() {
   researchTarget = undefined;
@@ -377,24 +404,25 @@ function clearResearch() {
   researchPanel.clear();
 }
 function exitResearch() {
-  if (writeBusy) return;
+  if (writeBusy || isReadOnlyAppView(app)) return;
   clearResearch();
   lastInitialKey = '';
   targetFocus = false;
   void loadLibrary();
 }
 async function loadResearchGraph(target: ResearchTarget, owner: string, token: number) {
+  if (isReadOnlyAppView(app)) return;
   let response: KnowledgeResult;
   try { response = await call('research_graph_read', { id: target.id, version: target.version }); }
   catch (error) {
-    if (token === generation && !disposed && researchTarget === target && library?.id === owner &&
+    if (token === generation && !disposed && researchTarget === target && library?.id === owner && !isReadOnlyAppView(app) &&
         error instanceof BusinessError && (error.code === 'CONFLICT' || error.code === 'NOT_FOUND')) {
       researchUnavailable = true;
       throw new BusinessError(t('researchUnavailable'), error.code, error.path);
     }
     throw error;
   }
-  if (disposed || token !== generation || researchTarget !== target || library?.id !== owner) return;
+  if (disposed || token !== generation || researchTarget !== target || library?.id !== owner || isReadOnlyAppView(app)) return;
   if (response.type !== 'research_graph' || response.library.id !== owner) throw new BusinessError(t('error'));
   const value = researchGraphSchema.parse(response.data);
   if (value.id !== target.id || value.version !== target.version || (researchData?.status === 'published' && value.status !== 'published'))
@@ -410,7 +438,7 @@ function checkedResearchPublication(value: unknown, target: ResearchTarget) {
   return receipt;
 }
 async function recoverResearchPublication(owner: string, pending: { operationId: string; target: ResearchTarget }, token: number) {
-  const response = await call('knowledge_changes', { operationId: pending.operationId });
+  const response = await call('knowledge_changes', { operationId: pending.operationId, limit: 0 });
   if (disposed || token !== generation || library?.id !== owner) return;
   const state = z.object({ operation: z.object({ id: idSchema, found: z.boolean(), result: z.unknown().optional() }).optional() }).parse(response.data);
   if (response.type !== 'changes' || response.library.id !== owner || !state.operation?.found || state.operation.id !== pending.operationId)
@@ -423,14 +451,14 @@ async function recoverResearchPublication(owner: string, pending: { operationId:
 }
 async function refreshResearch(latest = false) {
   const original = researchTarget, owner = library?.id;
-  if (!original || !owner) return;
+  if (!original || !owner || isReadOnlyAppView(app)) return;
   await runRead(async token => {
     let target = original;
     if (latest) {
       const response = await call('research_draft', { action: 'read', id: original.id });
-      if (disposed || token !== generation || researchTarget !== original || library?.id !== owner) return;
+      if (disposed || token !== generation || researchTarget !== original || library?.id !== owner || isReadOnlyAppView(app)) return;
       const receipt = researchDraftResultSchema.parse(response.data);
-      if (response.type !== 'research_draft' || response.library.id !== owner || receipt.id !== original.id ||
+      if (response.type !== 'research_draft' || response.library.id !== owner || receipt.status === 'list' || receipt.id !== original.id ||
           receipt.version < original.version || receipt.target.id !== original.id || receipt.target.version !== receipt.version)
         throw new BusinessError(t('error'));
       if (receipt.version !== original.version) { clearResearch(); researchTarget = target = receipt.target; }
@@ -459,7 +487,8 @@ async function refreshResearch(latest = false) {
 async function publishResearch() {
   const target = researchTarget, current = researchData, owner = library?.id;
   if (!target || !current?.nodes.length || current.status !== 'draft' || !owner || disposed || busy || writeBusy ||
-      researchUnavailable || current.missingSources.length || uncertainOperation() || organization.blocksWrites() || libraryTools.blocksWrites()) return;
+      researchUnavailable || current.missingSources.length || uncertainOperation() || organization.blocksWrites() ||
+      libraryTools.blocksWrites() || isReadOnlyAppView(app)) return;
   const token = ++generation, operationId = crypto.randomUUID();
   writeBusy = busy = true; feedback = ''; render();
   let committed = false;
@@ -490,6 +519,16 @@ async function publishResearch() {
     if (!disposed && token === generation) { writeBusy = busy = false; render(); }
   }
 }
+async function activateResearch(target: ResearchTarget) {
+  if (researchTarget?.id !== target.id || researchTarget.version !== target.version) clearResearch();
+  researchTarget = target;
+  targetFocus = true;
+  selected = undefined; pageDetail = undefined; sourceData = undefined; candidateData = undefined;
+  clearCandidateReview(); searchResult = undefined; searchOpen = false; fullReading = false; tab = 'graph';
+  graphScope = undefined; graphBeforeFocus = undefined;
+  if (isReadOnlyAppView(app)) render();
+  else await refreshResearch();
+}
 async function searchKnowledge(offset = 0) {
   const requestedQuery = query.trim();
   if (requestedQuery !== searchResult?.query) offset = 0;
@@ -504,12 +543,11 @@ async function searchKnowledge(offset = 0) {
 function collectionKind() { return tab === 'pages' ? 'page' : tab === 'sources' ? 'source' : tab === 'candidates' ? 'candidate' : undefined; }
 function canShowWorkspace() { return tab === 'graph' && Boolean(library) && !targetFocus && !searchResult; }
 function workspaceActive() { return workspace.mode !== 'compact' && canShowWorkspace(); }
-async function loadLinks(pageId: string, token: number, append = false) {
-  const offset = append && pageLinks ? pageLinks.offset + pageLinks.items.length : 0;
+async function loadLinks(pageId: string, token: number, offset = 0) {
   const value = await read('knowledge_links', { pageId, direction: 'both', offset, limit: 20 }, data.links, token);
   if (!value || token !== generation) return;
-  if (value.page.id !== pageId) throw new BusinessError(t('error'));
-  pageLinks = append && pageLinks?.page.id === pageId ? { ...value, offset: pageLinks.offset, items: [...pageLinks.items, ...value.items] } : value;
+  if (value.page.id !== pageId || value.offset !== offset) throw new BusinessError(t('error'));
+  pageLinks = value;
 }
 async function loadBodyLinks(page: PageDetail['page'], direction: KnowledgeLinksInput['direction'] = 'both', append = false) {
   const owner = library;
@@ -562,7 +600,7 @@ async function focusGraph(depth: 1 | 2 = 1, explicitCenter?: string) {
   const centerId = explicitCenter ?? (selected?.kind !== 'candidate' ? selected?.id : undefined);
   const previous = graph ?? overview?.graph;
   const owner = library?.id;
-  if (!centerId || !previous || !owner || writeBusy || disposed) return;
+  if (!centerId || !owner || writeBusy || disposed) return;
   const request = ++graphRequest;
   graphLoading = true;
   const camera = { x: graphState.x, y: graphState.y, zoom: graphState.zoom };
@@ -573,7 +611,7 @@ async function focusGraph(depth: 1 | 2 = 1, explicitCenter?: string) {
     if (result.library.id !== owner || result.type !== 'graph') throw new BusinessError(t('error'));
     const value = data.graph.parse(result.data);
     if (!value.nodes.some(node => node.id === centerId)) throw new BusinessError(t('error'));
-    if (!graphScope) graphBeforeFocus = { graph: previous, ...camera };
+    if (!graphScope && previous) graphBeforeFocus = { graph: previous, ...camera };
     if (!workspaceActive()) fullReading = false;
     graphScope = { centerId, depth }; graph = value; tab = 'graph'; searchResult = undefined;
     insightMarks = [];
@@ -588,19 +626,23 @@ function returnGraph() {
   graphRequest++; graphLoading = false;
   insightMarks = [];
   if (graphBeforeFocus) { graph = graphBeforeFocus.graph; graphState.x = graphBeforeFocus.x; graphState.y = graphBeforeFocus.y; graphState.zoom = graphBeforeFocus.zoom; }
+  else { graph = undefined; void loadLibrary(); }
   graphBeforeFocus = undefined; graphScope = undefined; render();
 }
-function currentLinksView() {
-  const section = el('section', 'current-links'); section.append(el('h3', undefined, t('currentLinks')), el('p', 'meta', t('linksCurrentOnly')));
-  if (!pageLinks?.items.length) section.append(el('p', 'meta', t('noLinks')));
-  for (const link of pageLinks?.items ?? []) {
+function currentLinksView(revision: number) {
+  const links = pageLinks;
+  if (!links || (!links.items.length && !links.offset)) return;
+  const section = el('section', 'current-links');
+  section.append(el('h3', undefined, t(links.page.revision === revision ? 'currentLinks' : 'latestLinks')));
+  for (const link of links.items) {
     const other = link.direction === 'in' ? link.from : link.to;
     const row = listRow(other.title, `${t(link.kind)} · ${t(link.direction === 'in' ? 'incoming' : 'outgoing')}`, 'pages', () => void choose('page', other.id, other.revision));
     section.append(row);
     if (link.anchorIds.length) {
       const evidence = el('details'); evidence.append(el('summary', 'meta', `${t('references')} · ${link.anchorIds.length}`));
-      for (const id of link.anchorIds) {
-        const button = el('button', 'pill', id.slice(0, 8)); button.type = 'button'; button.title = id;
+      for (const [index, id] of link.anchorIds.entries()) {
+        const label = link.anchorIds.length === 1 ? t('openReference') : `${t('references')} ${index + 1}`;
+        const button = el('button', 'pill', label); button.type = 'button'; button.dataset.referenceId = id;
         button.addEventListener('click', () => void runRead(async token => {
           const anchor = await read('knowledge_read', { kind: 'anchor', id }, data.anchor, token);
           if (anchor) await choose('source', anchor.sourceVersionId, undefined, true, anchor.extractionId);
@@ -609,9 +651,16 @@ function currentLinksView() {
       section.append(evidence);
     }
   }
-  if (pageLinks?.hasMore) {
-    section.append(el('p', 'meta', t('moreResults')));
-    if (pageLinks.items.length < 200) section.append(action('loadMore', () => { const pageId = pageLinks!.page.id; void runRead(token => loadLinks(pageId, token, true)); }));
+  if (links.offset > 0 || links.hasMore) {
+    const controls = el('div', 'reader-actions');
+    const turnPage = (label: 'previousPage' | 'nextPage', offset: number) => {
+      const control = action(label, () => void runRead(token => loadLinks(links.page.id, token, offset)));
+      control.disabled = busy || writeBusy;
+      controls.append(control);
+    };
+    if (links.offset > 0) turnPage('previousPage', Math.max(0, links.offset - 20));
+    if (links.hasMore && links.items.length) turnPage('nextPage', links.offset + links.items.length);
+    section.append(controls);
   }
   return section;
 }
@@ -682,7 +731,11 @@ function locatorLabel(locator: Locator) {
     case 'docx': return `Word · ${locale === 'zh' ? `第 ${locator.paragraph} 段` : `Paragraph ${locator.paragraph}`}`;
     case 'slide': return `PPT · ${locator.slide}${locator.notes ? ` · ${locale === 'zh' ? '备注' : 'notes'}` : ''}`;
     case 'table': return `${locator.sheet} · ${locator.range}`;
-    case 'text': return `${locale === 'zh' ? '行' : 'Lines'} ${locator.startLine}–${locator.endLine}`;
+    case 'text': {
+      const single = locator.startLine === locator.endLine;
+      const range = single ? String(locator.startLine) : `${locator.startLine}–${locator.endLine}`;
+      return locale === 'zh' ? `第 ${range} 行` : `${single ? 'Line' : 'Lines'} ${range}`;
+    }
     case 'web': return `${locator.heading || (locale === 'zh' ? '网页' : 'Web')} · ¶${locator.paragraph}`;
     case 'json': return locator.pointer || '/';
     case 'unlocated': return locator.description;
@@ -864,9 +917,10 @@ async function importFiles(files: File[], folderSelected = false) {
     if (!library) {
       const current = await read('knowledge_read', { kind: 'library' }, data.overview, token);
       if (!current) return;
-      overview = current; graph = current.graph;
+      adoptOverview(current); graph = current.graph;
     }
     owner = library?.id;
+    if (!owner) return;
     for (const file of files) {
       if (disposed || token !== generation || importProgress.cancelled) break;
       importProgress.current = file.name; render();
@@ -874,7 +928,7 @@ async function importFiles(files: File[], folderSelected = false) {
       if (disposed || token !== generation || importProgress.cancelled) break;
       operationId = crypto.randomUUID();
       const folder = folders.get(file);
-      const imported = await call('source_import', { operationId, deduplicate: true, title: file.name.slice(0, 160) || 'Source', name: file.name.slice(0, 255), mimeType: file.type || 'application/octet-stream', base64, ...(folder ? { folder } : {}) });
+      const imported = await call('source_import', { operationId, libraryId: owner, deduplicate: true, title: file.name.slice(0, 160) || 'Source', name: file.name.slice(0, 255), mimeType: file.type || 'application/octet-stream', base64, ...(folder ? { folder } : {}), ...(hasSourceViewCapability(OPEN_MANAGED_FILE) ? { editable: true } : {}) });
       const archived = data.source.parse(imported.data);
       if (imported.library.id !== owner) throw new Error('LIBRARY_MISMATCH');
       operationId = undefined;
@@ -888,7 +942,7 @@ async function importFiles(files: File[], folderSelected = false) {
       if (!archived.extraction) {
         operationId = crypto.randomUUID();
         try {
-          const extracted = await call('source_extract', { operationId, sourceVersionId: archived.id, expectedExtractionId: null, action: 'run' });
+          const extracted = await call('source_extract', { operationId, libraryId: owner, sourceVersionId: archived.id, reuse: true, action: 'run' });
           z.object({ source: data.source, extraction: data.extraction }).parse(extracted.data);
           if (extracted.library.id !== owner) throw new Error('LIBRARY_MISMATCH');
           if (disposed || token !== generation) return;
@@ -907,7 +961,7 @@ async function importFiles(files: File[], folderSelected = false) {
     if (disposed || token !== generation) return;
     feedback = `${t(importProgress.cancelled ? 'importStopped' : 'importComplete')} · ${importProgress.completed}/${files.length}`;
     const latest = await read('knowledge_read', { kind: 'library' }, data.overview, token);
-    if (latest) { overview = latest; graph = latest.graph; }
+    if (latest) { adoptOverview(latest); graph = latest.graph; }
   } catch (error) {
     if (!disposed && token === generation) {
       // A transport or malformed response may follow a successful write; never replay it.
@@ -922,22 +976,43 @@ async function importFiles(files: File[], folderSelected = false) {
     }
   }
 }
-async function extractCurrentSource() {
-  const source = sourceData?.source;
-  if (!source || selected?.kind !== 'source' || writeBusy || uncertainOperation() || organization.blocksWrites() || libraryTools.blocksWrites()) return;
-  const token = ++generation, operationId = crypto.randomUUID(); writeBusy = true; busy = true; feedback = ''; render();
+async function extractCurrentSource(refresh: boolean) {
+  const source = sourceData?.source, owner = library?.id;
+  if (!owner || !source || selected?.kind !== 'source' || isReadOnlyAppView(app) || writeBusy || uncertainOperation() || organization.blocksWrites() || libraryTools.blocksWrites()) return;
+  const token = ++generation;
+  let operationId: string | undefined = crypto.randomUUID();
+  writeBusy = true; busy = true; feedback = ''; render();
   try {
-    const response = await call('source_extract', { operationId, sourceVersionId: source.id, expectedExtractionId: source.extraction?.id ?? null, action: 'run' });
-    z.object({ source: data.source, extraction: data.extraction }).parse(response.data);
+    const scope = { libraryId: owner, sourceVersionId: source.id, expectedExtractionId: source.extraction?.id ?? null };
+    let action = refresh ? 'refresh' : 'run';
+    let response: KnowledgeResult;
+    try {
+      response = await call('source_extract', { ...scope, operationId, action });
+    } catch (error) {
+      if (!refresh || !(error instanceof BusinessError) ||
+        error.code !== 'HISTORICAL_SOURCE' && (error.code !== 'NOT_FOUND' || source.editable)) throw error;
+      if (disposed || token !== generation) return;
+      operationId = crypto.randomUUID();
+      action = 'run';
+      response = await call('source_extract', { ...scope, operationId, action });
+    }
+    const { source: returned, extraction } = z.object({ source: data.source, extraction: data.extraction }).parse(response.data);
     if (disposed || token !== generation) return;
+    if (response.type !== 'extraction' || response.library.id !== owner || returned.sourceId !== source.sourceId ||
+      extraction.sourceVersionId !== returned.id || returned.extraction?.id !== extraction.id ||
+      (returned.id === source.id ? returned.revision !== source.revision : action !== 'refresh' || returned.revision !== source.revision + 1)) throw new Error('TARGET_MISMATCH');
+    operationId = undefined;
     acceptLibrary(response.library);
     catalog.invalidate();
-    const current = await read('knowledge_read', { kind: 'source', id: source.id }, data.sourceDetail, token);
-    if (current) { sourceData = current; selected = { kind: 'source', id: source.id }; }
+    if (returned.id !== source.id) sourceData = { source: returned, blocks: [], anchors: [], offset: 0, hasMore: false };
+    selected = { kind: 'source', id: returned.id };
+    const current = await read('knowledge_read', { kind: 'source', id: returned.id }, data.sourceDetail, token);
+    if (current && current.source.id === returned.id) sourceData = current;
   } catch (error) {
     if (!disposed && token === generation) {
       if (error instanceof BusinessError) setFeedback(error.message, true);
-      else { rememberUncertainOperation(operationId); setFeedback(t('unknown'), true); }
+      else if (operationId) { rememberUncertainOperation(operationId); setFeedback(t('unknown'), true); }
+      else setFeedback(t('error'), true);
     }
   } finally { if (!disposed && token === generation) { writeBusy = false; busy = false; render(); } }
 }
@@ -972,7 +1047,7 @@ function openRename(kind: 'source' | 'page' | 'library') {
       confirmed = true; acceptLibrary(response.library); setFeedback(t('renamed'));
       adoptRename(renamed);
       const latest = await read('knowledge_read', { kind: 'library' }, data.overview, token);
-      if (latest) { overview = latest; graph = latest.graph; }
+      if (latest) { adoptOverview(latest); graph = latest.graph; }
       if (kind === 'source' && selected?.id === target.id) {
         const detail = await read('knowledge_read', { kind: 'source', id: target.id, ...(selected.extractionId ? { extractionId: selected.extractionId } : {}) }, data.sourceDetail, token);
         if (detail) sourceData = detail;
@@ -991,7 +1066,7 @@ function openRename(kind: 'source' | 'page' | 'library') {
     const operationId = uncertainOperations.get(capturedLibrary.id);
     if (!operationId || library?.id !== capturedLibrary.id) return false;
     try {
-      const response = await call('knowledge_changes', { operationId });
+      const response = await call('knowledge_changes', { operationId, limit: 0 });
       const checked = z.object({ operation: z.object({ found: z.boolean(), result: z.unknown().optional() }) }).parse(response.data);
       if (!checked.operation.found || disposed || library?.id !== capturedLibrary.id || response.library.id !== capturedLibrary.id) return false;
       const renamed = data.renamed.parse(checked.operation.result);
@@ -1155,7 +1230,7 @@ function openPlacement(kind: 'page' | 'source') {
     const input = pending;
     if (!input || disposed || library?.id !== owner || uncertainOperations.get(owner) !== input.operationId) return false;
     try {
-      const response = await call('knowledge_changes', { operationId: input.operationId });
+      const response = await call('knowledge_changes', { operationId: input.operationId, limit: 0 });
       const checked = z.object({ operation: z.object({ id: z.string(), found: z.boolean(), result: z.unknown().optional() }) }).parse(response.data);
       if (!checked.operation.found || checked.operation.id !== input.operationId || response.type !== 'changes' || disposed || library?.id !== owner || response.library.id !== owner || uncertainOperations.get(owner) !== input.operationId) return false;
       const result = data.catalogUpdated.parse(checked.operation.result);
@@ -1215,7 +1290,7 @@ function editArticle(creating: boolean) {
       if (disposed || token !== generation || library?.id !== owner) return { state: 'saved' };
       acceptLibrary(response.library); adoptEdit(detail); setFeedback(t('updated'));
       const latest = await read('knowledge_read', { kind: 'library' }, data.overview, token);
-      if (latest) { overview = latest; graph = latest.graph; }
+      if (latest) { adoptOverview(latest); graph = latest.graph; }
       return { state: 'saved' };
     } catch (error) {
       if (confirmed) { setFeedback(t('updatedRefreshFailed')); return { state: 'saved' }; }
@@ -1226,7 +1301,7 @@ function editArticle(creating: boolean) {
     } finally { if (!disposed && token === generation) { writeBusy = false; busy = false; render(); } }
   }, async () => {
     if (!operationId || !submitted || library?.id !== owner || disposed) return false;
-    const response = await call('knowledge_changes', { operationId });
+    const response = await call('knowledge_changes', { operationId, limit: 0 });
     const state = z.object({ operation: z.object({ id: z.string(), found: z.boolean(), result: z.unknown().optional() }) }).parse(response.data);
     if (response.type !== 'changes' || !state.operation.found || state.operation.id !== operationId || disposed || library?.id !== owner || response.library.id !== owner) return false;
     const detail = matchSavedPage(state.operation.result, submitted, revision);
@@ -1261,6 +1336,47 @@ async function openHistory(offset = 0, previous: number[] = []) {
     if (!disposed && version === historyVersion) historyDialog.replaceChildren(heading, el('p', 'error', error instanceof Error ? error.message : t('error')), close);
   }
 }
+async function openResearchHistory(offset = 0, previous: number[] = []) {
+  const owner = library?.id;
+  if (!owner || disposed || writeBusy || isReadOnlyAppView(app)) return;
+  const version = ++historyVersion, targetGeneration = generation;
+  const current = () => !disposed && !isReadOnlyAppView(app) && historyDialog.open && version === historyVersion &&
+    targetGeneration === generation && library?.id === owner;
+  const heading = el('h2', undefined, t('researchHistory')); heading.id = 'history-heading';
+  historyDialog.setAttribute('aria-labelledby', heading.id);
+  const close = action('closeHistory', () => historyDialog.close());
+  historyDialog.replaceChildren(heading, el('p', 'meta', t('loading')), close);
+  if (!historyDialog.open) historyDialog.showModal();
+  try {
+    const response = await call('research_draft', { action: 'list', offset, limit: 6 });
+    if (!current()) return;
+    const value = researchListSchema.parse(response.data);
+    if (response.type !== 'research_draft' || response.library.id !== owner || value.offset !== offset ||
+        value.items.some(item => item.target.id !== item.id || item.target.version !== item.version)) throw new Error(t('error'));
+    heading.textContent = t('researchHistory');
+    const list = el('div', 'list');
+    if (!value.items.length) list.append(el('p', 'meta', t('researchHistoryEmpty')));
+    for (const item of value.items) {
+      const sourceTitles = item.sources.map(source => source.title).join(' · ');
+      const state = t(item.status === 'published' ? 'researchPublished' : 'researchDraft');
+      list.append(listRow(sourceTitles, `${state} · v${item.version}`, 'graph', () => {
+        if (!current() || writeBusy) return;
+        historyDialog.close();
+        lastInitialKey = '';
+        graphRequest++; graphLoading = graphPreview = false;
+        insightsOpen = false; insightMarks = [];
+        void activateResearch(item.target);
+      }));
+    }
+    const footer = el('footer');
+    if (previous.length) footer.append(action('previousPage', () => void openResearchHistory(previous.at(-1)!, previous.slice(0, -1))));
+    if (value.hasMore && value.items.length) footer.append(action('nextPage', () => void openResearchHistory(offset + value.items.length, [...previous, offset])));
+    footer.append(close);
+    historyDialog.replaceChildren(heading, list, footer);
+  } catch (error) {
+    if (current()) historyDialog.replaceChildren(heading, el('p', 'error', error instanceof Error ? error.message : t('error')), close);
+  }
+}
 async function exportPage(format: 'markdown' | 'json') {
   const current = pageDetail?.page, owner = library?.id;
   if (!current || !owner || busy || writeBusy) return;
@@ -1286,7 +1402,7 @@ async function applyCandidate() {
     committed = true;
     acceptLibrary(response.library); catalog.invalidate(); candidateData = { ...candidate, status: 'committed' }; setFeedback(t('updated'));
     const latest = await read('knowledge_read', { kind: 'library' }, data.overview, token);
-    if (latest) { overview = latest; graph = latest.graph; }
+    if (latest) { adoptOverview(latest); graph = latest.graph; }
   } catch (error) {
     if (!disposed && token === generation) {
       if (committed) setFeedback(t('updatedRefreshFailed'));
@@ -1328,7 +1444,7 @@ function discardCandidate() {
       confirmed = true;
       acceptLibrary(response.library); adoptDiscard(candidate.id); setFeedback(t('candidateDiscarded'));
       const latest = await read('knowledge_read', { kind: 'library' }, data.overview, token);
-      if (latest) { overview = latest; graph = latest.graph; }
+      if (latest) { adoptOverview(latest); graph = latest.graph; }
       return { state: 'saved' };
     } catch (error) {
       if (disposed || token !== generation || library?.id !== owner) return { state: 'rejected' };
@@ -1470,11 +1586,13 @@ function previewIsCurrent(request: NonNullable<typeof pendingPreview>) {
     selected?.kind === 'source' && selected.id === request.sourceId &&
     library?.id === request.libraryId && generation === request.generation;
 }
+function hasSourceViewCapability(method: string) {
+  return (app.getHostCapabilities()?.experimental?.[method] as { version?: unknown } | undefined)?.version === 1;
+}
 function sourcePreviewAction(source: SourceDetail['source']) {
-  const capability = app.getHostCapabilities()?.experimental?.[RESOURCE_PREVIEW] as
-    { version?: unknown } | undefined;
-  const params = capability?.version === 1 ? originalPreview(source) : undefined;
-  if (!params) return undefined;
+  const managed = !source.removed && !selected?.extractionId && !isReadOnlyAppView(app) && hasSourceViewCapability(OPEN_MANAGED_FILE);
+  const archived = hasSourceViewCapability(RESOURCE_PREVIEW) ? originalPreview(source) : undefined;
+  if (!managed && !archived) return undefined;
   const control = button('previewOriginal', () => {
     if (pendingPreview || !library || busy || writeBusy) return;
     const request = { sourceId: source.id, libraryId: library.id, generation, controller: new AbortController() };
@@ -1482,13 +1600,33 @@ function sourcePreviewAction(source: SourceDetail['source']) {
     pendingPreview = request;
     control.disabled = true;
     const open = async () => {
+      const signal = request.controller.signal;
+      const current = () => !signal.aborted && previewIsCurrent(request) && (!managed || !isReadOnlyAppView(app));
+      let opening = false;
       try {
-        const result = await app.request({
-          method: RESOURCE_PREVIEW, params,
-        }, z.object({ isError: z.boolean().optional() }), { signal: request.controller.signal });
-        if (result.isError) throw new Error('PREVIEW_FAILED');
+        if (!current()) return;
+        let path: string | undefined;
+        if (managed) {
+          try {
+            const result = await call(PREPARE_MANAGED_FILE, { libraryId: request.libraryId, sourceVersionId: request.sourceId }, signal);
+            if (!current()) return;
+            const prepared = managedFileSchema.parse(result.data);
+            if (result.type !== 'source_managed_file' || result.library.id !== request.libraryId ||
+              prepared.sourceVersionId !== request.sourceId ||
+              prepared.path !== `files/${source.sourceId}/${safeOriginalFilename(source.name)}`) throw new Error('PREVIEW_MISMATCH');
+            path = prepared.path;
+          } catch (error) {
+            if (!(error instanceof BusinessError && error.code === 'HISTORICAL_SOURCE' && archived)) throw error;
+          }
+        }
+        if (!current()) return;
+        const target = path ? { method: OPEN_MANAGED_FILE, params: { path } } :
+          { method: RESOURCE_PREVIEW, params: archived! };
+        opening = true;
+        const result = await app.request(target, z.object({ isError: z.boolean().optional() }), { signal });
+        if (result.isError && current()) setFeedback(t('previewFailed'), true);
       } catch {
-        if (!request.controller.signal.aborted && previewIsCurrent(request)) setFeedback(t('previewFailed'), true);
+        if (current()) setFeedback(t(opening ? 'originalOpenUnknown' : 'previewFailed'), true);
       } finally {
         if (pendingPreview === request) {
           pendingPreview = undefined;
@@ -1596,11 +1734,12 @@ function renderToolbar() {
   title.textContent = library && library.nameRevision > 0 ? library.title : t('title'); title.title = title.textContent;
   for (const child of [...toolbar.children]) if (child !== title) child.remove();
   if (researchTarget) {
+    closeMenu();
+    searchRow.hidden = true;
+    if (isReadOnlyAppView(app)) return;
     const refresh = button('refresh', () => void refreshResearch());
     const fullLibrary = button('allKnowledge', exitResearch, 'sources');
     refresh.disabled = busy || writeBusy; fullLibrary.disabled = writeBusy;
-    closeMenu();
-    searchRow.hidden = true;
     toolbar.append(el('span', 'toolbar-spacer'));
     if (researchUnavailable) {
       const latest = button('researchLatest', () => void refreshResearch(true), 'history');
@@ -1629,6 +1768,7 @@ function renderToolbar() {
     if (searchOpen) searchInput.focus();
   };
   if (library) {
+    if (!isReadOnlyAppView(app)) options.push({ key: 'researchHistory', icon: 'history', run: () => void openResearchHistory() });
     options.push({ key: 'renameLibrary', icon: 'rename', run: () => openRename('library') });
     options.push({ key: 'createArticle', icon: 'newArticle', run: openNewEditor });
     options.push({ key: 'allKnowledge', icon: 'sources', run: () => { targetFocus = false; fullReading = graphPreview = insightsOpen = false; insightMarks = []; searchOpen = false; searchResult = undefined; tab = 'graph'; graphScope = undefined; graphBeforeFocus = undefined; void loadLibrary(); } }, { key: 'refresh', run: () => void loadLibrary() });
@@ -1688,10 +1828,28 @@ function renderEmpty() {
   view.replaceChildren(emptyLibraryView());
 }
 function emptyLibraryView() {
-  const empty = el('div', 'empty');
-  empty.append(el('h2', undefined, t('emptyTitle')), el('p', undefined, t('emptyText')));
-  empty.append(action('load', () => void loadLibrary()));
-  if (library) empty.append(action('import', () => pickImport()));
+  const empty = el('div', 'empty wiki-home');
+  const ready = Boolean(overview), loading = busy && libraryReadToken === generation;
+  empty.dataset.state = loading ? 'loading' : ready ? 'ready' : 'unloaded';
+  empty.setAttribute('aria-busy', String(loading));
+  const mark = el('div', 'wiki-home-mark');
+  mark.append(icon('read'));
+  empty.append(mark, el('h2', undefined, t(ready ? 'libraryReadyEmptyTitle' : 'emptyTitle')),
+    el('p', undefined, t(ready ? 'libraryReadyEmptyText' : 'emptyText')));
+  if (isReadOnlyAppView(app)) return empty;
+  const actions = el('div', 'wiki-home-actions');
+  const homeButton = (key: Message, iconName: string, run: () => void) => {
+    const control = action(key, run);
+    control.classList.add('wiki-home-button');
+    control.disabled = busy || writeBusy;
+    control.replaceChildren(icon(iconName), el('span', undefined, t(key)));
+    return control;
+  };
+  if (library && ready) actions.append(homeButton('import', 'import', () => pickImport()));
+  actions.append(homeButton(loading ? 'libraryOpening' : ready ? 'refreshLibrary' : 'load', ready ? 'refresh' : 'read',
+    () => void loadLibrary()));
+  if (library && !ready) actions.append(homeButton('import', 'import', () => pickImport()));
+  empty.append(actions);
   return empty;
 }
 function extractionStatus(status?: string) {
@@ -1722,13 +1880,23 @@ function renderReading(host: HTMLElement, close?: HTMLButtonElement) {
     const page = pageDetail.page;
     const removed = pageDetail.removed;
     const revision = `v${page.revision}${removed ? ` · ${t('deletedHistory')}` : page.category && page.category !== 'other' ? ` · ${t(categoryMessages[page.category])}` : ''}`;
-    const actions = [button('history', () => void openHistory())];
-    if (!removed) actions.unshift(button('editMarkdown', openEditor, 'rename'), button('copyArticleLink', () => void copyArticleLink(page)), deleteButton('page', page.id));
-    const article = reading({ title: page.title, body: page.markdown, revision, references: pageDetail.anchors.map(anchorView) }, t, chooseReference, back, removed ? undefined : button('rename', () => openRename('page')), actions);
-    if (pageDetail.hasMore) { const more = action('loadMoreReferences', () => void loadPageReferences()); more.disabled = busy || writeBusy; article.append(more); }
+    const history = button('history', () => void openHistory());
+    const actions = removed ? [history] : [
+      button('rename', () => openRename('page')), button('copyArticleLink', () => void copyArticleLink(page)), history, deleteButton('page', page.id),
+    ];
+    const sources = new Map(pageDetail.sources.map(source => [source.id, source.displayName ?? source.title]));
+    const references = pageDetail.anchors.map(anchor => ({ ...anchorView(anchor), sourceTitle: sources.get(anchor.sourceVersionId) }));
+    const article = reading({ title: page.title, body: page.markdown, revision, references }, t, chooseReference, {
+      back, actions, edit: removed ? undefined : button('editMarkdown', openEditor, 'rename'),
+    });
+    if (pageDetail.hasMore) {
+      const more = action('loadMoreReferences', () => void loadPageReferences()); more.disabled = busy || writeBusy;
+      article.querySelector('.article-references')?.append(more);
+    }
     if (!removed) {
       if (selected.revision === undefined || (pageLinks?.page.id === page.id && pageLinks.page.revision === page.revision)) article.append(bodyLinksView(page));
-      article.append(currentLinksView());
+      const links = currentLinksView(page.revision);
+      if (links) article.append(links);
     }
     host.append(article);
   }
@@ -1736,9 +1904,10 @@ function renderReading(host: HTMLElement, close?: HTMLButtonElement) {
     const source = sourceData.source;
     const state = sourceData.extraction?.status ?? source.extraction?.status;
     const format = sourceFormat(source);
+    const refresh = !selected.extractionId && !isReadOnlyAppView(app) && hasSourceViewCapability(OPEN_MANAGED_FILE);
     let extract: HTMLButtonElement | undefined;
-    if (!source.removed && format && state !== 'complete' && (state !== 'partial' || format === 'pdf')) {
-      extract = button('reextract', () => void extractCurrentSource());
+    if (!source.removed && format && !isReadOnlyAppView(app) && (refresh || (state !== 'complete' && (state !== 'partial' || format === 'pdf')))) {
+      extract = button(state ? 'reextract' : 'parseFile', () => void extractCurrentSource(refresh), 'reextract');
       extract.disabled = busy || writeBusy || Boolean(uncertainOperation()) || organization.blocksWrites() || libraryTools.blocksWrites();
     }
     const latest = selected.extractionId && !source.removed ? button('latestExtraction', () => void choose('source', source.id), 'history') : undefined;
@@ -1748,14 +1917,13 @@ function renderReading(host: HTMLElement, close?: HTMLButtonElement) {
     const { article: detail, header } = sourceDetail({
       title: source.displayName ?? source.name, filename: source.name, type: source.mimeType,
       status: source.removed ? t('deletedHistory') : extractionStatus(state), state: source.removed ? 'cancelled' : state, revision: `v${source.revision} · ${source.byteLength} B`, folder: source.folder,
+      capturedAt: source.capturedAt, extraction: sourceData.extraction,
       references: sourceData.blocks.map(block => ({
         sourceId: source.id, label: locatorLabel(block.locator), locator: block.locator,
         partial: sourceData?.partialBlockIds?.includes(block.id), excerpt: block.text,
       })),
     }, t, { back, preview: sourcePreviewAction(source), articles: source.removed ? undefined : button('sourceArticles', () => showSourceArticles(source)), extract, latest, agentExtract: selected.extractionId || source.removed ? undefined : sourceExtractionAction(source), rename: source.removed ? undefined : button('rename', () => openRename('source')), remove: source.removed ? undefined : deleteButton('source', source.id), readingState: sourceReadingState });
     if (host !== workspace.detail) detail.prepend(header);
-    detail.append(el('p', 'meta', source.capturedAt));
-    if (sourceData.extraction) detail.append(el('p', 'meta', `${sourceData.extraction.provenance === 'reported' ? (locale === 'zh' ? '外部提取报告' : 'Reported extraction') : (locale === 'zh' ? '本地提取' : 'Local extraction')} · ${sourceData.extraction.method} ${sourceData.extraction.methodVersion}`));
     if (sourceData.hasMore) detail.append(el('p', 'meta', t('moreResults')), action('loadMore', () => {
       const current = sourceData;
       if (!current) return;
@@ -1764,8 +1932,6 @@ function renderReading(host: HTMLElement, close?: HTMLButtonElement) {
         if (next) sourceData = { ...current, blocks: [...current.blocks, ...next.blocks], partialBlockIds: [...(current.partialBlockIds ?? []), ...(next.partialBlockIds ?? [])], anchors: [...current.anchors, ...next.anchors], hasMore: next.hasMore };
       });
     }));
-    for (const warning of sourceData.extraction?.warnings ?? []) detail.append(el('p', 'meta', warning));
-    if (sourceData.extraction?.warningsTruncated) detail.append(el('p', 'meta', locale === 'zh' ? '部分诊断已省略。' : 'Some diagnostics were omitted.'));
     host.append(detail);
     if (host === workspace.detail) return header;
   }
@@ -1955,14 +2121,16 @@ function renderGraph(host: HTMLElement, expanded: boolean) {
       key.dataset.tone = item.tone;
       keys.append(key);
     }
-    for (const kind of ['reference', 'related', 'supports', 'contradicts'] as const) keys.append(el('p', `graph-key-line ${kind}`, kind === 'reference' ? t('references') : t(kind)));
+    for (const kind of ['reference', 'related', 'supports', 'contradicts', 'listed_in', 'subcategory_of'] as const) {
+      if ((kind === 'listed_in' || kind === 'subcategory_of') && !value.edges.some(edge => edge.kind === kind)) continue;
+      keys.append(el('p', `graph-key-line ${kind}`, kind === 'reference' ? t('references') : t(kind)));
+    }
     keys.append(el('p', 'meta', t('graphHint')));
     explanation.append(legendTitle, keys); graphContainer.append(legend, explanation);
     const summary = el('div', 'graph-summary');
     panel.append(graphContainer, summary); graphRegion.replaceChildren(heading, scope, panel);
     graphScene = { value, locale, interactive, color: graphColor, heading, graphContainer, optionsToggle, scope, summary };
-    const labels = { reference: t('references'), related: t('related'), supports: t('supports'), contradicts: t('contradicts') };
-    graphDispose = drawGraph(canvas, graphItems, value.edges.map(edge => ({ source: edge.from, target: edge.to, kind: edge.kind, label: labels[edge.kind] })), selected?.id,
+    graphDispose = drawGraph(canvas, graphItems, value.edges.map(edge => ({ source: edge.from, target: edge.to, kind: edge.kind, label: edge.kind === 'reference' ? t('references') : t(edge.kind) })), selected?.id,
       item => {
         const node = value.nodes.find(node => node.id === item.id);
         void choose(item.kind, item.id, node?.kind === 'page' ? node.revision : undefined, workspaceActive());
@@ -2022,7 +2190,12 @@ function renderView() {
     view.classList.remove('graph-view-host');
     content.classList.remove('wiki-workspace-layout', 'wiki-compact-reading', 'graph-layout');
     graphDispose?.(); graphDispose = undefined; graphScene = undefined; graphRegion.remove();
-    if (!researchData) { view.replaceChildren(); return; }
+    const readOnly = isReadOnlyAppView(app);
+    if (!researchData || readOnly) {
+      if (readOnly) view.replaceChildren(el('h2', undefined, t('researchGraph')), el('p', 'meta', t('researchHistoryRestore')));
+      else view.replaceChildren();
+      return;
+    }
     const controls: HTMLElement[] = [];
     if (researchData.status === 'draft') {
       const publish = action('publishResearch', () => void publishResearch());
@@ -2188,12 +2361,17 @@ const applyContext = () => {
   if (disposed) return;
   applySharedHeader(app);
   const context = app.getHostContext();
+  const readOnly = isReadOnlyAppView(app), readOnlyChanged = readOnly !== lastReadOnlyContext;
+  lastReadOnlyContext = readOnly;
+  if (readOnlyChanged && readOnly && historyDialog.open) { historyVersion++; historyDialog.close(); }
   const nextLocale: Locale = context?.locale?.startsWith('zh') ? 'zh' : 'en';
   document.documentElement.dataset.theme = context?.theme ?? 'light';
   if (locale !== nextLocale) { locale = nextLocale; urlImport.render(); render(); }
+  else if (readOnlyChanged && researchTarget) render();
   else renderToolbar();
   organization.render();
   libraryTools.render();
+  if (readOnlyChanged && !readOnly && researchTarget && !writeBusy) void refreshResearch();
 };
 app.onhostcontextchanged = applyContext;
 async function initialResult(result: KnowledgeResult) {
@@ -2225,16 +2403,15 @@ async function initialResult(result: KnowledgeResult) {
   ++generation; busy = false; feedback = ''; feedbackError = false; acceptLibrary(result.library);
   targetFocus = target.kind !== 'library';
   if (target.kind === 'research') {
-    if (researchTarget?.id !== target.id || researchTarget.version !== target.version) clearResearch();
-    researchTarget = target;
-    selected = undefined; pageDetail = undefined; sourceData = undefined; candidateData = undefined;
-    clearCandidateReview(); searchResult = undefined; searchOpen = false; fullReading = false; tab = 'graph';
-    graphScope = undefined; graphBeforeFocus = undefined;
-    await refreshResearch();
+    await activateResearch(target);
     return;
   }
   clearResearch();
-  if (result.type === 'overview') { overview = data.overview.parse(result.data); graph = overview.graph; }
+  if (result.type === 'overview') {
+    const value = data.overview.parse(result.data);
+    adoptOverview(value);
+    graph = value.graph;
+  }
   if (result.type === 'graph') graph = data.graph.parse(result.data);
   if (target.kind === 'library') { selected = undefined; fullReading = false; tab = 'graph'; searchResult = undefined; graphScope = undefined; graphBeforeFocus = undefined; render(); return; }
   if (target.kind === 'query') {
@@ -2261,7 +2438,7 @@ async function initialResult(result: KnowledgeResult) {
       const value = data.sourceDetail.parse(result.data);
       if (value.source.id !== target.id) throw new Error('TARGET_MISMATCH');
       sourceData = value;
-      selected = { kind: 'source', id: target.id, extractionId: sourceData.extraction?.id };
+      selected = { kind: 'source', id: target.id, extractionId: value.extraction?.id };
       fullReading = true; searchResult = undefined; render();
     } else await choose('source', target.id);
   }

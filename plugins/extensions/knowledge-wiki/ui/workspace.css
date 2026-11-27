@@ -40,6 +40,7 @@
 .wiki-workspace .graph-panel { border:0; border-radius:0; box-shadow:none; }
 .wiki-workspace .graph-panel>.graph { flex:1; min-height:0; }
 .wiki-workspace .reader:not(.source-reader-view) { padding:12px; margin:0; }
+.wiki-workspace-detail-content > .reader.article-reader { border:0; border-radius:0; padding:9px clamp(5px, 1vw, 13px) 17px; }
 .wiki-workspace .reader-heading { gap:5px; }
 .wiki-workspace .reader-actions { gap:3px; }
 .wiki-workspace .row { padding:8px; gap:6px; }

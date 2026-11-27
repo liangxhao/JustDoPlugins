@@ -3,7 +3,8 @@ import { idSchema } from './contracts';
 const MAX_TABLE_COLUMNS = 24;
 const MAX_TABLE_CELLS = 512;
 export const MAX_MATH_LENGTH = 1024;
-const inlinePrefix = /\\(?<escaped>[\\`*_~\[\]()!|<>$])|(?<!`)(?<ticks>`{1,32})(?!`)(?<code>[^\r\n]*?)(?<!`)\k<ticks>(?!`)/;
+// Markdown backslash escapes apply to every ASCII punctuation character.
+const inlinePrefix = /\\(?<escaped>[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e])|(?<!`)(?<ticks>`{1,32})(?!`)(?<code>[^\r\n]*?)(?<!`)\k<ticks>(?!`)/;
 const inlineMath = /(?<!\$)\$(?![$\s])(?<dollarMath>(?:\\[^\r\n]|[^\\$\r\n]){1,1024}?)(?<!\s)\$(?![$\d])|\\\((?<parenMath>(?:\\(?!\))[^\r\n]|[^\\\r\n]){1,1024}?)\\\)/;
 const wikiOpening = /(?<wiki>!?\[\[)/;
 const inlineSuffix = /(?<image>!\[(?<alt>[^\]\r\n]{0,500})\]\((?<imageDestination>[^\r\n)]{0,4096})\))|(?<!!)\[(?<label>[^\]\n]{1,500})\]\((?<destination>[^\n)]{1,4096})\)|\*\*(?=\S)(?<bold>[^*\n]+?)\*\*|__(?=\S)(?<boldAlt>[^_\n]+?)__|~~(?=\S)(?<deleted>[^~\n]+?)~~|\*(?=\S)(?<italic>[^*\n]+?)\*|(?<!\w)_(?=\S)(?<italicAlt>[^_\n]+?)_(?!\w)/;
@@ -111,19 +112,19 @@ function displayMath(lines: string[], index: number, limit: number) {
 type Block =
   | { kind: 'paragraph' | 'quote'; value: string }
   | { kind: 'heading'; value: string; level: number }
-  | { kind: 'item'; value: string; ordered: boolean; checked?: boolean }
+  | { kind: 'item'; value: string; ordinal?: number; checked?: boolean }
   | { kind: 'table'; header: string[]; divider: string[]; rows: string[][] }
   | { kind: 'code'; value: string; language?: string; closed?: boolean }
   | { kind: 'math'; source: string; value: string }
   | { kind: 'rule' | 'blank' };
 
 /** The reader and the service walk the same bounded set of renderable Markdown blocks. */
-export function* markdownBlocks(text: string, wikiLinks: boolean): Generator<Block> {
+export function* markdownBlocks(text: string, wikiLinks: boolean, preserveSoftBreaks = false): Generator<Block> {
   const lines = text.split(/\r?\n/), limit = Math.min(lines.length, 2000);
   let paragraph: string[] = [], code: string[] | undefined;
   let fence = '', language: string | undefined, tableRemaining = MAX_TABLE_CELLS;
   function* flush(): Generator<Block> {
-    if (paragraph.length) { yield { kind: 'paragraph', value: paragraph.join(' ') }; paragraph = []; }
+    if (paragraph.length) { yield { kind: 'paragraph', value: paragraph.join(preserveSoftBreaks ? '\n' : ' ') }; paragraph = []; }
   }
   for (let index = 0; index < limit; index++) {
     const line = lines[index], marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -166,11 +167,11 @@ export function* markdownBlocks(text: string, wikiLinks: boolean): Generator<Blo
     if (heading) {
       yield* flush(); yield { kind: 'heading', level: heading[1].length, value: heading[2] }; continue;
     }
-    const item = /^\s*(?:([-*+])|\d+[.)])\s+(.+)$/.exec(line);
+    const item = /^\s*(?:[-*+]|(\d{1,9})[.)])\s+(.+)$/.exec(line);
     if (item) {
       yield* flush();
       const task = /^\[([ xX])\]\s+(.+)$/.exec(item[2]);
-      yield { kind: 'item', ordered: !item[1], value: task?.[2] ?? item[2], ...(task && { checked: task[1] !== ' ' }) }; continue;
+      yield { kind: 'item', ordinal: item[1] === undefined ? undefined : Number(item[1]), value: task?.[2] ?? item[2], ...(task && { checked: task[1] !== ' ' }) }; continue;
     }
     const quote = /^>\s?(.*)$/.exec(line);
     if (quote) { yield* flush(); yield { kind: 'quote', value: quote[1] }; continue; }

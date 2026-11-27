@@ -24,9 +24,14 @@ async function openLibraryTool(frame, name) {
   await frame.getByRole('button', { name, exact: true }).click();
   const dialog = frame.getByRole('dialog', { name, exact: true }); await dialog.waitFor(); return dialog;
 }
-async function createArticle(client, title = '手工知识', markdown = '第一版正文') {
+async function chooseArticleAction(frame, name) {
+  const actions = frame.locator('.article-actions-disclosure');
+  await actions.locator('summary').click();
+  await actions.getByRole('button', { name, exact: true }).click();
+}
+async function createArticle(client, title = '手工知识', markdown = '第一版正文', citationIds = []) {
   const current = await knowledgeCall(client, 'knowledge_read', { kind: 'library' });
-  const candidate = (await knowledgeCall(client, 'wiki_commit', { operationId: randomUUID(), baseRevision: current.library.revision, payload: { pages: [{ id: randomUUID(), expectedRevision: 0, title, markdown, citationIds: [], tags: ['测试'] }], relations: [] } })).data;
+  const candidate = (await knowledgeCall(client, 'wiki_commit', { operationId: randomUUID(), baseRevision: current.library.revision, payload: { pages: [{ id: randomUUID(), expectedRevision: 0, title, markdown, citationIds, tags: ['测试'] }], relations: [] } })).data;
   const result = await knowledgeCall(client, 'wiki_apply', { operationId: randomUUID(), candidateId: candidate.id, contentHash: candidate.contentHash, baseRevision: candidate.baseRevision });
   return result.data.pages[0];
 }
@@ -743,7 +748,7 @@ test('knowledge-wiki: article editor preserves drafts, verifies unknown saves, r
     await page.waitForFunction(() => globalThis.downloads.length === 1);
     const exported = await page.evaluate(() => globalThis.downloads[0]);
     assert.match(exported.contents[0].resource.text, /手工更新/);
-    await frame.locator('.reader-heading').getByRole('button', { name: '版本历史', exact: true }).click();
+    await chooseArticleAction(frame, '版本历史');
     const history = frame.getByRole('dialog', { name: '版本历史', exact: true }); await history.locator('.list .row').first().waitFor();
     assert.equal(await history.locator('.list .row').count(), 2);
     await history.locator('.list .row').filter({ hasText: 'v1' }).click();
@@ -762,12 +767,12 @@ test('knowledge-wiki: article editor preserves drafts, verifies unknown saves, r
     const another = await createArticle(client, '另一篇文章', '另一篇的独立正文');
     const gate = fixture.holdNextResponse('knowledge_history', article.id);
     await editor.getByRole('button', { name: '关闭并保留草稿', exact: true }).click();
-    await frame.locator('.reader-heading').getByRole('button', { name: '版本历史', exact: true }).click(); await gate.captured;
+    await chooseArticleAction(frame, '版本历史'); await gate.captured;
     const newTarget = await knowledgeCall(client, 'knowledge_view', { target: { kind: 'page', id: another.id, revision: 1 } });
     await page.evaluate(result => globalThis.sendResult({ content: [], structuredContent: result }), newTarget);
     await history.waitFor({ state: 'hidden' }); gate.release();
     await frame.getByRole('heading', { name: '另一篇文章', exact: true }).waitFor();
-    await frame.locator('.reader-heading').getByRole('button', { name: '版本历史', exact: true }).click();
+    await chooseArticleAction(frame, '版本历史');
     await history.locator('.list .row').first().waitFor();
     assert.equal(await history.locator('.list .row').count(), 1);
     assert.match(await history.locator('.list .row').textContent(), /另一篇文章/);
@@ -952,7 +957,7 @@ test('knowledge-wiki: first file import binds library identity before an unknown
     await frame.locator('input[type=file]').setInputFiles({ name: 'blocked-retry.md', mimeType: 'text/markdown', buffer: Buffer.from('Must remain blocked before receipt verification') });
     await frame.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await page.evaluate(() => globalThis.calls.filter(name => name === 'source_import').length), 1);
-    await frame.getByRole('button', { name: '读取知识库', exact: true }).click();
+    await frame.getByRole('button', { name: '刷新知识库', exact: true }).click();
     await frame.locator('.status.loading').waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => globalThis.calls.filter(name => name === 'source_import').length), 1);
     const sources = (await knowledgeCall(client, 'knowledge_read', { kind: 'library' })).data.sources;
@@ -1021,20 +1026,20 @@ test('knowledge-wiki: article reference windows append without changing the hist
     const opened = await knowledgeCall(client, 'knowledge_view', { target: { kind: 'page', id: pageId, revision: 1 } });
     await page.evaluate(result => globalThis.sendResult({ content: [], structuredContent: result }), opened);
     await frame.getByRole('button', { name: '更多出处', exact: true }).waitFor();
-    assert.equal(await frame.locator('.reader .pill').count(), 20);
+    assert.equal(await frame.locator('.article-reference').count(), 20);
     const current = await knowledgeCall(client, 'knowledge_read', { kind: 'library' });
     const edit = await knowledgeCall(client, 'wiki_commit', { operationId: randomUUID(), baseRevision: current.library.revision, payload: { pages: [{ id: pageId, expectedRevision: 1, title: '分页知识新版', markdown: '新版本正文不可替换当前历史阅读。', tags: [], citationIds: [source.anchors[0].id] }], relations: [] } });
     await knowledgeCall(client, 'wiki_apply', { operationId: randomUUID(), candidateId: edit.data.id, contentHash: edit.data.contentHash, baseRevision: edit.data.baseRevision });
     await frame.getByRole('button', { name: '更多出处', exact: true }).click();
     await frame.locator('.status.loading').waitFor({ state: 'hidden' });
-    assert.equal(await frame.locator('.reader .pill').count(), 32);
+    assert.equal(await frame.locator('.article-reference').count(), 32);
     assert.equal(await frame.getByRole('button', { name: '更多出处', exact: true }).count(), 0);
     assert.match(await frame.locator('.reader').innerText(), /旧版本完整正文应在加载出处时保留/);
     assert.doesNotMatch(await frame.locator('.reader').innerText(), /新版本正文不可替换/);
     await frame.locator('[data-app-toolbar]').getByRole('button', { name: '更多', exact: true }).click();
     await frame.getByRole('button', { name: '刷新', exact: true }).click();
     await frame.locator('.status.loading').waitFor({ state: 'hidden' });
-    assert.equal(await frame.locator('.reader > .meta').first().textContent(), 'v1');
+    assert.equal(await frame.locator('.article-reader .reader-metadata').textContent(), 'v1');
     assert.match(await frame.locator('.reader').innerText(), /旧版本完整正文应在加载出处时保留/);
     assert.doesNotMatch(await frame.locator('.reader').innerText(), /新版本正文不可替换/);
     // A saved 0.2 page result carried the entire reference set, before windows
@@ -1042,16 +1047,16 @@ test('knowledge-wiki: article reference windows append without changing the hist
     const latestView = await knowledgeCall(client, 'knowledge_view', { target: { kind: 'page', id: pageId, revision: 2 } });
     await page.evaluate(result => globalThis.sendResult({ content: [], structuredContent: result }), latestView);
     await frame.locator('.reader h2').getByText('分页知识新版', { exact: true }).waitFor();
-    assert.equal(await frame.locator('.reader .pill').count(), 1);
+    assert.equal(await frame.locator('.article-reference').count(), 1);
     const legacy = await knowledgeCall(client, 'knowledge_view', { target: { kind: 'page', id: pageId, revision: 1 } });
     legacy.data = (await knowledgeCall(client, 'knowledge_read', { kind: 'page', id: pageId, revision: 1, limit: 50 })).data;
     delete legacy.data.offset; delete legacy.data.hasMore;
     await page.evaluate(result => globalThis.sendResult({ content: [], structuredContent: result }), legacy);
     await frame.locator('.reader h2').getByText('分页知识', { exact: true }).waitFor();
     await frame.locator('.status.loading').waitFor({ state: 'hidden' });
-    assert.equal(await frame.locator('.reader .pill').count(), 32);
+    assert.equal(await frame.locator('.article-reference').count(), 32);
     assert.equal(await frame.getByRole('button', { name: '更多出处', exact: true }).count(), 0);
-    assert.equal(await frame.locator('.reader > .meta').first().textContent(), 'v1');
+    assert.equal(await frame.locator('.article-reader .reader-metadata').textContent(), 'v1');
     assert.match(await frame.locator('.reader').innerText(), /旧版本完整正文应在加载出处时保留/);
     assert.doesNotMatch(await frame.locator('.reader').innerText(), /新版本正文不可替换/);
     assert.deepEqual(fixture.errors, []); assert.deepEqual(fixture.requests, []);
@@ -1066,6 +1071,7 @@ test('knowledge-wiki: legacy PDF can be re-extracted and the picker rejects unsa
     await knowledgeCall(client, 'source_extract', { operationId: randomUUID(), sourceVersionId: imported.data.id, action: 'attach', extraction: { method: 'legacy-no-pdf', methodVersion: '0', status: 'unsupported', blocks: [], warnings: ['Previously unsupported.'] } });
     const view = await knowledgeCall(client, 'knowledge_view', { target: { kind: 'source', id: imported.data.id } });
     await page.evaluate(result => globalThis.sendResult({ content: [], structuredContent: result }), view);
+    await frame.locator('.source-empty-state').getByText('当前宿主无法预览此原件。', { exact: true }).waitFor();
     await frame.getByRole('button', { name: '重新提取原件', exact: true }).click();
     assert.equal(await frame.getByRole('button', { name: '打开原件', exact: true }).count(), 0);
     await frame.locator('.status.loading').waitFor({ state: 'hidden' });
@@ -1132,7 +1138,164 @@ test('knowledge-wiki: opening originals requests the selected archived version a
   } finally { await fixture.close(); }
 });
 
-test('knowledge-wiki: detail headers keep actions and status beside the title at sidebar widths', { timeout: 90000 }, async () => {
+test('knowledge-wiki: pending sources expose the original and render extracted Markdown without changing the evidence', { timeout: 90000 }, async () => {
+  const fixture = await openKnowledgeFixture({ preview: true });
+  try {
+    const { client, frame, page } = fixture;
+    const text = [
+      '# 阅读笔记', '', '保留 **原始证据**。', '', '- 第一项', '- 第二项', '',
+      '| 指标 | 取值 |', '| --- | --- |', '| 结果 | 42 |', '',
+      '```text', 'sample_code', '```', '', '![外链图片](https://example.invalid/fixture.png)',
+    ].join('\n');
+    const source = (await knowledgeCall(client, 'source_import', {
+      operationId: randomUUID(), title: '合成阅读资料', name: '阅读资料.md', mimeType: 'text/markdown', text,
+    })).data;
+    const target = { kind: 'source', id: source.id };
+    const show = async () => {
+      const result = await client.callTool({ name: 'knowledge_view', arguments: { target } });
+      assert.ok(!result.isError);
+      await page.evaluate(result => globalThis.sendResult(result), result);
+    };
+    await show();
+
+    const empty = frame.locator('.source-empty-state');
+    await empty.getByRole('heading', { name: '待解析', exact: true }).waitFor();
+    assert.match(await empty.locator('p').innerText(), /原件|归档/);
+    await frame.locator('.source-reader-heading').getByRole('img', { name: '待解析', exact: true }).waitFor();
+    assert.equal(await frame.locator('.source-reader-heading').getByRole('button', { name: '打开原件', exact: true }).count(), 0);
+    await empty.getByRole('button', { name: '打开原件', exact: true }).click();
+    await page.waitForFunction(() => globalThis.previews.length === 1);
+    assert.deepEqual(await page.evaluate(() => globalThis.previews[0]), {
+      name: source.name, mimeType: 'text/markdown', sha256: source.sha256,
+      resources: [{ uri: `${source.resourceUri}?part=0`, byteLength: source.byteLength }],
+    });
+    assert.equal(await page.evaluate(() => globalThis.calls.filter(name => name === 'source_extract').length), 0);
+    assert.equal((await knowledgeCall(client, 'knowledge_read', { kind: 'source', id: source.id })).data.extraction, undefined);
+    await mkdir('test-results/ui', { recursive: true });
+    await page.screenshot({ path: 'test-results/ui/knowledge-wiki-source-pending.png' });
+
+    await knowledgeCall(client, 'source_extract', { operationId: randomUUID(), sourceVersionId: source.id, expectedExtractionId: null, action: 'run' });
+    const extraction = (await knowledgeCall(client, 'knowledge_read', { kind: 'source', id: source.id })).data;
+    await show();
+    const content = frame.locator('.source-page-text.markdown');
+    await content.getByRole('heading', { name: '阅读笔记', exact: true }).waitFor();
+    assert.equal(await empty.count(), 0);
+    assert.equal(await content.locator('strong').textContent(), '原始证据');
+    assert.deepEqual(await content.locator('li').allTextContents(), ['第一项', '第二项']);
+    await content.getByRole('table').getByRole('cell', { name: '42', exact: true }).waitFor();
+    assert.match(await content.locator('pre code').textContent(), /sample_code/);
+    assert.equal(await content.locator('img').count(), 0);
+    assert.ok(await frame.locator('.source-reader-heading').getByRole('button', { name: '打开原件', exact: true }).isVisible());
+    const reread = (await knowledgeCall(client, 'knowledge_read', { kind: 'source', id: source.id, extractionId: extraction.extraction.id })).data;
+    assert.deepEqual(reread.blocks, extraction.blocks);
+    const original = (await client.readResource({ uri: source.resourceUri })).contents[0];
+    assert.equal(Buffer.from(original.blob, 'base64').toString('utf8'), text);
+    await page.screenshot({ path: 'test-results/ui/knowledge-wiki-source-markdown.png' });
+    assert.deepEqual(fixture.errors, []); assert.deepEqual(fixture.requests, []);
+  } finally { await fixture.close(); }
+});
+
+test('knowledge-wiki: editable originals reopen after an external edit and refresh without changing prior evidence', { timeout: 90000 }, async () => {
+  const fixture = await openKnowledgeFixture({ managedFile: true, preview: true });
+  try {
+    const { page, client } = fixture;
+    const name = '合成托管资料.md';
+    await fixture.frame.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/markdown', buffer: Buffer.from('# 合成托管资料') });
+    await fixture.frame.locator('.source-page-text').getByRole('heading', { name: '合成托管资料', exact: true }).waitFor();
+    const catalog = (await knowledgeCall(client, 'knowledge_list', { kind: 'source', query: name, limit: 2 })).data;
+    assert.equal(catalog.items.length, 1);
+    const initial = (await knowledgeCall(client, 'knowledge_read', { kind: 'source', id: catalog.items[0].id })).data;
+    const { source } = initial;
+    assert.equal(source.editable, true);
+    const anchor = initial.anchors[0];
+    const article = await createArticle(client, '引用旧证据的合成文章', '证据应保持在原提取版本。', [anchor.id]);
+
+    await writeFile(join(fixture.dataDirectory, 'files', source.sourceId, name), '# 保存后的合成资料');
+    await page.setViewportSize({ width: 1160, height: 720 });
+    const frame = await fixture.reopen();
+    assert.notEqual(frame, fixture.frame);
+    await frame.getByRole('button', { name: '读取知识库', exact: true }).click();
+    const reopenedCatalog = frame.locator('.wiki-workspace-catalog');
+    await reopenedCatalog.getByRole('button', { name: '资料', exact: true }).click();
+    await reopenedCatalog.locator('.row').filter({ hasText: name }).click();
+    const detail = frame.locator('.source-reader-view');
+    await detail.locator('.source-page-text').getByRole('heading', { name: '合成托管资料', exact: true }).waitFor();
+    assert.equal(await detail.getByRole('heading', { name: '保存后的合成资料', exact: true }).count(), 0);
+    const header = frame.locator('.source-reader-heading');
+    const open = header.getByRole('button', { name: '打开原件', exact: true });
+    await open.click();
+    await page.waitForFunction(() => globalThis.managedOpens.length === 1);
+    assert.deepEqual(await page.evaluate(() => globalThis.managedOpens), [{ path: `files/${source.sourceId}/${name}` }]);
+    assert.deepEqual(await page.evaluate(() => globalThis.previews), []);
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.find(tool => tool.name === 'source_prepare_managed_file')?._meta?.ui?.visibility, ['app']);
+
+    await page.evaluate(() => { globalThis.managedOpenMode = 'unknown'; });
+    await open.click();
+    await frame.getByText('无法确认原件是否已打开，请查看侧栏。', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => globalThis.managedOpens.length), 2);
+    assert.deepEqual(await page.evaluate(() => globalThis.previews), []);
+
+    await header.getByLabel('资料操作', { exact: true }).click();
+    await header.getByRole('button', { name: '重新提取原件', exact: true }).click();
+    await detail.locator('.source-page-text').getByRole('heading', { name: '保存后的合成资料' }).waitFor();
+    const previous = (await knowledgeCall(client, 'knowledge_read', {
+      kind: 'source', id: source.id, extractionId: source.extraction.id,
+    })).data;
+    assert.equal(previous.blocks[0].text, '# 合成托管资料');
+    assert.equal(previous.anchors[0].id, anchor.id);
+    assert.equal(previous.anchors[0].quoteHash, anchor.quoteHash);
+
+    const current = (await knowledgeCall(client, 'knowledge_list', { kind: 'source', query: name, limit: 2 })).data.items[0];
+    const preparing = fixture.holdNextResponse('source_prepare_managed_file', current.id);
+    await open.click(); await preparing.captured;
+    const olderView = await client.callTool({ name: 'knowledge_view', arguments: { target: { kind: 'source', id: source.id } } });
+    await page.evaluate(result => globalThis.sendResult(result), olderView);
+    await detail.locator('.source-page-text').getByRole('heading', { name: '合成托管资料', exact: true }).waitFor();
+    await header.getByRole('button', { name: '查看最新提取版本', exact: true }).waitFor();
+    const preparedResponse = page.waitForResponse(response => response.url().endsWith('/tool') &&
+      response.request().postDataJSON()?.name === 'source_prepare_managed_file');
+    preparing.release(); await (await preparedResponse).finished();
+    await frame.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.evaluate(() => globalThis.managedOpens.length), 2);
+    assert.deepEqual(await page.evaluate(() => globalThis.previews), []);
+
+    const articleView = await client.callTool({ name: 'knowledge_view', arguments: { target: { kind: 'page', id: article.id, revision: article.revision } } });
+    assert.ok(!articleView.isError);
+    await page.evaluate(result => globalThis.sendResult(result), articleView);
+    await frame.locator('.article-reference').filter({ hasText: name }).click();
+    await detail.locator('.source-page-text').getByRole('heading', { name: '合成托管资料', exact: true }).waitFor();
+    await header.getByRole('button', { name: '查看最新提取版本', exact: true }).waitFor();
+    assert.deepEqual(fixture.errors, []);
+  } finally { await fixture.close(); }
+});
+
+test('knowledge-wiki: a historical original keeps immutable preview on a managed-file host', { timeout: 90000 }, async () => {
+  const fixture = await openKnowledgeFixture({ managedFile: true, preview: true });
+  try {
+    const { frame, page, client } = fixture;
+    const previous = (await knowledgeCall(client, 'source_import', {
+      operationId: randomUUID(), title: '合成历史原件', name: 'history.md', mimeType: 'text/markdown', text: 'Historical bytes',
+    })).data;
+    const updated = (await knowledgeCall(client, 'source_import', {
+      operationId: randomUUID(), title: '合成当前原件', name: 'history.md', mimeType: 'text/markdown', text: 'Current bytes', sourceId: previous.sourceId,
+    })).data;
+    assert.notEqual(updated.id, previous.id);
+    const result = await client.callTool({ name: 'knowledge_view', arguments: { target: { kind: 'source', id: previous.id } } });
+    assert.ok(!result.isError);
+    await page.evaluate(result => globalThis.sendResult(result), result);
+    await frame.locator('.source-reader-view').getByRole('button', { name: '打开原件', exact: true }).click();
+    await page.waitForFunction(() => globalThis.previews.length === 1);
+    assert.deepEqual(await page.evaluate(() => globalThis.previews), [{
+      name: previous.name, mimeType: previous.mimeType, sha256: previous.sha256,
+      resources: [{ uri: `${previous.resourceUri}?part=0`, byteLength: previous.byteLength }],
+    }]);
+    assert.deepEqual(await page.evaluate(() => globalThis.managedOpens), []);
+    assert.deepEqual(fixture.errors, []);
+  } finally { await fixture.close(); }
+});
+
+test('knowledge-wiki: detail headers keep titles and controls accessible at sidebar widths', { timeout: 90000 }, async () => {
   const fixture = await openKnowledgeFixture({ preview: true });
   try {
     const { frame, page, client } = fixture;
@@ -1166,9 +1329,14 @@ test('knowledge-wiki: detail headers keep actions and status beside the title at
         await frame.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
         const geometry = await frame.locator('.reader>.reader-heading').evaluate(header => {
           const rect = header.getBoundingClientRect();
-          const buttons = [...header.querySelectorAll('button')];
+          const buttons = [...header.querySelectorAll('button, .article-actions-disclosure > summary, .source-actions-disclosure > summary')].filter(control =>
+            control.getClientRects().length && (control.tagName === 'SUMMARY' || !control.closest('details:not([open])')),
+          );
+          const toolbar = header.querySelector('.article-reading-toolbar');
+          const title = header.querySelector('h2').getBoundingClientRect();
           return {
             height: rect.height,
+            articleToolbarBelowTitle: toolbar && toolbar.getBoundingClientRect().top >= title.bottom,
             aligned: buttons.every(button => {
               const box = button.getBoundingClientRect();
               return box.top >= rect.top - 1 && box.bottom <= rect.bottom + 1;
@@ -1177,8 +1345,23 @@ test('knowledge-wiki: detail headers keep actions and status beside the title at
             overflow: document.documentElement.scrollWidth > innerWidth,
           };
         });
-        assert.ok(geometry.aligned && geometry.iconButtons, `${kind}: controls remain accessible icons in the title row`);
-        assert.ok(geometry.height <= 36, `${kind}: the header stays one compact row`);
+        assert.ok(geometry.aligned, `${kind}: visible controls stay within the header`);
+        if (kind === 'article') {
+          assert.ok(geometry.articleToolbarBelowTitle, 'The article title uses a row of its own.');
+          const toolbar = frame.locator('.article-reading-toolbar');
+          const edit = toolbar.getByRole('button', { name: '编辑正文', exact: true });
+          const actions = toolbar.locator('summary[aria-label="文章操作"]');
+          assert.equal(await edit.getAttribute('title'), '编辑正文');
+          assert.equal((await edit.textContent()).trim(), '');
+          assert.ok(await edit.locator('svg').isVisible());
+          const size = control => control.evaluate(node => [node.offsetWidth, node.offsetHeight]);
+          assert.deepEqual(await size(edit), [28, 28]);
+          assert.deepEqual(await size(actions), [28, 28]);
+          assert.equal(await frame.locator('.article-reader .reader-heading h2').evaluate(node => getComputedStyle(node).fontSize), '16px');
+        } else {
+          assert.ok(geometry.iconButtons, `${kind}: controls remain accessible icons in the title row`);
+          assert.ok(geometry.height <= 36, `${kind}: the header stays one compact row`);
+        }
         assert.equal(geometry.overflow, false, `${kind}: no horizontal page overflow`);
         assert.equal(await frame.locator('[data-app-content]>.action').count(), 0, `${kind}: back has no separate action row`);
         if (kind === 'source') {
@@ -1190,6 +1373,9 @@ test('knowledge-wiki: detail headers keep actions and status beside the title at
           assert.equal(await state.getAttribute('role'), 'img');
           assert.equal(await state.getAttribute('aria-label'), '已解析');
           assert.equal(await state.getAttribute('title'), '已解析');
+          const actions = frame.locator('.source-actions-disclosure');
+          assert.equal(await actions.getAttribute('open'), null);
+          assert.equal(await actions.locator('summary').getAttribute('aria-label'), '资料操作');
           const metadata = frame.locator('.source-original-metadata');
           assert.equal(await metadata.getAttribute('open'), null);
           assert.match(await metadata.textContent(), /application\/pdf/);
@@ -1284,7 +1470,9 @@ test('knowledge-wiki: source, article and library names use guarded edits and ve
     const dialog = frame.getByRole('dialog', { name: '重命名', exact: true });
     const renameCalls = () => page.evaluate(() => globalThis.calls.filter(name => name === 'knowledge_rename').length);
     await show({ kind: 'source', id: source.source.id });
-    await frame.locator('.reader-heading').getByRole('button', { name: '重命名', exact: true }).click();
+    const sourceActions = frame.locator('.source-actions-disclosure');
+    await sourceActions.locator('summary[aria-label="资料操作"]').click();
+    await sourceActions.getByRole('button', { name: '重命名', exact: true }).click();
     await dialog.getByLabel('新名称', { exact: true }).fill('../unsafe.md');
     await dialog.getByRole('button', { name: '保存名称', exact: true }).click();
     await dialog.getByText('请输入有效名称，不能包含路径或控制字符。', { exact: true }).waitFor();
@@ -1299,11 +1487,11 @@ test('knowledge-wiki: source, article and library names use guarded edits and ve
     const staged = (await knowledgeCall(client, 'wiki_commit', { operationId: randomUUID(), baseRevision: 0, payload: { pages: [{ id, expectedRevision: 0, title: '原文章标题', markdown: '正文和引用保持不变。', tags: [], citationIds: [source.anchors[0].id] }], relations: [] } })).data;
     await knowledgeCall(client, 'wiki_apply', { operationId: randomUUID(), candidateId: staged.id, contentHash: staged.contentHash, baseRevision: staged.baseRevision });
     await show({ kind: 'page', id, revision: 1 });
-    await frame.locator('.reader-heading').getByRole('button', { name: '重命名', exact: true }).click();
+    await chooseArticleAction(frame, '重命名');
     await dialog.getByRole('button', { name: '保存名称', exact: true }).click(); await dialog.waitFor({ state: 'hidden' });
     assert.equal(await renameCalls(), 1, 'An unchanged title must not invalidate existing review candidates.');
     fixture.dropNextResponse('knowledge_rename');
-    await frame.locator('.reader-heading').getByRole('button', { name: '重命名', exact: true }).click();
+    await chooseArticleAction(frame, '重命名');
     await dialog.getByLabel('新名称', { exact: true }).fill('新的文章标题');
     await dialog.getByRole('button', { name: '保存名称', exact: true }).click();
     await dialog.getByRole('button', { name: '核对改名结果', exact: true }).waitFor();
@@ -1312,7 +1500,7 @@ test('knowledge-wiki: source, article and library names use guarded edits and ve
     await dialog.waitFor({ state: 'hidden' }); await frame.getByRole('heading', { name: '新的文章标题', exact: true }).waitFor();
     assert.equal(await renameCalls(), 2);
     assert.equal((await knowledgeCall(client, 'knowledge_read', { kind: 'page', id, revision: 1 })).data.page.title, '原文章标题');
-    await frame.locator('.reader-heading').getByRole('button', { name: '重命名', exact: true }).click();
+    await chooseArticleAction(frame, '重命名');
     await knowledgeCall(client, 'knowledge_rename', { kind: 'page', id, expectedRevision: 2, name: '别处更新的标题', operationId: randomUUID() });
     await dialog.getByLabel('新名称', { exact: true }).fill('不能覆盖的标题');
     await dialog.getByRole('button', { name: '保存名称', exact: true }).click();
@@ -1486,6 +1674,54 @@ test('knowledge-wiki: graph is stable, keyboard accessible and animated within e
   } finally { await fixture.close(); }
 });
 
+test('knowledge-wiki: sidebar articles render old escapes and keep secondary actions out of the reading flow', { timeout: 90000 }, async () => {
+  const fixture = await openKnowledgeFixture();
+  try {
+    const { client, frame, page } = fixture;
+    const title = 'Research sources and their role in organizing knowledge across multiple domains';
+    const markdown = String.raw`- Applications\: retrieval\, multimodal RAG\, and virtual\-environment use\.`;
+    const source = (await knowledgeCall(client, 'source_import', {
+      operationId: randomUUID(), title: '视觉记忆文献综述', name: 'review.md', mimeType: 'text/markdown',
+      text: 'Retrieval, multimodal RAG, and virtual-environment use are included in this synthetic example.',
+    })).data;
+    await knowledgeCall(client, 'source_extract', { operationId: randomUUID(), sourceVersionId: source.id, action: 'run' });
+    const evidence = (await knowledgeCall(client, 'knowledge_read', { kind: 'source', id: source.id })).data.anchors[0];
+    const article = await createArticle(client, title, markdown, [evidence.id]);
+    await page.setViewportSize({ width: 1180, height: 750 });
+    const result = await knowledgeCall(client, 'open_knowledge');
+    await page.evaluate(value => globalThis.sendResult({ content: [], structuredContent: value }), result);
+    const catalog = frame.locator('.wiki-workspace-catalog');
+    await catalog.getByRole('button', { name: '知识', exact: true }).click();
+    await catalog.locator('.row').filter({ hasText: title }).click();
+    const detail = frame.locator('.wiki-workspace-detail');
+    await detail.getByRole('heading', { name: title, exact: true }).waitFor();
+    const menu = detail.locator('.article-actions-disclosure');
+    assert.equal(await detail.locator('.current-links').count(), 0);
+    assert.equal(await detail.locator('.markdown li').textContent(), 'Applications: retrieval, multimodal RAG, and virtual-environment use.');
+    const reference = detail.getByRole('button', { name: /视觉记忆文献综述.*第 1 行/ });
+    assert.ok(await reference.isVisible());
+    assert.ok(await reference.evaluate(row => {
+      const title = row.querySelector('.article-reference-title').getBoundingClientRect();
+      const location = row.querySelector('.article-reference-location').getBoundingClientRect();
+      return Math.abs((title.top + title.bottom) - (location.top + location.bottom)) < 2 && title.right <= location.left;
+    }));
+    assert.ok(await detail.getByRole('button', { name: '编辑正文', exact: true }).isVisible());
+    assert.equal(await menu.getByRole('button', { name: '重命名' }).isVisible(), false);
+    const summary = menu.locator('summary');
+    await summary.press('Enter');
+    await menu.getByRole('button', { name: '重命名' }).waitFor();
+    await summary.press('Escape');
+    assert.equal(await summary.evaluate(node => node === document.activeElement && !node.parentElement.open), true);
+    assert.ok(await detail.locator('.reader-heading h2').evaluate(node => node.offsetHeight > parseFloat(getComputedStyle(node).lineHeight)));
+    await mkdir('test-results/ui', { recursive: true });
+    await summary.evaluate(node => node.blur());
+    await detail.screenshot({ path: 'test-results/ui/knowledge-wiki-article-detail.png' });
+    const saved = await knowledgeCall(client, 'knowledge_read', { kind: 'page', id: article.id, revision: article.revision });
+    assert.equal(saved.data.page.markdown, markdown);
+    assert.deepEqual(fixture.errors, []); assert.deepEqual(fixture.requests, []);
+  } finally { await fixture.close(); }
+});
+
 test('knowledge-wiki: current backlinks, health findings and versioned policy use real tools', { timeout: 90000 }, async () => {
   const fixture = await openKnowledgeFixture();
   try {
@@ -1498,7 +1734,8 @@ test('knowledge-wiki: current backlinks, health findings and versioned policy us
     await page.evaluate(result => globalThis.sendResult({ content: [], structuredContent: result }), target);
     await frame.locator('.current-links .row').first().waitFor();
     assert.match(await frame.locator('.current-links').innerText(), /同名检查条目|指向当前/);
-    assert.match(await frame.locator('.current-links').innerText(), /不代表旧正文当时的关系/);
+    assert.equal(await frame.locator('.current-links h3').textContent(), '关联文章');
+    assert.equal(await frame.locator('.current-links > p').count(), 0);
     const health = await openLibraryTool(frame, '知识检查');
     await health.locator('.health-finding').first().waitFor();
     assert.match(await health.innerText(), /缺少引用|同名知识|已声明矛盾/);
@@ -1811,7 +2048,7 @@ test('knowledge-wiki: empty library remains usable and responsive offline', { ti
   try {
     const { page, frame } = fixture;
     await frame.getByRole('button', { name: '读取知识库', exact: true }).click();
-    await frame.getByRole('heading', { name: '从一份资料开始' }).waitFor();
+    await frame.getByRole('heading', { name: '知识库已打开' }).waitFor();
     for (const reducedMotion of ['no-preference', 'reduce']) {
       await page.emulateMedia({ reducedMotion });
       for (const width of [320, 360, 440, 520, 736]) {
@@ -2039,7 +2276,7 @@ test('knowledge-wiki: source-scoped catalog, direct authoring and article links 
     const created = (await knowledgeCall(client, 'knowledge_list', { kind: 'page', exactTitle: '手写导航笔记' })).data;
     assert.equal(created.total, 1);
     assert.equal(created.items[0].revision, 1);
-    await frame.getByRole('button', { name: '正文链接与反链', exact: true }).click();
+    await frame.getByRole('button', { name: '正文链接', exact: true }).click();
     const bodyLinks = frame.locator('.article-links');
     await bodyLinks.getByText('目标重名', { exact: true }).waitFor();
     await bodyLinks.getByText('目标缺失', { exact: true }).waitFor();
@@ -2056,7 +2293,7 @@ test('knowledge-wiki: source-scoped catalog, direct authoring and article links 
     await frame.getByText('链接指向的文章找不到或已移除。', { exact: true }).waitFor();
     await frame.getByRole('button', { name: '按标题打开', exact: true }).click();
     await frame.getByRole('heading', { name: '关联目的地', exact: true }).waitFor();
-    await frame.getByRole('button', { name: '正文链接与反链', exact: true }).click();
+    await frame.getByRole('button', { name: '正文链接', exact: true }).click();
     await bodyLinks.getByRole('button', { name: /手写导航笔记.*指向当前/ }).first().waitFor();
 
     await knowledgeCall(client, 'knowledge_rename', { operationId: randomUUID(), kind: 'page', id: target.id, expectedRevision: 1, name: '改名后的目的地' });
@@ -2089,7 +2326,7 @@ test('knowledge-wiki: backlinks pagination rejects a changed snapshot and hides 
     };
     await stage([article, target, origin]);
     await openRevision(1);
-    const toggle = frame.getByRole('button', { name: '正文链接与反链', exact: true });
+    const toggle = frame.getByRole('button', { name: '正文链接', exact: true });
     await toggle.click();
     const results = frame.locator('.article-links');
     const more = results.getByRole('button', { name: '加载更多', exact: true });
@@ -2109,8 +2346,8 @@ test('knowledge-wiki: backlinks pagination rejects a changed snapshot and hides 
     assert.equal(await results.locator('.article-link-issue').count(), 0);
     await stage([{ ...article, expectedRevision: 1, markdown: '第二版合成正文' }]);
     await openRevision(1);
-    await frame.locator('.current-links').getByText('暂无当前关联', { exact: true }).waitFor();
     await toggle.waitFor({ state: 'hidden' });
+    assert.equal(await frame.locator('.current-links').count(), 0);
     assert.deepEqual(fixture.errors, []);
   } finally { await fixture.close(); }
 });
@@ -2495,7 +2732,7 @@ test('knowledge-wiki: real import, evidence, candidate review and embedded graph
     }
     await frame.getByRole('button', { name: '阅读全文', exact: true }).click();
     await page.screenshot({ path: 'test-results/ui/knowledge-wiki-reading.png' });
-    await frame.locator('.reader .pill').first().click();
+    await frame.locator('.article-reference').first().click();
     await frame.locator('.status.loading').waitFor({ state: 'hidden' });
     await page.screenshot({ path: 'test-results/ui/knowledge-wiki-source.png' });
     assert.deepEqual(fixture.requests, []);

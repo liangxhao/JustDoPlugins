@@ -3,11 +3,47 @@
 .markdown .wiki-page-link { display:inline; padding:0; border:0; background:transparent; font:inherit; text-align:inherit; }
 .markdown a:hover,.markdown .wiki-page-link:hover { text-decoration-thickness:2px; }
 .markdown a:focus-visible,.markdown .wiki-page-link:focus-visible,.markdown-table-scroll:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:3px; }
+.article-reader .reader-heading { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:8px; margin-block-end:14px; }
+.article-reader .reader-heading h2 { font-size:16px; font-weight:650; line-height:1.35; white-space:normal; }
+.article-reader .reader-heading h2:first-child { grid-column:1 / -1; }
+.article-reading-toolbar { grid-column:1 / -1; display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; }
+.article-reader .reader-metadata { margin:0; }
+.article-reader .markdown { font-size:14px; line-height:1.8; max-inline-size:72ch; }
+.article-reader .markdown>:first-child { margin-block-start:0; }
+.article-reader .markdown>:last-child { margin-block-end:0; }
+.article-reader .markdown :is(ul,ol) { padding-inline-start:1.35em; }
+.article-reader .markdown li::marker { color:var(--accent); }
+.article-actions { display:flex; align-items:center; flex:none; gap:4px; }
+.article-actions .tool,.detail-actions-disclosure>summary { width:28px; height:28px; min-width:28px; padding:0; border-radius:7px; color:var(--muted); }
+.article-actions .tool svg,.detail-actions-disclosure>summary svg { width:16px; height:16px; }
+.detail-actions-disclosure { position:relative; }
+.detail-actions-disclosure>summary { list-style:none; cursor:pointer; }
+.detail-actions-disclosure>summary::marker,.detail-actions-disclosure>summary::-webkit-details-marker { display:none; }
+.detail-actions-disclosure>summary svg { fill:none; stroke:currentColor; stroke-width:1.8; }
+.article-actions .tool:hover,.detail-actions-disclosure>summary:hover,.detail-actions-disclosure[open]>summary { background:var(--tint); color:var(--accent); }
+.detail-actions-disclosure>summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.article-action-list { position:absolute; z-index:3; inset-inline-end:0; top:calc(100% + 5px); min-width:158px; padding:4px; background:var(--surface); border:1px solid var(--line); border-radius:11px; box-shadow:0 5px 22px #11182722; }
+.article-action-list .menu-action { padding:7px 9px; white-space:nowrap; }
+.article-action-list [data-delete-target] { border-top:1px solid var(--line); border-start-start-radius:0; border-start-end-radius:0; }
+.article-reader :is(.article-references,.current-links) { margin-block-start:19px; padding-block-start:13px; border-top:1px solid var(--line); }
+.article-reader :is(.article-references,.current-links)>h3 { margin:0 0 8px; font-size:13px; }
+.article-references { display:grid; gap:5px; }
+.article-reference { display:flex; align-items:center; gap:7px; width:100%; min-width:0; min-height:31px; padding:6px 8px; text-align:start; background:var(--graph); }
+.article-reference:hover { background:var(--tint); }
+.article-reference svg { width:14px; height:14px; color:var(--muted); }
+.article-reference-title,.article-reference-location { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.article-reference-title { flex:1; font-size:13px; font-weight:600; }
+.article-reference-location { max-width:42%; }
+.article-references .action { justify-self:start; }
+.article-reader .current-links .row { border:0; background:var(--graph); }
+.article-reader .current-links .row:hover { background:var(--tint); }
+.article-reader .current-links details { margin:5px 0 8px 10px; }
+.article-reader .current-links details>summary { cursor:pointer; }
 .article-links { display:grid; gap:6px; margin-top:16px; }
 .article-links-header { display:flex; align-items:center; gap:4px; }
 .article-links-filters { display:flex; flex-wrap:wrap; gap:4px; }
 .article-links-filters [aria-pressed=true] { color:var(--accent); background:var(--tint); }
-.article-links-toggle.tool { justify-self:start; gap:5px; padding-inline:6px; }
+.article-links-toggle.tool { justify-self:start; gap:5px; padding-inline:6px; font-size:13px; color:var(--muted); }
 .article-links-toggle[aria-expanded=true] { color:var(--accent); background:var(--tint); }
 .article-links .action { justify-self:start; }
 .article-links p { margin:0; }

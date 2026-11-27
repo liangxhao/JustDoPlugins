@@ -1,4 +1,5 @@
 import { fitGraphCamera, layoutGraphNodes } from './graph-layout';
+import type { GraphEdge } from '../contracts';
 import type { ResearchGraph } from '../research-contracts';
 
 export interface GraphItem { id: string; label: string; kind: 'page' | 'source'; tone?: string; description?: string }
@@ -6,7 +7,7 @@ export interface GraphLink {
   id?: string;
   source: string;
   target: string;
-  kind: 'reference' | 'related' | 'supports' | 'contradicts' | ResearchGraph['relations'][number]['kind'];
+  kind: GraphEdge['kind'] | ResearchGraph['relations'][number]['kind'];
   label: string;
 }
 interface Point { x: number; y: number }

@@ -15,6 +15,7 @@ export async function openKnowledgeFixture(options = {}) {
   const packaged = process.env.KNOWLEDGE_WIKI_PACKAGE_DIR;
   if (!packaged) await assertFreshAppBuild('knowledge-wiki');
   const directory = await mkdtemp(join(tmpdir(), 'knowledge-wiki-ui-'));
+  const dataDirectory = join(directory, 'library');
   const client = new Client({ name: 'Knowledge browser fixture', version: '1' });
   let activeClient = client;
   const alternateClients = [];
@@ -41,7 +42,7 @@ export async function openKnowledgeFixture(options = {}) {
     await client.connect(new StdioClientTransport({
       command: process.execPath,
       args: [join(runtime, 'server.cjs')], cwd: working,
-      env: { ...process.env, MCP_APP_DATA_DIR: join(directory, 'library'), NPM_CONFIG_CACHE: cache }, stderr: 'pipe',
+      env: { ...process.env, MCP_APP_DATA_DIR: dataDirectory, NPM_CONFIG_CACHE: cache }, stderr: 'pipe',
     }));
     const resources = await client.listResources();
     const resource = resources.resources.find(item => item.mimeType === 'text/html;profile=mcp-app');
@@ -67,7 +68,7 @@ export async function openKnowledgeFixture(options = {}) {
             dropTool = undefined; res.writeHead(502).end(); return;
           }
           const result = path === '/resource' ? await activeClient.readResource(params) : await activeClient.callTool(params);
-          if (path === '/tool' && held && held.name === params.name && held.id === params.arguments?.id) {
+          if (path === '/tool' && held && held.name === params.name && held.id === (params.arguments?.id ?? params.arguments?.sourceVersionId)) {
             const current = held; held = undefined; current.captured(); await current.promise;
           }
           if (path === '/tool' && dropTool === params.name) { dropTool = undefined; res.writeHead(502).end(); return; }
@@ -93,15 +94,22 @@ export async function openKnowledgeFixture(options = {}) {
     if (options.message) hostOptions.set('message', '1');
     if (options.reflectContext) hostOptions.set('reflectContext', '1');
     if (options.preview) hostOptions.set('preview', '1');
+    if (options.managedFile) hostOptions.set('managedFile', '1');
+    const appFrame = async () => {
+      await page.waitForFunction(() => globalThis.initialized, undefined, { timeout: 45000 });
+      let frame = page.frames().find(frame => frame.url().includes('/app.html'));
+      if (!frame) {
+        for (const candidate of page.frames()) if (await candidate.locator('[data-app-content]').count()) frame = candidate;
+      }
+      assert.ok(frame, 'App content must initialize through the real resource relay.');
+      return frame;
+    };
     await page.goto(`http://127.0.0.1:${server.address().port}/?${hostOptions}`);
-    await page.waitForFunction(() => globalThis.initialized, undefined, { timeout: 45000 });
-    const frame = page.frames().find(frame => frame.url().includes('/app.html'));
-    let appFrame = frame;
-    if (!appFrame) {
-      for (const candidate of page.frames()) if (await candidate.locator('[data-app-content]').count()) appFrame = candidate;
-    }
-    assert.ok(appFrame, 'App content must initialize through the real resource relay.');
-    return { page, frame: appFrame, client, context, errors, requests, close, activatePrimary: () => { activeClient = client; }, alternateLibrary: async () => {
+    const frame = await appFrame();
+    return { page, frame, client, context, errors, requests, close, dataDirectory, reopen: async () => {
+      await page.reload();
+      return appFrame();
+    }, activatePrimary: () => { activeClient = client; }, alternateLibrary: async () => {
       const alternative = new Client({ name: 'Alternative synthetic library', version: '1' });
       const alternativeDirectory = join(directory, `alternate-${alternateClients.length}`); await mkdir(alternativeDirectory);
       await alternative.connect(new StdioClientTransport({ command: process.execPath, args: [join(runtime, 'server.cjs')], cwd: alternativeDirectory, env: { ...process.env, MCP_APP_DATA_DIR: join(alternativeDirectory, 'library'), NPM_CONFIG_CACHE: cache }, stderr: 'pipe' }));

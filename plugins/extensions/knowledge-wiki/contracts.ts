@@ -20,7 +20,12 @@ export type PageCategory = z.infer<typeof pageCategorySchema>;
 export const sourceFolderSchema = z.array(z.string().min(1).max(80)
   .refine(value => value === value.trim() && value !== '.' && value !== '..' && !/[\\/:<>"|?*\x00-\x1f\x7f-\x9f]/.test(value), 'Supply safe relative folder segments without paths or control characters.')).max(8);
 export const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
-const urlSchema = z.string().max(2048).url().refine(value => /^https?:\/\//i.test(value));
+const urlSchema = z.string().max(2048).url().refine(value => {
+  const authority = /^https?:\/\/([^/?#]+)/i.exec(value)?.[1];
+  if (!authority || authority.includes('@') || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return !url.username && !url.password;
+}, 'Supply an HTTP(S) source URL without credentials.');
 
 export const locatorSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('text'), startLine: z.number().int().positive(), endLine: z.number().int().positive() }).strict(),
@@ -97,6 +102,8 @@ export interface SourceVersion {
   byteLength: number;
   capturedAt: string;
   url?: string;
+  /** This version has no immutable byte object. Its managed file may have changed. */
+  editable?: true;
   extraction?: ExtractionSummary;
   resourceUri: string;
 }
@@ -176,11 +183,13 @@ export interface GraphNode {
   /** Explicit saved article category; graph layout never infers a category. */
   category?: PageCategory;
 }
+export const explicitRelationKindSchema = z.enum(['related', 'supports', 'contradicts', 'listed_in', 'subcategory_of']);
+export const graphRelationKindSchema = z.enum(['reference', ...explicitRelationKindSchema.options]);
 export interface GraphEdge {
   id: string;
   from: string;
   to: string;
-  kind: 'reference' | 'related' | 'supports' | 'contradicts';
+  kind: z.infer<typeof graphRelationKindSchema>;
   anchorIds: string[];
 }
 export interface KnowledgeGraph {
@@ -199,8 +208,10 @@ export interface Overview {
 
 export const sourceImportSchema = z.object({
   operationId: operationIdSchema,
+  libraryId: idSchema.optional(),
   sourceId: idSchema.optional(),
   deduplicate: z.boolean().optional(),
+  editable: z.boolean().optional(),
   folder: sourceFolderSchema.optional(),
   title: titleSchema,
   name: z.string().min(1).max(255),
@@ -273,11 +284,15 @@ export interface RenameResult {
 }
 export const sourceExtractSchema = z.object({
   operationId: operationIdSchema,
+  libraryId: idSchema.optional(),
   sourceVersionId: idSchema,
   expectedExtractionId: idSchema.nullable().optional(),
-  action: z.enum(['run', 'attach']).default('run'),
+  action: z.enum(['run', 'attach', 'refresh']).default('run'),
+  reuse: z.literal(true).optional(),
   extraction: extractionInputSchema.optional(),
-}).strict().refine(value => value.action === 'attach' ? Boolean(value.extraction) : !value.extraction, 'Only attach accepts an extraction.');
+}).strict().refine(value => value.action === 'attach' ? Boolean(value.extraction) : !value.extraction, 'Only attach accepts an extraction.')
+  .refine(value => value.reuse === undefined || value.action === 'run', 'Only run can reuse a saved extraction.')
+  .refine(value => value.action !== 'refresh' || value.expectedExtractionId !== undefined, 'Refresh requires the current extraction ID or null.');
 export type SourceExtractInput = z.infer<typeof sourceExtractSchema>;
 export const pageMutationSchema = z.object({
   id: idSchema,
@@ -404,9 +419,9 @@ export const readSchema = z.object({
 export type ReadInput = z.infer<typeof readSchema>;
 export const changesSchema = z.object({
   afterSequence: z.number().int().min(0).default(0),
-  limit: z.number().int().min(1).max(100).default(50),
+  limit: z.number().int().min(0).max(100).default(50),
   operationId: operationIdSchema.optional(),
-}).strict();
+}).strict().refine(value => value.limit !== 0 || Boolean(value.operationId), { message: 'A receipt-only lookup needs an operation ID.', path: ['operationId'] });
 export type ChangesInput = z.infer<typeof changesSchema>;
 export interface ChangeRecord { sequence: number; kind: string; entityId: string; revision: number; createdAt: string }
 export interface ChangesResult { changes: ChangeRecord[]; hasMore: boolean; operation?: { id: string; found: boolean; result?: unknown } }
@@ -518,7 +533,7 @@ export interface KnowledgeLinks {
     id: string;
     from: PageSummary;
     to: PageSummary;
-    kind: 'related' | 'supports' | 'contradicts';
+    kind: z.infer<typeof explicitRelationKindSchema>;
     anchorIds: string[];
     direction: 'in' | 'out';
   }[];
@@ -584,7 +599,7 @@ export const initialTargetSchema = z.discriminatedUnion('kind', [
 export const resultSchema = z.object({
   ok: z.literal(true),
   library: z.object({ id: idSchema, title: titleSchema, nameRevision: revisionSchema, revision: revisionSchema, changeSequence: revisionSchema }).strict(),
-  type: z.enum(['overview', 'source', 'extraction', 'page', 'anchor', 'anchor_part', 'candidate', 'commit', 'search', 'graph', 'changes', 'evidence', 'export', 'organization_queue', 'organization_batch', 'knowledge_links', 'body_links', 'knowledge_health', 'knowledge_policy', 'rename', 'list', 'history', 'groups', 'catalog_update', 'delete_preview', 'deleted', 'research_scope', 'research_evidence', 'research_draft', 'research_published', 'research_view', 'research_graph']),
+  type: z.enum(['overview', 'source', 'source_managed_file', 'extraction', 'page', 'anchor', 'anchor_part', 'candidate', 'commit', 'search', 'graph', 'changes', 'evidence', 'export', 'organization_queue', 'organization_batch', 'knowledge_links', 'body_links', 'knowledge_health', 'knowledge_policy', 'rename', 'list', 'history', 'groups', 'catalog_update', 'delete_preview', 'deleted', 'research_scope', 'research_evidence', 'research_draft', 'research_published', 'research_view', 'research_graph', 'bibliography']),
   data: z.unknown(),
   initialTarget: initialTargetSchema.optional(),
 }).strict();
@@ -592,7 +607,7 @@ export type KnowledgeResult = z.infer<typeof resultSchema>;
 export type WriteGuard = () => void;
 
 export class KnowledgeError extends Error {
-  constructor(public readonly code: 'INVALID_INPUT' | 'NOT_FOUND' | 'CONFLICT' | 'LIMIT_EXCEEDED' | 'INTEGRITY' | 'CLOSED' | 'EXPIRED' | 'CANCELLED', message: string, public readonly currentRevision?: number) {
+  constructor(public readonly code: 'INVALID_INPUT' | 'NOT_FOUND' | 'CONFLICT' | 'LIMIT_EXCEEDED' | 'INTEGRITY' | 'CLOSED' | 'EXPIRED' | 'CANCELLED' | 'HISTORICAL_SOURCE' | 'SOURCE_EDITED', message: string, public readonly currentRevision?: number) {
     super(message);
     this.name = 'KnowledgeError';
   }

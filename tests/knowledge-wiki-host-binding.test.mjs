@@ -81,10 +81,10 @@ async function probe(temp) {
     await client.connect(new StdioClientTransport({ command: process.execPath, args: server.args, cwd: server.cwd, env: { ...getDefaultEnvironment(), ...server.env }, stderr: 'pipe' }));
     const discovered = (await client.listTools()).tools;
     const modelNames = discovered.filter(item => (item._meta?.ui?.visibility ?? ['model', 'app']).includes('model')).map(item => item.name);
-    for (const name of ['organization_batch', 'research_start', 'research_evidence', 'research_draft', 'research_publish'])
+    for (const name of ['knowledge_bibliography', 'organization_batch', 'research_start', 'research_evidence', 'research_draft', 'research_publish'])
       assert.ok(modelNames.includes(name));
-    assert.equal(modelNames.length, 22);
-    assert.equal(new Set([...modelNames, tool.name, sourceFile.name]).size, 24);
+    assert.equal(modelNames.length, 23);
+    assert.equal(new Set([...modelNames, tool.name, sourceFile.name]).size, 25);
     assert.equal(tool.name, 'knowledge_import_download');
     for (const alias of ['knowledge_groups', 'organization_queue', 'knowledge_history', 'knowledge_links', 'research_graph_read']) assert.ok(!modelNames.includes(alias));
     const call = async (name, args) => { const result = await client.callTool({ name, arguments: args }); assert.ok(!result.isError, name + ': ' + JSON.stringify(result)); return result.structuredContent; };

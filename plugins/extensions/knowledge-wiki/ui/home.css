@@ -1,0 +1,126 @@
+.empty.wiki-home {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  inline-size: min(100% - 24px, 408px);
+  margin: clamp(24px, 10vh, 74px) auto 24px;
+  padding: 12px 4px;
+  overflow-wrap: anywhere;
+}
+
+.wiki-home-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 48px;
+  block-size: 48px;
+  margin-block-end: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  border-radius: 14px;
+  background: var(--tint);
+  color: var(--accent);
+}
+
+.wiki-home-mark svg {
+  inline-size: 23px;
+  block-size: 23px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wiki-home h2 {
+  margin: 0;
+  font-size: clamp(19px, 4.8vw, 23px);
+  line-height: 1.28;
+}
+
+.wiki-home p {
+  max-inline-size: 38ch;
+  margin: 0;
+  line-height: 1.6;
+}
+
+.wiki-home-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  justify-content: center;
+  gap: 8px;
+  max-inline-size: 100%;
+  margin-block-start: 6px;
+}
+
+.wiki-home .wiki-home-button {
+  justify-content: center;
+  min-inline-size: 0;
+  min-block-size: 40px;
+  padding: 7px 13px;
+  border-radius: 9px;
+  line-height: 1.35;
+}
+
+.wiki-home .wiki-home-button svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.wiki-home .wiki-home-button,
+.wiki-catalog-retry.action {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: inherit;
+}
+
+.wiki-home .wiki-home-button:hover:not(:disabled),
+.wiki-catalog-retry.action:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+}
+
+.wiki-home .wiki-home-button:focus-visible,
+.wiki-catalog-retry.action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.wiki-home .wiki-home-button:disabled,
+.wiki-catalog-retry.action:disabled {
+  cursor: default;
+  opacity: .55;
+}
+
+.wiki-catalog-retry.action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: 100%;
+  padding: 5px 9px;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.wiki-catalog-retry svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+@media (max-width: 340px) {
+  .wiki-home-actions {
+    grid-auto-flow: row;
+    inline-size: min(100%, 220px);
+  }
+
+  .wiki-home .wiki-home-button {
+    inline-size: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .wiki-home .wiki-home-button {
+    min-block-size: 44px;
+  }
+}

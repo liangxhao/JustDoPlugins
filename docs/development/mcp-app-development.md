@@ -244,6 +244,8 @@ const icons = [
 
 插件还可按需请求宿主打开自身归档的原件。宿主通过 `experimental['ui/preview-resource'] = { version: 1 }` 公告能力。App 发送同名请求，参数为 `{ name, mimeType, sha256, resources: [{ uri, byteLength }] }`，按原始字节顺序提供最多四个 MCP 资源；单段最多 8 MiB，总计最多 32 MiB。宿主通过当前 App 视图读取资源，核对 URI、MIME、每段长度和完整哈希后用现有文件查看器打开。插件提供安全的文件名和资源引用，不提供本机路径，不将原件传入模型上下文。用户离开资料、切换归档版本或关闭 App 时取消尚未完成的请求。宿主未公告能力时，App 保持原有阅读功能。
 
+本机扩展保存可编辑原件时，可使用宿主公告的 `experimental['ui/open-managed-file'] = { version: 1 }`。用户打开文件后，App 请求 `ui/open-managed-file`，只提供 `{path}`，路径格式为 `files/<uuid>/<文件名>`，相对于该扩展的宿主管理数据目录。宿主通过当前原生服务确认归属，并用正常文件入口显示。编辑和保存由对应查看器处理，文件也可由其它本机软件修改。
+
 需要更大的快照或源文件写回时，可实现宿主支持的 `mcp-app-files.open.<serverName>` 和 `mcp-app-files.resource.<serverName>` 约定。它们是额外适配，不是所有 MCP App 的必需项。文件大小、格式、路径边界、视图权限、ETag 冲突、备份和写入回执由插件负责；源文件写回不等于通过保存对话框导出。
 
 ### 对话上下文和当前内容修改

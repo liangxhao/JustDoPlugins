@@ -45,6 +45,16 @@ test('Markdown tables retain escaped/code pipes, align columns and leave malform
   });
 });
 
+test('Markdown reads saved research punctuation while keeping literal code and backslashes', () => {
+  const body = String.raw`- Applications\: retrieval\, multimodal RAG\, and virtual\-environment use\.`;
+  const code = String.raw`C:\reports\part\-a\.md`;
+  render(body + '\n\n`' + code + '`\n\n' + String.raw`literal \\: and \\#`, root => {
+    assert.equal(root.querySelector('li').textContent, 'Applications: retrieval, multimodal RAG, and virtual-environment use.');
+    assert.equal(root.querySelector('code').textContent, code);
+    assert.equal(root.querySelector('p:last-child').textContent, String.raw`literal \: and \#`);
+  });
+});
+
 test('Markdown links accept only explicit safe protocols and never activate embedded resources', () => {
   const unsafe = ['javascript:alert%281%29', 'data:text/html,hello', 'file:///secret', '//example.org', '/relative', 'https:\\example.org', 'https://example.org/white space', 'https://example.org/\u0001control', 'mailto:'];
   render('[web](https://example.org/path?q=hello#part) [plain](http://example.org) [mail](mailto:reader@example.org?subject=Hello)\n\n' + unsafe.map((url, i) => `[unsafe${i}](${url})`).join(' ') + '\n\n![image](https://example.org/image.png) <img src="https://example.org/pixel"> <script>bad()</script> `<a href=x>`', root => {

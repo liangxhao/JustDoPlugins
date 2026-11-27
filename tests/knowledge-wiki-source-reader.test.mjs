@@ -7,14 +7,20 @@ const bundled = await build({ entryPoints: ['plugins/extensions/knowledge-wiki/u
 const { sourceReader } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 const translate = key => ({ parsedContent: '解析内容', excerpt: '摘录', pageNavigation: '页码', previousPage: '上一页', nextPage: '下一页', pdfPage: '第 {page} 页', loadedPages: '已载入 {count} 页' })[key] ?? key;
 
-test('source reader keeps preview markers and evidence text inert for non-PDF blocks', () => {
+test('source reader renders prose Markdown, preserves soft breaks, and keeps remote or structured content inert', () => {
   const window = new JSDOM('<!doctype html><body>').window;
   const previous = globalThis.document; globalThis.document = window.document;
   try {
-    const reader = sourceReader([{ label: '行 1–5', excerpt: '<script>unsafe()</script>\n\nOriginal evidence.', partial: true }], translate, { key: '', page: 0 });
+    const reader = sourceReader([
+      { label: '行 1–5', excerpt: '<script>unsafe()</script>\n\nOriginal **evidence**.\nSecond line.\n\n![External](https://example.invalid/image.png)', partial: true },
+      { label: 'cell', locator: { kind: 'table', sheet: 'Values', range: 'A1' }, excerpt: '**literal cell value**' },
+      { label: 'field', locator: { kind: 'json', pointer: '/value' }, excerpt: '**literal JSON value**' },
+    ], translate, { key: '', page: 0 });
     assert.equal(reader.querySelector('.badge').textContent, '摘录');
-    assert.equal(reader.querySelectorAll('script').length, 0);
-    assert.equal(reader.querySelectorAll('.source-page-text p').length, 2);
+    assert.equal(reader.querySelectorAll('script,img,.wiki-page-link').length, 0);
+    assert.equal(reader.querySelectorAll('.source-page-text strong').length, 1);
+    assert.equal(reader.querySelector('.source-page-text strong').parentElement.textContent, 'Original evidence.\nSecond line.');
+    assert.deepEqual([...reader.querySelectorAll('.source-page-text:not(.markdown)')].map(node => node.textContent), ['**literal cell value**', '**literal JSON value**']);
     assert.match(reader.textContent, /<script>unsafe\(\)<\/script>/);
   } finally { globalThis.document = previous; window.close(); }
 });
@@ -24,7 +30,7 @@ test('source reader groups multiple fragments by their physical PDF page and mar
   const previous = globalThis.document; globalThis.document = window.document;
   try {
     const parts = [
-      { label: 'first', locator: { kind: 'pdf', page: 3 }, excerpt: 'First fragment.' },
+      { label: 'first', locator: { kind: 'pdf', page: 3 }, excerpt: '**First fragment.**\n\n17. First reference\n21. Second reference' },
       { label: 'second', locator: { kind: 'pdf', page: 3 }, excerpt: 'Second fragment.', partial: true },
       { label: 'later', locator: { kind: 'pdf', page: 5 }, excerpt: 'Later page.' },
     ];
@@ -41,6 +47,9 @@ test('source reader groups multiple fragments by their physical PDF page and mar
     assert.equal(select.getAttribute('aria-description'), '已载入 2 页');
     assert.equal(reader.querySelector('.badge').textContent, '摘录');
     assert.equal(reader.querySelectorAll('.source-page-text').length, 2);
+    assert.equal(reader.querySelector('.source-page-text strong').textContent, 'First fragment.');
+    assert.equal(reader.querySelector('.source-page-text ol').start, 17);
+    assert.deepEqual([...reader.querySelectorAll('.source-page-text li')].map(item => item.value), [17, 21]);
     assert.doesNotMatch(reader.querySelector('.source-page').textContent, /Later page/);
     assert.equal(state.page, 3);
   } finally { globalThis.document = previous; window.close(); }

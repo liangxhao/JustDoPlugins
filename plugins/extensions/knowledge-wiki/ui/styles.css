@@ -73,10 +73,25 @@
 .reader.source-reader-view { padding:0; border:0; background:transparent; }
 .source-reader-heading { min-height:28px; gap:6px; }
 .source-reader-heading h2 { font-size:15px; }
-.source-reader-heading .reader-action { width:26px; height:26px; min-width:26px; }
+.source-reader-heading .reader-action { width:28px; height:28px; min-width:28px; }
 .source-reader-heading .state-badge { flex:none; padding:4px; }
-.source-original-metadata { margin-top:8px; overflow-wrap:anywhere; }
+.source-empty-state { display:grid; grid-template-columns:auto minmax(0,1fr); gap:11px; margin:10px 0; padding:13px; border:1px solid var(--line); border-radius:12px; background:var(--graph); }
+.source-empty-icon { display:grid; width:31px; height:31px; place-items:center; border-radius:8px; background:var(--tint); color:var(--accent); }
+.source-empty-icon svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; }
+.source-empty-copy h3 { margin:1px 0 3px; font-size:14px; }
+.source-empty-copy p { margin:0; line-height:1.55; }
+.source-empty-copy p+p { margin-block-start:4px; }
+.source-empty-actions { display:flex; flex-wrap:wrap; gap:4px; margin-block-start:9px; }
+.source-empty-actions .tool { width:28px; height:28px; min-width:28px; border:1px solid var(--line); border-radius:7px; background:var(--surface); color:var(--muted); }
+.source-empty-actions .tool:hover { background:var(--tint); color:var(--accent); }
+.source-empty-actions [data-original-preview] { width:auto; gap:5px; padding-inline:7px; color:var(--accent); font-size:12px; }
+.source-empty-actions svg { width:15px; height:15px; }
+.source-reading-status { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin:7px 0 0; }
+.source-reading-status .state-badge { max-width:none; }
+.source-original-metadata { margin-top:12px; padding:8px 4px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
 .source-original-metadata summary { cursor:pointer; }
+.source-original-metadata summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.source-original-metadata p { margin:5px 0; }
 .rename-dialog { width:380px; max-width:calc(100vw - 24px); padding:22px; border:1px solid var(--line); border-radius:16px; background:var(--surface); color:inherit; box-shadow:0 18px 70px #0003; }
 .rename-dialog::backdrop { background:#10142555; }
 .rename-dialog h2 { margin:0 0 8px; font-size:18px; }
@@ -103,8 +118,13 @@
 .source-page-excerpt { white-space:nowrap; }
 .source-page-text { max-width:72ch; margin-inline:auto; font-size:14px; line-height:1.75; color:inherit; }
 .source-page-text p { margin:0 0 .95em; white-space:pre-wrap; overflow-wrap:anywhere; }
-.source-page-text:last-child p:last-child { margin-bottom:0; }
-.source-text-block { padding:11px 13px; margin:8px 0; border:1px solid var(--line); border-radius:10px; }
+.source-page-text>:first-child { margin-block-start:0; }
+.source-page-text:last-child>:last-child { margin-block-end:0; }
+.source-page-text+.source-page-text { margin-block-start:10px; }
+.source-page-text :is(ul,ol) { padding-inline-start:1.3em; }
+.source-page-text li::marker { color:var(--accent); }
+.source-text-block { padding:9px 5px 12px; }
+.source-text-block + .source-text-block { border-top:1px solid var(--line); }
 .reader .source-part-label { margin:0 0 7px; font-size:12px; color:var(--muted); font-weight:500; }
 .source-part-label>.badge { margin-inline-start:8px; }
 @media(max-width:380px) { .source-pagination { padding-inline:6px; gap:4px; } .source-page { padding-inline:10px; } }
