@@ -2,7 +2,7 @@
   "id": "univer-app",
   "name": "Univer",
   "version": "0.1.0",
-  "description": "Offline spreadsheet editor with XLSX preview, import and export.",
+  "description": "Open workspace spreadsheets, edit formulas and formatting, and export workbooks.",
   "enabledByDefault": false,
   "activation": { "onStartup": true },
   "contracts": { "gatewayMethodDispatch": ["authenticated-request"] },

@@ -1,13 +1,46 @@
 import perspective, { type Client } from '@perspective-dev/client';
+import migrateWasm from '@perspective-dev/client/dist/wasm/perspective-migrate.wasm';
+import serverWasm from '@perspective-dev/server/dist/wasm/perspective-server.wasm';
+import '@perspective-dev/viewer';
+import viewerWasm from '@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm';
 
 // The browser build embeds the classic script from the pinned client package.
 declare const PERSPECTIVE_ENGINE_WORKER_SOURCE: string;
 const STARTUP_TIMEOUT_MS = 15000;
+const bytes = (base64: string) => Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer;
+let engineReady: ReturnType<typeof perspective.init> | undefined;
+
+const startupTimeout = (zh: boolean) => new Error(
+  zh ? '本地分析引擎启动超时。' : 'The local analysis engine took too long to start.',
+);
+
+export async function initializePerspective(signal: AbortSignal, zh: boolean) {
+  signal.throwIfAborted();
+  const pending = engineReady ??= perspective.init({
+    server: bytes(serverWasm),
+    viewer: bytes(viewerWasm),
+    migrate: bytes(migrateWasm),
+  });
+  const listeners = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const stop = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { signal: listeners.signal });
+      timer = setTimeout(() => reject(startupTimeout(zh)), STARTUP_TIMEOUT_MS);
+    });
+    await Promise.race([pending, stop]);
+    signal.throwIfAborted();
+  } finally {
+    listeners.abort();
+    clearTimeout(timer);
+  }
+}
 
 export async function startPerspectiveWorker(
   signal: AbortSignal,
   zh = navigator.language.startsWith('zh'),
 ): Promise<Client> {
+  await initializePerspective(signal, zh);
   signal.throwIfAborted();
   const listeners = new AbortController();
   const source = new Blob([PERSPECTIVE_ENGINE_WORKER_SOURCE], { type: 'text/javascript' });
@@ -27,9 +60,7 @@ export async function startPerspectiveWorker(
       engine.addEventListener('error', startupFailed, options);
       engine.addEventListener('messageerror', startupFailed, options);
       signal.addEventListener('abort', () => reject(signal.reason), options);
-      timer = setTimeout(() => reject(new Error(
-        zh ? '本地分析引擎启动超时。' : 'The local analysis engine took too long to start.',
-      )), STARTUP_TIMEOUT_MS);
+      timer = setTimeout(() => reject(startupTimeout(zh)), STARTUP_TIMEOUT_MS);
     });
     const client = await Promise.race([perspective.worker(Promise.resolve(engine)), failure]);
     signal.throwIfAborted();

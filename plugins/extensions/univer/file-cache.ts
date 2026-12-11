@@ -11,8 +11,19 @@ import {
 import type { DomainTool } from '../../../shared/server';
 
 const tokenSchema = z.string().regex(FILE_TOKEN_PATTERN);
-const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_BLOB_LENGTH = Math.ceil(MAX_FILE_BYTES / 3) * 4;
+const MAX_CACHE_BYTES = 2 * MAX_FILE_BYTES;
 const TTL_MS = 10 * 60 * 1000;
+
+function decodeFileBlob(blob: string): Buffer {
+  const tooLarge = `Spreadsheet file exceeds ${MAX_FILE_BYTES / 1024 / 1024} MiB.`;
+  if (blob.length > MAX_BLOB_LENGTH) throw new Error(tooLarge);
+  const bytes = Buffer.from(blob, 'base64');
+  if (bytes.length > MAX_FILE_BYTES) throw new Error(tooLarge);
+  if (!bytes.length || bytes.toString('base64') !== blob)
+    throw new Error('Invalid spreadsheet file encoding or empty content.');
+  return bytes;
+}
 
 /** Short-lived immutable file snapshots, never paths or persistent document records. */
 export function workspaceFileCache(now = Date.now) {
@@ -40,30 +51,24 @@ export function workspaceFileCache(now = Date.now) {
     {
       name: AUTHORIZE_FILE_SAVE_TOOL,
       description:
-        'Authorize saving edits back to the exact workspace spreadsheet opened in this App. The host checks the original file hash and makes a backup before replacing it.',
+        'Request approval to write these edits back to the workspace file opened in this view. The extension checks the file revision and backs up the original before writing.',
       schema: z.object({
         token: tokenSchema,
         ifMatch: tokenSchema,
         name: z.string().min(1).max(255),
-        blob: z.string().max(Math.ceil(MAX_FILE_BYTES / 3) * 4),
+        blob: z.string().max(MAX_BLOB_LENGTH),
       }),
       appOnly: true,
       run: input => {
         const original = get(String(input.token));
-        const bytes = Buffer.from(String(input.blob), 'base64');
-        if (
-          original.name !== input.name ||
-          !bytes.length ||
-          bytes.length > MAX_FILE_BYTES ||
-          bytes.toString('base64') !== input.blob
-        )
-          throw new Error('Invalid spreadsheet save.');
+        if (original.name !== input.name) throw new Error('Invalid spreadsheet save.');
+        decodeFileBlob(String(input.blob));
         return { authorized: true };
       },
     },
     {
       name: STAGE_FILE_TOOL,
-      description: 'Stage one host-authorized immutable workspace spreadsheet snapshot.',
+      description: 'Stage the spreadsheet snapshot authorized by the host for this view.',
       schema: z.object({
         token: tokenSchema,
         name: z
@@ -71,7 +76,7 @@ export function workspaceFileCache(now = Date.now) {
           .min(1)
           .max(255)
           .regex(/\.(xlsx|csv|tsv)$/i),
-        blob: z.string().max(Math.ceil(MAX_FILE_BYTES / 3) * 4),
+        blob: z.string().max(MAX_BLOB_LENGTH),
       }),
       appOnly: true,
       readOnly: true,
@@ -79,11 +84,9 @@ export function workspaceFileCache(now = Date.now) {
         sweep();
         const token = String(input.token),
           blob = String(input.blob);
-        const bytes = Buffer.from(blob, 'base64');
-        if (!bytes.length || bytes.length > MAX_FILE_BYTES || bytes.toString('base64') !== blob)
-          throw new Error('Invalid spreadsheet snapshot (maximum 10 MiB).');
+        const bytes = decodeFileBlob(blob);
         if (files.has(token)) throw new Error('Spreadsheet snapshot already exists.');
-        while (files.size >= 4 || total + bytes.length > MAX_CACHE_BYTES)
+        while (files.size && (files.size >= 4 || total + bytes.length > MAX_CACHE_BYTES))
           remove(files.keys().next().value!);
         files.set(token, { name: String(input.name), bytes, expires: now() + TTL_MS });
         total += bytes.length;
@@ -92,7 +95,7 @@ export function workspaceFileCache(now = Date.now) {
     },
     {
       name: OPEN_FILE_TOOL,
-      description: 'Open the private snapshot associated with this App deep link.',
+      description: 'Resolve the spreadsheet resource for the file opened in this view.',
       schema: z.object({ token: tokenSchema }),
       appOnly: true,
       readOnly: true,

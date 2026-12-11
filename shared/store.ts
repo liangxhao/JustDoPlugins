@@ -29,7 +29,9 @@ export class DocumentStore {
       CREATE TABLE IF NOT EXISTS documents (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
         revision INTEGER NOT NULL, updated_at TEXT NOT NULL, data TEXT NOT NULL
-      )`);
+      );
+      CREATE INDEX IF NOT EXISTS documents_listing_order
+        ON documents (kind, updated_at DESC, id DESC)`);
   }
   private assertOpen() {
     if (this.closed) throw new Error('Document store is closed.');

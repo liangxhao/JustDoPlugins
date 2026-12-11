@@ -23,6 +23,6 @@ npm run pack:apps
 
 `pack:apps` 继续先执行现有 MCP App 规范检查。桌面伴随分支随后校验最新构建回执、源码指纹、完整包文件、App 内容身份以及原生绑定，再将完整 `packages/<id>/<hash>/` 复制到 `dist/plugins/extensions/<name>/`。许可、技能、原生清单、Native 与 `app/` 一起交付；压缩包仍位于 `dist/archives/extensions/`，并加入 `SHA256SUMS`。改动源码或产物后必须重新构建，不能复用旧回执。
 
-`node --test tests/desktop-companions.test.mjs tests/app-registration.test.mjs` 使用合成包验证通用发现、两类协议隔离、公开工具加载、四面检查委托、完整复制以及陈旧或篡改产物拒绝。合成工具不验证真实插件业务，也不代替实际公开 SDK 构建、离线安装、宿主能力和运行中的启停验收。桌面插件自身的业务测试应由其声明的独立测试配置运行；现有 MCP App 浏览器测试不证明桌面伴随界面可用。
+`node --test tests/desktop-companions.test.mjs tests/app-registration.test.mjs` 使用合成包验证通用发现、两类协议隔离、公开工具加载、四面检查委托、完整复制以及陈旧或篡改产物拒绝。由桌面插件的独立测试配置验证业务行为，并在目标宿主中完成公开 SDK 构建、安装和启停验收。
 
-包内哈希用于完整性核对，不证明发布者身份。分发与目标运行时准入仍须遵守对应插件的公开协议、权限、可信来源和离线交付要求。
+包内哈希用于核对完整性。分发和安装前，另行验证发布者身份、插件权限、目标宿主协议和交付资源。

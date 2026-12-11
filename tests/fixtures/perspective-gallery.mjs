@@ -230,6 +230,30 @@ export const galleryCases = [
     },
   },
   {
+    id: 'box',
+    plugin: 'Box',
+    title: '产线温度箱形图',
+    note: '按产线比较中位数、上下四分位和极值',
+    rows: trend,
+    config: {
+      group_by: ['产线'],
+      columns: ['温度(°C)', '下四分位', '上四分位', '最低温度', '最高温度'],
+      expressions: {
+        下四分位: '"温度(°C)"',
+        上四分位: '"温度(°C)"',
+        最低温度: '"温度(°C)"',
+        最高温度: '"温度(°C)"',
+      },
+      aggregates: {
+        '温度(°C)': 'median',
+        下四分位: 'q1',
+        上四分位: 'q3',
+        最低温度: 'min',
+        最高温度: 'max',
+      },
+    },
+  },
+  {
     id: 'candlestick',
     plugin: 'Candlestick',
     title: '蜡烛图',
@@ -244,6 +268,28 @@ export const galleryCases = [
     note: '相同合成行情的开高低收刻线表示',
     rows: prices,
     config: financial,
+  },
+  {
+    id: 'ridge',
+    plugin: 'Y Area',
+    title: '产线电流山脊图',
+    note: '按产线分脊显示各采样时刻的电流',
+    rows: trend,
+    config: {
+      ...seriesConfig('电流(A)'),
+      plugin_config: { facet_mode: 'ridge', ridge_overlap: 0.65 },
+    },
+  },
+  {
+    id: 'y-step',
+    plugin: 'Y Line',
+    title: '阶梯折线图',
+    note: '状态在采样点之间保持恒定，在采样点处发生跃迁',
+    rows: trend,
+    config: {
+      ...seriesConfig('温度(°C)'),
+      plugin_config: { line_shape: 'step-after' },
+    },
   },
 ].map(item => ({
   ...item,

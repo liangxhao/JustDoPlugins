@@ -9,9 +9,12 @@ import { createAppContextPublisher } from './app-context';
 import { registerLiveTools, contextText, type LiveEditor, type LiveSaveMode, type LiveSaveResult } from './live-app';
 import { acceptsSnapshotPreparation, createLiveEditorProfile, LIVE_EDITOR_CAPABILITY } from './live-editor-contract';
 import {
+  base64FromBytes,
+  bytesFromBinaryString,
   FILE_DEEP_LINK_PREFIX,
   FILE_RESOURCE_PREFIX,
   FILE_TOKEN_PATTERN,
+  MAX_FILE_BYTES,
   OPEN_FILE_TOOL,
 } from './file-contracts';
 
@@ -55,7 +58,6 @@ const strings = {
     saved: '已保存',
     dirty: '未保存',
     reload: '重新读取',
-    empty: '新建或导入文件',
     saving: '正在保存',
     discard: '放弃未保存的修改？',
     cancel: '取消',
@@ -67,8 +69,17 @@ const strings = {
     sourceView: '查看原文',
     backToEditor: '返回分析',
     filePreviewSaved: '分析已保存到文档库',
+    fileOpenFailed: '无法打开文件',
+    fileReasonUnavailable: '没有收到更详细的失败原因。',
+    fileReadFailed: '宿主读取文件失败',
+    fileResourceMissing: '宿主没有返回该文件的内容。',
+    fileReferenceInvalid: '宿主返回的文件引用无效。请从工作区重新打开。',
+    fileEncodingInvalid: '宿主返回的文件数据编码无效。',
+    fileContentInvalid: '宿主返回的资源没有文本或二进制文件内容。',
+    fileSavedButOpenFailed: '文件已导入文档库，但编辑器未能打开它。',
     historyUnavailable: '这张历史卡片没有可用的文档快照。已保存的文档可以从文档库打开。',
     conflict: '文件已被其他程序修改，请重新读取后再保存',
+    saveNotWritten: '未取得写回授权，本次未写入源文件',
     saveUnknown: '保存结果未确认，请核对文件后重新打开',
     importSpreadsheet: '导入表格',
     exportSpreadsheet: '导出 XLSX',
@@ -78,7 +89,7 @@ const strings = {
     copiedWithEdits: '副本已保存，当前新增修改仍未保存',
     documentTitle: '文档标题',
     welcome: '从你的数据开始',
-    welcomeSpreadsheet: '新建表格，或导入 XLSX、CSV、TSV 和完整工作簿 JSON。',
+    welcomeSpreadsheet: '导入 XLSX、CSV、TSV 或完整工作簿 JSON。',
     analysisTitle: '开始分析',
     welcomeAnalysis: '导入表格数据，创建可以筛选和联动的图表。',
     agentHelp: '也可以让 Agent 用你的数据创建内容，再一起修改当前文档。',
@@ -102,7 +113,6 @@ const strings = {
     saved: 'Saved',
     dirty: 'Unsaved',
     reload: 'Reload',
-    empty: 'Create or import a file',
     saving: 'Saving',
     discard: 'Discard unsaved changes?',
     cancel: 'Cancel',
@@ -114,8 +124,17 @@ const strings = {
     sourceView: 'Show source',
     backToEditor: 'Back to analysis',
     filePreviewSaved: 'Analysis saved to the library',
+    fileOpenFailed: 'Could not open the file',
+    fileReasonUnavailable: 'No further details were provided.',
+    fileReadFailed: 'The host could not read the file',
+    fileResourceMissing: 'The host did not return the contents of this file.',
+    fileReferenceInvalid: 'The host returned an invalid file reference. Reopen the file from the workspace.',
+    fileEncodingInvalid: 'The host returned file data with invalid encoding.',
+    fileContentInvalid: 'The host resource did not contain text or binary file data.',
+    fileSavedButOpenFailed: 'The file was imported into the library, but the editor could not open it.',
     historyUnavailable: 'This history card has no available snapshot. Open saved documents from the library.',
     conflict: 'The file changed outside this app. Reload before saving.',
+    saveNotWritten: 'Save approval was not obtained. This request did not write to the source file.',
     saveUnknown: 'Save result is unknown. Check the file and reopen it.',
     importSpreadsheet: 'Import spreadsheet',
     exportSpreadsheet: 'Export XLSX',
@@ -125,7 +144,7 @@ const strings = {
     copiedWithEdits: 'Copy saved. New edits remain unsaved in this document.',
     documentTitle: 'Document title',
     welcome: 'Start with your data',
-    welcomeSpreadsheet: 'Create a spreadsheet, or import XLSX, CSV, TSV and full workbook JSON.',
+    welcomeSpreadsheet: 'Import XLSX, CSV, TSV or full workbook JSON.',
     analysisTitle: 'Start an analysis',
     welcomeAnalysis: 'Import tabular data to build charts you can filter and link.',
     agentHelp: 'You can also ask your agent to create content from your data and refine the current document with you.',
@@ -172,13 +191,13 @@ export function mountApp(
     container: HTMLElement,
     changed: () => void,
     app: App,
-    initialDocument?: AppDocument,
-    requestContext?: () => void,
-    runAction?: (operation: () => Promise<void>) => Promise<void>,
+    initialDocument: AppDocument,
+    requestContext: () => void,
+    runAction: (operation: () => Promise<void>) => Promise<void>,
+    signal: AbortSignal,
   ) => Promise<Editor>,
   options: {
     kind: Kind;
-    appName?: string;
     allowEmptyDocument?: boolean;
     importFile(file: File, signal: AbortSignal): Promise<ImportedFile>;
     applySchema: z.ZodObject;
@@ -187,7 +206,6 @@ export function mountApp(
     exportFormats?: { value: string; zh: string; en: string }[];
     accept?: string;
     spreadsheet?: boolean;
-    maxDocumentBytes?: number;
   },
 ) {
   let locale: Language = 'zh';
@@ -219,7 +237,7 @@ export function mountApp(
   const profile = createLiveEditorProfile(options.kind === 'univer' ? 'spreadsheet' : 'analysis', {
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: true,
   });
-  const app = createApp({ name: options.appName ?? `${label} Offline`, version: '0.1.0' }, {
+  const app = createApp({ name: label, version: '0.1.0' }, {
     tools: {}, experimental: { [LIVE_EDITOR_CAPABILITY]: profile },
   }, { autoResize: false });
   const readOnlyView = () => isReadOnlyAppView(app);
@@ -231,7 +249,7 @@ export function mountApp(
   const analysisLibrary = options.kind === 'perspective';
   const allowEmptyDocument = options.allowEmptyDocument !== false;
   document.documentElement.dataset.appKind = options.kind;
-  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button>${allowEmptyDocument ? '<button data-action="new"></button>' : ''}<button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button data-action="sourceView" hidden></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
+  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button>${allowEmptyDocument ? '<button data-action="new"></button>' : ''}<button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button data-action="sourceView" hidden></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><p class="file-open-error" role="alert" tabindex="0" hidden><strong></strong><span></span></p><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
   const container = document.querySelector<HTMLElement>('#editor')!;
   async function withInputLocked<T>(operation: () => Promise<T>) {
     const stages = Array.from(container.children, child => ({
@@ -248,6 +266,9 @@ export function mountApp(
   const library = document.querySelector<HTMLElement>('#library')!;
   const title = document.querySelector<HTMLInputElement>('.title')!;
   const status = document.querySelector<HTMLElement>('#status')!;
+  const fileError = document.querySelector<HTMLElement>('.file-open-error')!;
+  const fileErrorHeading = fileError.querySelector('strong')!;
+  const fileErrorDetail = fileError.querySelector('span')!;
   const file = document.querySelector<HTMLInputElement>('#file')!;
   const toolbarActions = document.querySelector('.toolbar-actions')!;
   const toolbarSave = document.querySelector('.toolbar-save')!;
@@ -306,6 +327,7 @@ export function mountApp(
             : t(action);
       button.title = caption;
       button.hidden =
+        (action === 'new' && !library.hidden) ||
         (action === 'save' && (sourceReadOnly || Boolean(filePreview))) ||
         (action === 'export' && exportUnavailable) ||
         (action === 'saveCopy' && (!sourceFile || Boolean(filePreview))) ||
@@ -344,6 +366,22 @@ export function mountApp(
     status.title = message;
     status.classList.toggle('error', error);
     status.classList.toggle('important', error || readOnly);
+  }
+  const errorDetail = (error: unknown) => error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  async function withFileOpenError(name: string | undefined, operation: () => Promise<void>) {
+    try {
+      await operation();
+    } catch (error) {
+      if (disposed) return;
+      notice('');
+      fileErrorHeading.textContent = t('fileOpenFailed');
+      fileErrorDetail.textContent = [name, errorDetail(error) || t('fileReasonUnavailable')].filter(Boolean).join('\n');
+      fileError.hidden = false;
+    }
+  }
+  function fileSizeError() {
+    const size = `${MAX_FILE_BYTES / 1024 / 1024} MiB`;
+    return new Error(locale === 'zh' ? `文件超过此入口的 ${size} 上限。` : `This file exceeds the ${size} limit for this entry point.`);
   }
   function changed() {
     if (disposed || readOnlyView() || !current || !editor) return;
@@ -523,6 +561,7 @@ export function mountApp(
           if (editor === next) requestContext();
         },
         run,
+        events.signal,
       );
       await next.load(value, events.signal);
       // Capture the source baseline before exposing the new canvas. Toggling
@@ -559,6 +598,7 @@ export function mountApp(
     dirty = false;
     title.value = value.title;
     title.readOnly = Boolean(value.sourceFile);
+    fileError.hidden = true;
     labels();
     notice(readOnlyView() || (value.sourceFile && !value.sourceFile.writable) ? t('readOnly') : t('saved'));
     void shareContext();
@@ -645,45 +685,56 @@ export function mountApp(
     sourceData = undefined;
     saveUncertain = false;
     title.value = name;
+    fileError.hidden = true;
     labels();
     notice(t(origin.saved ? 'filePreviewSaved' : 'readOnly'));
     void shareContext();
   }
-  async function loadSourceFile(target: SourceFile) {
+  function loadSourceFile(target: SourceFile) {
+    return withFileOpenError(target.name, () => openSourceFile(target));
+  }
+  function previewWithError(preview: TextFilePreview, error: unknown): TextFilePreview {
+    const reason = errorDetail(error);
+    if (!reason) return preview;
+    return { ...preview, labels: {
+      zh: { ...preview.labels.zh, description: `${preview.labels.zh.description} ${reason}` },
+      en: { ...preview.labels.en, description: `${preview.labels.en.description} ${reason}` },
+    } };
+  }
+  async function openSourceFile(target: SourceFile) {
     const own = generation;
-    if (
-      !(options.accept ?? '')
-        .split(',')
-        .some(extension => target.name.toLowerCase().endsWith(extension)) ||
-      !(
-        /^openclaw-file:\/\//.test(target.resourceUri) ||
-        (options.spreadsheet &&
-          target.resourceUri.startsWith(FILE_RESOURCE_PREFIX) &&
-          FILE_TOKEN_PATTERN.test(target.resourceUri.slice(FILE_RESOURCE_PREFIX.length)))
-      )
-    )
-      throw new Error('Invalid host file resource.');
+    const extensions = (options.accept ?? '').split(',');
+    if (!extensions.some(extension => target.name.toLowerCase().endsWith(extension)))
+      throw new Error(`${t('supportedFormats')} ${extensions.join(' / ')}`);
+    if (!(
+      /^openclaw-file:\/\//.test(target.resourceUri) ||
+      (options.spreadsheet &&
+        target.resourceUri.startsWith(FILE_RESOURCE_PREFIX) &&
+        FILE_TOKEN_PATTERN.test(target.resourceUri.slice(FILE_RESOURCE_PREFIX.length)))
+    )) throw new Error(t('fileReferenceInvalid'));
     const resource = await app.readServerResource({
       uri: target.resourceUri,
       _meta: { 'openai/resource': { representation: 'blob' } },
+    }).catch(error => {
+      throw new Error([t('fileReadFailed'), errorDetail(error)].filter(Boolean).join(' · '));
     });
     if (disposed || generation !== own) throw new Error('File load was cancelled.');
     const content = resource.contents.find(item => item.uri === target.resourceUri);
-    if (!content) throw new Error('File resource unavailable or too large.');
-    const maxFileBytes = options.spreadsheet ? 10 * 1024 * 1024 : 2 * 1024 * 1024;
+    if (!content) throw new Error(t('fileResourceMissing'));
     let bytes: Uint8Array;
-    if (
-      'blob' in content &&
-      typeof content.blob === 'string' &&
-      content.blob.length <= Math.ceil(maxFileBytes / 3) * 4
-    ) {
-      const binary = atob(content.blob);
-      if (btoa(binary) !== content.blob) throw new Error('Invalid file encoding.');
-      bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    if ('blob' in content && typeof content.blob === 'string' &&
+        content.blob.length <= Math.ceil(MAX_FILE_BYTES / 3) * 4) {
+      let binary: string;
+      try { binary = atob(content.blob); }
+      catch { throw new Error(t('fileEncodingInvalid')); }
+      if (btoa(binary) !== content.blob) throw new Error(t('fileEncodingInvalid'));
+      bytes = bytesFromBinaryString(binary);
     } else if ('text' in content && typeof content.text === 'string') {
       bytes = new TextEncoder().encode(content.text);
-    } else throw new Error('File resource unavailable or too large.');
-    if (bytes.byteLength > maxFileBytes) throw new Error('File resource is too large.');
+    } else if ('blob' in content && typeof content.blob === 'string') {
+      throw fileSizeError();
+    } else throw new Error(t('fileContentInvalid'));
+    if (bytes.byteLength > MAX_FILE_BYTES) throw fileSizeError();
     const meta = (content._meta?.['openai/resource'] ?? {}) as {
       writable?: boolean;
       etag?: string;
@@ -701,9 +752,6 @@ export function mountApp(
       return;
     }
     const { data, fallback } = imported;
-    const maxBytes = options.maxDocumentBytes ?? 2 * 1024 * 1024;
-    if (new TextEncoder().encode(JSON.stringify(data)).byteLength > maxBytes)
-      throw new Error(`Document exceeds ${maxBytes / 1024 / 1024} MiB.`);
     try {
       await load({
         id: `file:${crypto.randomUUID()}`,
@@ -716,7 +764,7 @@ export function mountApp(
       }, imported.original);
     } catch (error) {
       if (!fallback || disposed) throw error;
-      await showFilePreview(target.name, fallback, { source: sourceFile });
+      await showFilePreview(target.name, previewWithError(fallback, error), { source: sourceFile });
       return;
     }
     if (disposed) return;
@@ -736,16 +784,12 @@ export function mountApp(
     description.textContent = t(options.spreadsheet ? 'welcomeSpreadsheet' : 'welcomeAnalysis');
     const actions = document.createElement('div');
     actions.className = 'library-actions';
-    for (const action of analysisLibrary ? ['import', 'new'] as const : ['new', 'import'] as const) {
-      if (action === 'new' && !allowEmptyDocument) continue;
-      const button = document.createElement('button');
-      button.dataset.libraryAction = action;
-      const caption = action === 'import' && options.spreadsheet ? t('importSpreadsheet') : t(action);
-      if (analysisLibrary) button.innerHTML = iconMarkup(action);
-      button.append(caption);
-      button.addEventListener('click', () => dispatchAction(action));
-      actions.append(button);
-    }
+    const importButton = document.createElement('button');
+    importButton.dataset.libraryAction = 'import';
+    if (analysisLibrary) importButton.innerHTML = iconMarkup('import');
+    importButton.append(t(options.spreadsheet ? 'importSpreadsheet' : 'import'));
+    importButton.addEventListener('click', () => dispatchAction('import'));
+    actions.append(importButton);
     const formats = document.createElement('small');
     formats.textContent = `${t('supportedFormats')}: ${(options.accept ?? '.csv,.tsv,.json').split(',').map(value => value.replace(/^\./, '').toUpperCase()).join(' · ')}`;
     welcome.append(heading, description);
@@ -853,6 +897,7 @@ export function mountApp(
     saveUncertain = false;
     clearTimeout(contextTimer);
     renderLibrary();
+    fileError.hidden = true;
     notice('');
     labels();
     libraryLoaded = true;
@@ -943,18 +988,19 @@ export function mountApp(
         const serialized = await originalEditor.serializeSource!({ bytes, data: before, name: originalSource.name });
         return { serialized, savingEditVersion: editVersion };
       });
-      let binary = '';
-      for (const byte of serialized.bytes) binary += String.fromCharCode(byte);
+      if (serialized.bytes.byteLength > MAX_FILE_BYTES) throw fileSizeError();
+      const blob = base64FromBytes(serialized.bytes);
       assertActive();
       let result;
       try {
         result = await app.request({
           method: 'openai/resources/write',
-          params: { uri: originalSource.resourceUri, ifMatch: originalSource.etag, blob: btoa(binary) },
+          params: { uri: originalSource.resourceUri, ifMatch: originalSource.etag, blob },
         }, z.object({ outcome: z.string(), etag: z.string().optional() }));
       } catch (error) { saveUncertain = true; throw error; }
       assertActive();
       if (result.outcome === 'conflict') throw new Error(t('conflict'));
+      if (result.outcome === 'not-written') throw new Error(t('saveNotWritten'));
       if (result.outcome !== 'saved' || !result.etag) {
         saveUncertain = true;
         throw new Error(t('saveUnknown'));
@@ -1059,7 +1105,7 @@ export function mountApp(
     }
     void run(
       async () => {
-        if (action === 'new' && allowEmptyDocument && (await canLeave()))
+        if (action === 'new' && allowEmptyDocument && library.hidden && (await canLeave()))
           await load(await call('new_document', { title: t('title') }));
         if (action === 'library' && (await canLeave())) await showLibrary();
         if (action === 'reload' && (await canLeave())) {
@@ -1103,8 +1149,8 @@ export function mountApp(
     const selected = file.files?.[0];
     file.value = '';
     if (!selected || readOnlyView()) return;
-    void run(async () => {
-      if (options.spreadsheet && selected.size > 10 * 1024 * 1024) throw new Error('File exceeds 10 MiB.');
+    void run(() => withFileOpenError(selected.name, async () => {
+      if (options.spreadsheet && selected.size > MAX_FILE_BYTES) throw fileSizeError();
       const imported = await options.importFile(selected, events.signal);
       if ('data' in imported) validateData(options.kind, imported.data);
       if (!(await canLeave()) || disposed || readOnlyView()) return;
@@ -1119,16 +1165,18 @@ export function mountApp(
         });
       } catch (error) {
         if (!(error instanceof ToolResultError) || !imported.fallback || disposed) throw error;
-        await showFilePreview(selected.name, imported.fallback);
+        await showFilePreview(selected.name, previewWithError(imported.fallback, error));
         return;
       }
       try {
         await load(saved, imported.original);
       } catch (error) {
-        if (!imported.fallback || disposed) throw error;
-        await showFilePreview(selected.name, imported.fallback, { saved: true });
+        if (disposed) return;
+        if (!imported.fallback)
+          throw new Error([t('fileSavedButOpenFailed'), errorDetail(error)].filter(Boolean).join(' '));
+        await showFilePreview(selected.name, previewWithError(imported.fallback, error), { saved: true });
       }
-    });
+    }));
   });
   app.ontoolresult = result => {
     if (disposed) return;
@@ -1177,10 +1225,10 @@ export function mountApp(
                 ? link.slice(FILE_DEEP_LINK_PREFIX.length)
                 : '';
               if (options.spreadsheet && FILE_TOKEN_PATTERN.test(token)) {
-                const source = (await call(OPEN_FILE_TOOL, { token })) as unknown as {
-                  file: NonNullable<AppDocument['sourceFile']>;
-                };
-                await loadSourceFile(source.file);
+                await withFileOpenError(undefined, async () => {
+                  const source = (await call(OPEN_FILE_TOOL, { token })) as unknown as { file: SourceFile };
+                  await loadSourceFile(source.file);
+                });
               } else await showLibrary();
             } else if (value.id) await load(await call('read_document', { id: value.id }));
           }),
@@ -1196,6 +1244,7 @@ export function mountApp(
     const nextLocale = ctx?.locale?.startsWith('zh') ? 'zh' : 'en';
     const localeChanged = locale !== nextLocale;
     locale = nextLocale;
+    if (localeChanged && !fileError.hidden) fileErrorHeading.textContent = t('fileOpenFailed');
     const theme = ctx?.theme ?? 'light';
     if (document.documentElement.dataset.theme !== theme)
       document.documentElement.dataset.theme = theme;

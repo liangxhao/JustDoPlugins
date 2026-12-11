@@ -4,8 +4,8 @@
 
 | 插件                                 | 扩展 ID           | MCP 服务      | 版本  | 用途                           |
 | ------------------------------------ | ----------------- | ------------- | ----- | ------------------------------ |
-| [Univer](univer/README.md)           | `univer-app`      | `univer`      | 0.1.0 | 离线表格、agent 样式与结构操作、文件预览及源文件写回 |
-| [Perspective](perspective/README.md) | `perspective-app` | `perspective` | 0.1.0 | 数据透视、聚合筛选、14 种表格与图表视图、点击联动 |
+| [Univer](univer/README.md)           | `univer-app`      | `univer`      | 0.1.0 | 编辑工作簿、计算公式、预览并保存获授权的工作区文件 |
+| [Perspective](perspective/README.md) | `perspective-app` | `perspective` | 0.1.0 | 筛选、分组和透视数据，支持 15 种视图和多面板联动 |
 
 ## 能力对比
 
@@ -19,7 +19,7 @@
 | 发送前准备与当前内容读取       | 提交输入、等待同步、范围查询 | 等待同步、当前聚合结果查询   |
 | 当前实例连续修改               | 按内容戳执行原生表格操作，保留撤销 | 按内容戳修改配置、工作区及源记录 |
 | 当前实例保存                   | Agent 与界面共用本地保存/副本路径 | Agent 与界面共用本地保存/副本路径 |
-| 手动入口首页                   | 新建、导入、格式说明和文档搜索 | 导入、格式说明和文档搜索 |
+| 手动入口首页                   | 导入、格式说明和文档搜索 | 导入、格式说明和文档搜索 |
 | 图标与原生技能                 | 随扩展提供                  | 随扩展提供                   |
 | 单行共享标题栏                 | 支持，协商失败恢复独立布局   | 支持，协商失败恢复独立布局    |
 | 持久化文档上限                 | 8 MiB                       | 2 MiB                        |
@@ -39,4 +39,4 @@
 | Perspective | `plugins/extensions/perspective/` | `dist/plugins/extensions/perspective/`          |
 
 压缩包与 `SHA256SUMS` 位于 `dist/archives/extensions/`，版本来自插件包信息。
-安装方式见[安装与使用](../../guides/install-and-use.md)，交付流程见[离线构建与交付](../../development/offline-delivery.md)。全部类型见[插件分类与列表](../README.md)。
+安装方式见[安装与使用](../../guides/install-and-use.md)，交付流程见[构建与交付](../../development/delivery.md)。全部类型见[插件分类与列表](../README.md)。

@@ -10,10 +10,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const output = await build({
-  stdin: { contents: `export * from './shared/contracts.ts'; export * from './shared/analysis.ts'; export * from './plugins/extensions/perspective/data-input.ts'; export * from './plugins/extensions/perspective/arrow-input.ts';`, resolveDir: process.cwd() },
+  stdin: { contents: `export * from './shared/contracts.ts'; export * from './shared/analysis.ts'; export { base64FromBytes } from './shared/file-contracts.ts'; export * from './plugins/extensions/perspective/data-input.ts'; export * from './plugins/extensions/perspective/arrow-input.ts'; export * from './plugins/extensions/perspective/json-file.ts';`, resolveDir: process.cwd() },
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
-const { validateData, parseAnalysisInput, base64FromBytes, bytesFromBase64, analysisPlugins, inspectArrowInput, MAX_ARROW_BODY_BYTES } = await import(
+const { validateData, parseAnalysisInput, readJsonFile, base64FromBytes, bytesFromBase64, analysisPlugins, inspectArrowInput, MAX_ARROW_BODY_BYTES, MAX_DOCUMENT_BYTES, MAX_JSON_PREVIEW_BYTES } = await import(
   `data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text + '\n//# sourceURL=perspective-data-test-bundle.mjs').toString('base64')}`
 );
 const arrowFixtures = JSON.parse(await readFile('tests/fixtures/perspective-arrow.json', 'utf8'));
@@ -73,6 +73,67 @@ test('Perspective parses local NDJSON, columns and JSON without losing string id
   await assert.rejects(parseAnalysisInput({ format: 'ndjson', text: Array.from({ length: 5001 }, () => '{"x":1}').join('\n') }), /5000/);
   await assert.rejects(parseAnalysisInput({ format: 'columns', text: JSON.stringify(Object.fromEntries(Array.from({ length: 101 }, (_, index) => [`x${index}`, [1]]))) }), /100/);
   assert.throws(() => bytesFromBase64('abcd!'), /base64/);
+});
+
+test('Perspective JSON preview preserves analysis conversion failure reasons and the original file', async () => {
+  const read = text => readJsonFile(new File([text], 'fixture.json'), new AbortController().signal);
+  const normal = '[{"id":"001"}]';
+  const analysis = await read(normal);
+  assert.deepEqual(analysis.data.rows, [{ id: '001' }]);
+  assert.equal(analysis.original.text, normal);
+
+  for (const text of ['{"rows":[{"id":"001"}],"metadata":{"tag":"notes"}}', '[1,2,3]']) {
+    const { preview } = await read(text);
+    assert.equal(preview.appearance, 'source');
+    assert.equal(preview.text, text);
+  }
+
+  for (const [text, reason] of [
+    [JSON.stringify(Array.from({ length: 5001 }, () => ({ value: 1 }))), /5000 data rows/],
+    ['{"rows":[{"value":1.5}],"schema":{"value":"integer"}}', /32-bit integer/],
+    ['{"id":[1,2],"value":[1]}', /equal lengths/],
+    ['[{"value":{}}]', /0 · value · Invalid input/],
+  ]) {
+    const { preview } = await read(text);
+    assert.equal(preview.appearance, 'warning');
+    assert.equal(preview.text, text);
+    assert.match(preview.labels.en.description, reason);
+    assert.match(preview.labels.zh.description, reason);
+  }
+
+  const large = '{"long":"' + 'x'.repeat(MAX_JSON_PREVIEW_BYTES) + '"}';
+  const { preview } = await read(large);
+  assert.equal(preview.appearance, 'partial');
+  assert.equal(preview.text, large.slice(0, MAX_JSON_PREVIEW_BYTES));
+});
+
+test('Perspective analyzes large JSON files independently of the original text preview limit', async () => {
+  const row = { note: 'x'.repeat(24 * 1024) };
+  const rows = Array.from({ length: 100 }, () => row);
+  const records = JSON.stringify(rows);
+  assert.ok(Buffer.byteLength(records) > 2 * 1024 * 1024);
+  const text = records.slice(0, -1).padEnd(MAX_JSON_PREVIEW_BYTES) + ']';
+  const signal = new AbortController().signal;
+  const result = await readJsonFile(new File([text], 'large-analysis.json'), signal);
+  assert.equal(result.data.rows.length, rows.length);
+  assert.deepEqual(result.data.rows.at(-1), row);
+  assert.equal(result.original.appearance, 'partial');
+  assert.equal(result.original.text, text.slice(0, MAX_JSON_PREVIEW_BYTES));
+  assert.match(result.original.labels.en.description, /first 8 MiB/);
+  assert.equal(result.fallback.text, result.original.text);
+
+  // Simulate the file size without allocating the full oversized input.
+  const oversized = {
+    size: MAX_DOCUMENT_BYTES + 1,
+    slice(start, end) {
+      assert.deepEqual([start, end], [0, MAX_JSON_PREVIEW_BYTES]);
+      return new Blob(['{"preview":']);
+    },
+  };
+  const { preview } = await readJsonFile(oversized, signal);
+  assert.equal(preview.appearance, 'partial');
+  assert.equal(preview.text, '{"preview":');
+  assert.match(preview.labels.en.description, /64 MiB input limit.*first 8 MiB/);
 });
 
 test('Perspective imports JSON graphs as filtered panels and preserves nested properties', async () => {
@@ -182,7 +243,9 @@ test('Perspective rejects malformed, truncated and allocation-heavy Arrow before
   const corruptFooter = file.slice();
   new DataView(corruptFooter.buffer).setUint32(corruptFooter.length - 10, 0xffffffff, true);
   await rejectBeforeEngine(corruptFooter);
-  await rejectBeforeEngine(new Uint8Array(gunzipSync(Buffer.from(arrowFixtures.dictionaryExpansionGzip, 'base64'))), /dictionary expansion/);
+  const expandedDictionary = new Uint8Array(gunzipSync(Buffer.from(arrowFixtures.dictionaryExpansionGzip, 'base64')));
+  assert.ok(inspectArrowInput(expandedDictionary).expandedBytes > 16 * 1024 * 1024,
+    'the same dictionary now fits within the larger preflight expansion budget');
   for (const unit of ['microsecond', 'nanosecond'])
     await rejectBeforeEngine(bytesFromBase64(arrowFixtures.temporal[unit]), /sub-millisecond/);
   for (const fixture of ['decimal', 'nested'])
@@ -190,7 +253,7 @@ test('Perspective rejects malformed, truncated and allocation-heavy Arrow before
   for (const [name, fixture] of Object.entries(arrowFixtures.temporalUnsafe))
     await rejectBeforeEngine(bytesFromBase64(fixture), name.startsWith('wrappedDate') ? /UTC midnight/ : /epoch range/);
 
-  const table = await createTable({ x: 'integer' });
+  const table = await createTable({ x: 'integer', y: 'integer' });
   let view;
   try {
     await table.update({ x: new Array(100000).fill(1) });
@@ -198,15 +261,21 @@ test('Perspective rejects malformed, truncated and allocation-heavy Arrow before
     const bomb = new Uint8Array(await view.to_arrow({ compression: 'zstd' }));
     assert.ok(bomb.length < 1024, 'tiny physical input must not bypass the row capacity');
     await rejectBeforeEngine(bomb, /5000 rows/);
-    await table.replace({ x: new Array(1000).fill(1) });
+    await table.replace({ x: new Array(1000).fill(1), y: new Array(1000).fill(2) });
     for (const [codec, magic] of [['lz4', [4, 34, 77, 24]], ['zstd', [40, 181, 47, 253]]]) {
       const bytes = new Uint8Array(await view.to_arrow({ compression: codec }));
       assert.equal(inspectArrowInput(bytes).rows, 1000);
-      const frame = bytes.findIndex((_, offset) => magic.every((value, index) => bytes[offset + index] === value));
-      assert.ok(frame >= 8, 'codec frame found after its declared expansion size');
+      const frames = [...bytes.keys()].filter(offset => magic.every((value, index) => bytes[offset + index] === value));
+      assert.equal(frames.length, 2, 'both codec frames found after their declared expansion sizes');
+      const [frame, secondFrame] = frames;
       const oversized = bytes.slice();
       new DataView(oversized.buffer).setBigInt64(frame - 8, BigInt(MAX_ARROW_BODY_BYTES + 1), true);
-      await rejectBeforeEngine(oversized, /capacity|16 MiB/);
+      await rejectBeforeEngine(oversized, /expanded array buffer exceeds 256 MiB/);
+      const combined = bytes.slice();
+      const combinedSizes = new DataView(combined.buffer);
+      combinedSizes.setBigInt64(frame - 8, BigInt(MAX_ARROW_BODY_BYTES / 2), true);
+      combinedSizes.setBigInt64(secondFrame - 8, BigInt(MAX_ARROW_BODY_BYTES / 2 + 1), true);
+      await rejectBeforeEngine(combined, /combined expanded array buffers exceed 256 MiB/);
       const negative = bytes.slice();
       new DataView(negative.buffer).setBigInt64(frame - 8, -2n, true);
       await rejectBeforeEngine(negative, /capacity/);
@@ -219,7 +288,7 @@ test('Perspective workspace owns the config mirror and rejects external bindings
     workspace: { panels: { first: { columns: ['a'] }, second: { plugin: 'Y Bar', columns: ['a'] } }, activePanel: 'second' } });
   assert.equal(data.config.plugin, 'Y Bar');
   assert.equal(data.workspace.activePanel, 'second');
-  assert.equal(analysisPlugins.length, 14);
+  assert.equal(analysisPlugins.length, 15);
   assert.ok(!analysisPlugins.some(name => name.startsWith('Map ')));
   assert.throws(() => validateData('perspective', { rows: [{ a: 1 }], workspace: { panels: { first: { table: 'remote' } } } }), /Unrecognized/);
   assert.throws(() => validateData('perspective', { rows: [{ a: 1 }], workspace: { panels: { first: { plugin: 'Map Scatter' } } } }));
@@ -259,8 +328,11 @@ test('Perspective packaged service imports, inspects, queries and updates all lo
     assert.equal(raw.hasMoreRows, true);
     assert.equal(raw.hasMoreColumns, true);
     const catalog = await call('list_visualizations', {});
-    assert.equal(catalog.visualizations.length, 14);
+    assert.equal(catalog.visualizations.length, 15);
     assert.deepEqual(catalog.visualizations.find(item => item.name === 'X/Y Scatter').columns.roles.slice(0, 2), ['X Axis', 'Y Axis']);
+    const box = catalog.visualizations.find(item => item.name === 'Box');
+    assert.deepEqual(box.columns.roles, ['Median', 'Q1', 'Q3', 'Low', 'High', 'Tooltip']);
+    assert.deepEqual(box.columns.defaultAggregates, ['median', 'q1', 'q3', 'min', 'max', null]);
     const inspected = await call('inspect_analysis', { id: document.id, panelId: 'summary', column: 'count', section: 'all', limit: 2 });
     assert.equal(inspected.sourceSchema.count, 'integer');
     assert.ok(inspected.styles.pluginSchema.fields.length);
@@ -270,6 +342,26 @@ test('Perspective packaged service imports, inspects, queries and updates all lo
     await fail('inspect_analysis', { data: { ...document.data, workspace: { ...workspace, panels: { ...workspace.panels, hidden: { expressions: { broken: 'unknown_function(1)' }, columns: ['broken'] } } } } }, /expression|function/i);
     await fail('inspect_analysis', { data: { rows: [{ x: 1 }], schema: { x: 'integer' }, config: { expressions: { alias: '"x"' }, filter: [['alias', '==', 1.5]] } } }, /32-bit integer/);
     await fail('inspect_analysis', { data: { rows: [{ x: 1 }], workspace: { panels: {}, global_filters: [['x', 'invalid-operator', 1]] } } }, /filter|operator/i);
+    const formatData = columns_config => ({
+      rows: [{ currency: 1234.56, unit: 5, rounded: 1234.56, instant: 0 }],
+      schema: { currency: 'float', unit: 'integer', rounded: 'float', instant: 'datetime' },
+      config: { columns_config },
+    });
+    await call('inspect_analysis', { data: formatData({
+      currency: { number_format: { style: 'currency' } },
+      unit: { number_format: { style: 'unit' } },
+      rounded: { number_format: { roundingIncrement: 5, minimumFractionDigits: 1 } },
+      instant: { date_format: { hour: '2-digit', second: '2-digit', fractionalSecondDigits: 3, timeZone: 'Asia/Shanghai' } },
+    }) });
+    await fail('inspect_analysis', { data: formatData({
+      currency: { number_format: { useGrouping: 'false' } },
+    }) }, /UseGrouping/i);
+    await fail('inspect_analysis', { data: formatData({
+      instant: { date_format: { dateStyle: 'short', hour: 'numeric' } },
+    }) }, /dateStyle.*cannot be combined/);
+    await fail('inspect_analysis', { data: formatData({
+      instant: { date_format: { dateStyle: 'short', timeZone: 'Invalid/Time_Zone' } },
+    }) }, /time zone/i);
     await fail('configure_analysis', { id: document.id, expectedRevision: document.revision, panelId: 'missing', config: {} }, /Unknown analysis panel/);
     const replaced = await call('replace_data', { id: document.id, expectedRevision: document.revision, rows: [{ replacement: 7 }], workspace: { panels: { only: { columns: ['replacement'] } }, activePanel: 'only' } });
     assert.deepEqual((await call('read_document', { id: document.id })).data.config.columns, ['replacement']);
@@ -293,6 +385,13 @@ test('Perspective packaged service imports, inspects, queries and updates all lo
     assert.equal(graphMetadata.totalRows, 2);
     assert.deepEqual(JSON.parse(graphMetadata.rows.find(row => row['metadata.key'] === 'stats')['metadata.value']),
       { nodeCount: 2, edgeCount: 1 });
+    const wideCell = 'x'.repeat(24 * 1024);
+    const largeCsv = ['note', ...Array(100).fill(wideCell)].join('\n');
+    assert.ok(Buffer.byteLength(largeCsv) > 2 * 1024 * 1024);
+    const csv = await call('import_analysis', { title: 'Large CSV', format: 'csv', text: largeCsv });
+    const csvDocument = await call('read_document', { id: csv.id });
+    assert.equal(csvDocument.data.rows.length, 100);
+    assert.equal(csvDocument.data.rows.at(-1).note, wideCell);
     const large = await call('analyze_data', { title: 'Bounded actual query', rows: Array.from({ length: 12 }, (_, index) => ({ index, text: 'x'.repeat(32768) })) });
     await fail('query_analysis', { id: large.id, limit: 12 }, /256 KiB/);
     assert.equal((await call('query_analysis', { id: large.id, limit: 1 })).rows.length, 1,

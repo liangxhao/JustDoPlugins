@@ -1,6 +1,8 @@
+import { MAX_FILE_BYTES } from './file-contracts';
+
 export function parseCsv(
   text: string,
-  maxBytes = 2 * 1024 * 1024,
+  maxBytes = MAX_FILE_BYTES,
   separator = csvDelimiter(text),
 ): string[][] {
   if (new TextEncoder().encode(text).byteLength > maxBytes)
@@ -19,7 +21,6 @@ export function parseCsv(
   };
   const end = () => {
     cell();
-    if (row.length > 100) throw new Error('At most 100 columns are supported.');
     rows.push(row);
     row = [];
     if (rows.length > 5001) throw new Error('At most 5000 data rows are supported.');

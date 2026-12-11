@@ -180,6 +180,28 @@ test('file opener publishes only a fully staged native view', async () => {
   assert.equal(staged.params.arguments.blob, Buffer.from('spreadsheet').toString('base64'));
 });
 
+test('file opener reports an empty file before launching a view', async () => {
+  const f = fixture();
+  f.content = '';
+  const [ok, , failure] = await f.run({ filePath: resolve('workspace/empty.csv') });
+  assert.equal(ok, false);
+  assert.match(failure.message, /spreadsheet file is empty/);
+  assert.ok(!f.calls.some(call => call.method.startsWith('mcp.app.')));
+});
+
+test('file opener explains a filesystem permission error without returning the absolute path', async () => {
+  const f = fixture();
+  globalThis.fileSdk.root = async () => ({
+    read: async () => {
+      throw Object.assign(new Error('Cannot open private/absolute/budget.xlsx'), { code: 'EACCES' });
+    },
+  });
+  const [ok, , failure] = await f.run();
+  assert.equal(ok, false);
+  assert.match(failure.message, /access.*denied/i);
+  assert.doesNotMatch(failure.message, /private\/absolute/);
+});
+
 test('file opener refuses stale identity, outside paths, remote workspaces and inconsistent SDK bindings', async () => {
   for (const scenario of [
     'identity',
@@ -302,11 +324,126 @@ test('a selection change during access preparation stops the save before native 
   } finally {
     release.resolve();
   }
-  const [ok, , failure] = await pending;
-  assert.equal(ok, false);
-  assert.match(failure.message, /model selection changed/);
+  assert.deepEqual(await pending, [true, { outcome: 'not-written' }]);
   assert.ok(!f.calls.some(call => call.method === 'mcp.app.view'));
   assert.ok(!f.calls.some(call => call.params.toolName === 'authorize_workspace_file_save'));
+  assert.equal(f.sessionListeners.size, 0);
+});
+
+test('a new explicit source save obtains fresh approval after the model changed during approval', async () => {
+  const f = fixture();
+  await f.run();
+  const requested = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const dispatch = globalThis.fileSdk.dispatchGatewayMethod;
+  const approvedModels = [];
+  globalThis.fileSdk.dispatchGatewayMethod = async (method, params) => {
+    if (params.toolName === 'authorize_workspace_file_save') {
+      approvedModels.push(f.entry.modelOverride);
+      if (approvedModels.length === 1) {
+        requested.resolve();
+        await release.promise;
+      }
+    }
+    return await dispatch(method, params);
+  };
+  const input = {
+    action: 'write',
+    ifMatch: digest('spreadsheet'),
+    blob: Buffer.from('edited').toString('base64'),
+  };
+  const pending = f.resource(input);
+  await requested.promise;
+  try {
+    f.entry.modelOverride = 'model-b';
+    f.notifySession();
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await pending, [true, { outcome: 'not-written' }]);
+  assert.deepEqual(approvedModels, ['model-a']);
+  assert.equal(f.content.toString(), 'spreadsheet');
+  assert.equal(f.backups.size, 0);
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.sessionListeners.size, 0);
+
+  assert.deepEqual(await f.resource(input), [true, { outcome: 'saved', etag: digest('edited') }]);
+  assert.deepEqual(approvedModels, ['model-a', 'model-b']);
+  assert.equal(f.content.toString(), 'edited');
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.sessionListeners.size, 0);
+});
+
+test('a model change cannot turn an unauthorized source save into a recoverable response', async () => {
+  const f = fixture();
+  await f.run();
+  const dispatch = globalThis.fileSdk.dispatchGatewayMethod;
+  let connected = true;
+  globalThis.fileSdk.dispatchGatewayMethod = async (method, params) => {
+    if (params.toolName === 'authorize_workspace_file_save') {
+      connected = false;
+      f.entry.modelOverride = 'model-b';
+      f.notifySession();
+    }
+    return await dispatch(method, params);
+  };
+  const [ok, , failure] = await f.resource({
+    action: 'write',
+    ifMatch: digest('spreadsheet'),
+    blob: Buffer.from('edited').toString('base64'),
+  }, () => connected);
+  assert.equal(ok, false);
+  assert.match(failure.message, /workspace access is unavailable/);
+  assert.equal(f.backups.size, 0);
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.sessionListeners.size, 0);
+});
+
+test('an in-flight source save stops if newer file views displace its grant', async () => {
+  const f = fixture();
+  await f.run();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const root = globalThis.fileSdk.root;
+  const dispatch = globalThis.fileSdk.dispatchGatewayMethod;
+  let nextView = 0;
+  globalThis.fileSdk.dispatchGatewayMethod = async (method, params) => {
+    if (method === 'mcp.app.launch')
+      return { ok: true, payload: { viewId: `mcp-app-file-${++nextView}`, preview: {} } };
+    return await dispatch(method, params);
+  };
+  globalThis.fileSdk.root = async directory => {
+    const boundary = await root(directory);
+    if (directory === resolve('managed-data/univer-app')) {
+      const write = boundary.write;
+      boundary.write = async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return await write(...args);
+      };
+    }
+    return boundary;
+  };
+  const pending = f.resource({
+    action: 'write',
+    ifMatch: digest('spreadsheet'),
+    blob: Buffer.from('edited').toString('base64'),
+  });
+  await entered.promise;
+  try {
+    for (let index = 0; index < 64; index++) {
+      const [opened] = await f.run({ filePath: resolve('workspace', `other-${index}.xlsx`) });
+      assert.equal(opened, true);
+    }
+  } finally {
+    release.resolve();
+  }
+  const [ok, , failure] = await pending;
+  assert.equal(ok, false);
+  assert.match(failure.message, /access expired/);
+  assert.equal(f.backups.size, 0);
+  assert.equal(f.content.toString(), 'spreadsheet');
+  assert.equal(f.writes.length, 0);
   assert.equal(f.sessionListeners.size, 0);
 });
 
@@ -325,13 +462,14 @@ test('source save rejects a selection change after approval before returning a c
     }
     return boundary;
   };
-  const [ok, , failure] = await f.resource({
-    action: 'write',
-    ifMatch: digest('spreadsheet'),
-    blob: Buffer.from('edited').toString('base64'),
-  });
-  assert.equal(ok, false);
-  assert.match(failure.message, /model selection changed/);
+  assert.deepEqual(
+    await f.resource({
+      action: 'write',
+      ifMatch: digest('spreadsheet'),
+      blob: Buffer.from('edited').toString('base64'),
+    }),
+    [true, { outcome: 'not-written' }],
+  );
   assert.equal(f.backups.size, 0);
   assert.equal(f.writes.length, 0);
   assert.equal(f.sessionListeners.size, 0);
@@ -368,7 +506,7 @@ test('returning to an observed previous model does not renew its approved source
   assert.equal(f.sessionListeners.size, 0);
 });
 
-test('source save rejects outside modifications, foreign views, revoked permissions and denied writes', async () => {
+test('source save rejects outside modifications, foreign views and revoked permissions', async () => {
   for (const scenario of [
     'conflict',
     'action',
@@ -377,7 +515,6 @@ test('source save rejects outside modifications, foreign views, revoked permissi
     'permission',
     'binding',
     'authority',
-    'denied',
     'backup',
   ]) {
     const f = fixture();
@@ -393,13 +530,6 @@ test('source save rejects outside modifications, foreign views, revoked permissi
     if (scenario === 'session') input.sessionId = 'new-incarnation';
     if (scenario === 'permission') f.entry.permissionMode = 'guarded';
     if (scenario === 'binding') f.config.mcp.servers.univer.env.PLUGIN_DATA = resolve('different-library');
-    if (scenario === 'denied') {
-      const dispatch = globalThis.fileSdk.dispatchGatewayMethod;
-      globalThis.fileSdk.dispatchGatewayMethod = (method, params) =>
-        params.toolName === 'authorize_workspace_file_save'
-          ? { ok: true, payload: { isError: true } }
-          : dispatch(method, params);
-    }
     if (scenario === 'backup') {
       const root = globalThis.fileSdk.root;
       globalThis.fileSdk.root = directory =>
@@ -416,6 +546,41 @@ test('source save rejects outside modifications, foreign views, revoked permissi
     else assert.equal(response[0], false, scenario);
     assert.equal(f.writes.length, 0, scenario);
   }
+});
+
+test('a failed approval confirms no source write and allows a new explicit save', async () => {
+  const f = fixture();
+  await f.run();
+  const input = {
+    action: 'write',
+    ifMatch: digest('spreadsheet'),
+    blob: Buffer.from('edited').toString('base64'),
+  };
+  const dispatch = globalThis.fileSdk.dispatchGatewayMethod;
+  const failures = [
+    { ok: false, error: { code: 'UNAVAILABLE', message: 'Approval did not complete' } },
+    { ok: true, payload: { isError: true } },
+  ];
+  let approvals = 0;
+  globalThis.fileSdk.dispatchGatewayMethod = (method, params) => {
+    if (params.toolName === 'authorize_workspace_file_save') {
+      approvals++;
+      if (failures.length) return failures.shift();
+    }
+    return dispatch(method, params);
+  };
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await f.resource(input), [true, { outcome: 'not-written' }]);
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.backups.size, 0);
+    assert.equal(f.sessionListeners.size, 0);
+    assert.equal(approvals, attempt + 1);
+  }
+  assert.equal((await f.resource(input))[1].outcome, 'saved');
+  assert.equal(f.content.toString(), 'edited');
+  assert.equal(f.writes.length, 1);
+  assert.equal(approvals, 3);
 });
 
 test('a failed or uncertain source write is never automatically retried', async () => {

@@ -17,12 +17,18 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'univer-operations-'));
-const bundle = await build({ stdin: { contents: `export * from './plugins/extensions/univer/operations.ts'; export * from './plugins/extensions/univer/operation-validator.ts';`, resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'cjs', write: false });
+const bundle = await build({
+  stdin: { contents: `export * from './plugins/extensions/univer/operation-contracts.ts';
+    export * from './plugins/extensions/univer/operations.ts';
+    export * from './plugins/extensions/univer/operation-validator.ts';
+    export { validateData } from './shared/contracts.ts';`, resolveDir: process.cwd() },
+  bundle: true, platform: 'node', format: 'cjs', write: false,
+});
 await writeFile(join(directory, 'operations.cjs'), bundle.outputFiles[0].contents);
 await cp(resolve('plugins/extensions/univer/dist/operations-worker.mjs'), join(directory, 'operations-worker.mjs'));
 const require = createRequire(join(directory, 'operations.cjs'));
-const { normalizeSpreadsheetOperation: normalize, spreadsheetStyleSchema, materializeWorkbook, inspectSpreadsheet,
-  createSpreadsheetOperationValidator, univerApplySchema, executeSpreadsheetOperation } = require('./operations.cjs');
+const { validateSpreadsheetOperation: checkOperation, spreadsheetStyleSchema, materializeWorkbook, inspectSpreadsheet,
+  createSpreadsheetOperationValidator, univerApplySchema, executeSpreadsheetOperation, validateData } = require('./operations.cjs');
 after(async () => {
   assert.equal(dirname(directory), resolve(tmpdir()));
   assert.ok(basename(directory).startsWith('univer-operations-'));
@@ -38,7 +44,7 @@ function fixture() {
     } } };
 }
 const range = { startRow: 5, endRow: 5, startColumn: 0, endColumn: 1 };
-const run = async (validator, data, operation) => validator.preview(data, normalize(data.workbook, { sheetId: 'source', ...operation }));
+const run = (validator, data, operation) => validator.preview(data, { sheetId: 'source', ...operation });
 const next = result => ({ workbook: result.workbook });
 
 test('Univer operation schemas bound formats, targets, merges, visibility and formula metadata', () => {
@@ -47,18 +53,18 @@ test('Univer operation schemas bound formats, targets, merges, visibility and fo
   assert.throws(() => univerApplySchema.parse({ sheetId: 'source', operation: { type: 'copy_sheet', sheetId: 'source' } }), /either/);
   for (const style of [{ ff: 'url(http://invalid)' }, { bg: { rgb: 'red' } }, { fs: -1 }, { ht: 99 }, { arbitrary: true }])
     assert.equal(spreadsheetStyleSchema.safeParse(style).success, false);
-  assert.throws(() => normalize(workbook, { type: 'cells', sheetId: 'source', cells: [{ row: 20, column: 0, value: 1 }] }), /bounds/);
-  assert.throws(() => normalize(workbook, { type: 'merge', sheetId: 'source', range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 } }), /discard/);
-  assert.throws(() => normalize(workbook, { type: 'rename_sheet', sheetId: 'source', name: 'other' }), /already exists/);
-  assert.throws(() => normalize(workbook, { type: 'add_sheet', sheetId: '__proto__', name: 'bad' }));
-  assert.throws(() => normalize(workbook, { type: 'delete_rows', sheetId: 'source', start: 0, count: 20 }), /at least one/);
+  assert.throws(() => checkOperation(workbook, { type: 'cells', sheetId: 'source', cells: [{ row: 20, column: 0, value: 1 }] }), /bounds/);
+  assert.throws(() => checkOperation(workbook, { type: 'merge', sheetId: 'source', range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 } }), /discard/);
+  assert.throws(() => checkOperation(workbook, { type: 'rename_sheet', sheetId: 'source', name: 'other' }), /already exists/);
+  assert.throws(() => checkOperation(workbook, { type: 'add_sheet', sheetId: '__proto__', name: 'bad' }));
+  assert.throws(() => checkOperation(workbook, { type: 'delete_rows', sheetId: 'source', start: 0, count: 20 }), /at least one/);
   workbook.sheets.other.hidden = 1;
-  assert.throws(() => normalize(workbook, { type: 'set_sheet_hidden', sheetId: 'source', hidden: true }), /visible/);
+  assert.throws(() => checkOperation(workbook, { type: 'set_sheet_hidden', sheetId: 'source', hidden: true }), /visible/);
   workbook.sheets.other.hidden = 0;
   workbook.sheets.source.cellData[0][1].ft = 2;
   workbook.sheets.source.cellData[0][1].ref = 'B1:B4';
-  assert.throws(() => normalize(workbook, { type: 'insert_rows', sheetId: 'source', start: 0, count: 1 }), /formula metadata/);
-  assert.equal(normalize(workbook, { type: 'format_range', sheetId: 'source', range, style: { bl: 1 } }).type, 'format_range');
+  assert.throws(() => checkOperation(workbook, { type: 'insert_rows', sheetId: 'source', start: 0, count: 1 }), /formula metadata/);
+  assert.equal(checkOperation(workbook, { type: 'format_range', sheetId: 'source', range, style: { bl: 1 } }).type, 'format_range');
   workbook.sheets.source.rowData = { 0: { s: { cl: { rgb: '#ff0000' }, fs: 10 } } };
   workbook.defaultStyle = { ff: 'Inactive workbook default' };
   workbook.sheets.source.columnData = { 1: { s: { cl: { rgb: '#0000ff' }, fs: 16 } } };
@@ -93,9 +99,12 @@ test('Univer materializes runtime shared formulas in a detached snapshot only', 
     large.sheets.source.cellData = Object.fromEntries(Array.from({ length: 1400 }, (_, row) => [row,
       { 0: { si: 'long-group', v: 'cached', ...(row === 0 ? { f: `="${'x'.repeat(8000)}"` } : {}) } }]));
     const longBook = api.createWorkbook(large);
-    assert.throws(() => materializeWorkbook(api), /Expanded shared formulas exceed 8 MiB/);
+    const expanded = { workbook: materializeWorkbook(api) };
+    assert.ok(Buffer.byteLength(JSON.stringify(expanded)) > 8 * 1024 * 1024);
+    assert.equal(validateData('univer', expanded).workbook.sheets.source.cellData[1399][0].f,
+      large.sheets.source.cellData[0][0].f);
     assert.equal(longBook.save().sheets.source.cellData[1399][0].f, undefined,
-      'a rejected materialization leaves the live shared group untouched');
+      'materialization leaves the live shared group untouched');
     const inactive = fixture().workbook;
     inactive.id = 'inactive-target';
     const inactiveBook = api.createWorkbook(inactive);
@@ -103,7 +112,7 @@ test('Univer materializes runtime shared formulas in a detached snapshot only', 
     for (const operation of [{ type: 'rename_sheet', name: 'New Name' },
       { type: 'insert_rows', start: 2, count: 1 }, { type: 'insert_columns', start: 1, count: 1 },
       { type: 'delete_columns', start: 1, count: 1 }, { type: 'delete_rows', start: 2, count: 1 }])
-      await executeSpreadsheetOperation(api, normalize(inactiveBook.save(), { sheetId: 'source', ...operation }));
+      await executeSpreadsheetOperation(api, checkOperation(inactiveBook.save(), { sheetId: 'source', ...operation }));
     await api.getFormula().onCalculationResultApplied(5000);
     const inactiveResult = materializeWorkbook(api);
     assert.equal(inactiveResult.sheets.source.rowCount, 20);
@@ -112,6 +121,20 @@ test('Univer materializes runtime shared formulas in a detached snapshot only', 
     assert.equal(inactiveResult.sheets.other.cellData[0][0].f, "='New Name'!A1",
       'consecutive explicit targets update the intended sheet and its dependents even when another sheet is active');
   } finally { univer.dispose(); }
+});
+
+test('Univer stops expanding shared formulas before materializing more than 64 MiB', () => {
+  const { workbook } = fixture();
+  workbook.sheets.source.rowCount = 4600;
+  workbook.sheets.source.cellData = Object.fromEntries(Array.from({ length: 4600 }, (_, row) => [row,
+    { 0: { si: 'long-group' }, 1: { si: 'long-group' } }]));
+  const formula = `="${'x'.repeat(8000)}"`;
+  const api = { getActiveWorkbook: () => ({
+    save: () => workbook,
+    getSheetBySheetId: () => ({ getRange: () => ({ getFormula: () => formula }) }),
+  }) };
+  assert.throws(() => materializeWorkbook(api), /Expanded shared formulas exceed 64 MiB/);
+  assert.deepEqual(workbook.sheets.source.cellData[4599][1], { si: 'long-group' });
 });
 
 test('Univer isolated worker applies real references, styles, structure, sorting and filter resources', { timeout: 60000 }, async () => {
@@ -169,10 +192,29 @@ test('Univer isolated worker applies real references, styles, structure, sorting
     assert.deepEqual(deleted.workbook.sheetOrder, ['source', 'other']);
     const opaque = fixture();
     opaque.workbook.resources = [{ name: 'FUTURE_PLUGIN', data: '{"opaque":true}' }];
+    const formula = { f: '=ROW(A1:A2)', ft: 2, ref: 'C1:C2', v: 1 };
+    opaque.workbook.sheets.source.cellData[0][2] = formula;
     const kept = await run(validator, opaque, { type: 'format_range', range, style: { bl: 1 } });
     assert.equal(kept.workbook.resources.find(resource => resource.name === 'FUTURE_PLUGIN').data, '{"opaque":true}');
-    await assert.rejects(run(validator, opaque, { type: 'insert_rows', start: 1, count: 1 }), /unknown workbook resources/);
-    assert.equal((await run(validator, data, { type: 'format_range', range, style: { bl: 1 } })).operation.type, 'format_range', 'a valid request follows a rejected operation');
+    const structural = { type: 'insert_rows', sheetId: 'source', start: 1, count: 1 };
+    await assert.rejects(run(validator, opaque, structural), /formula metadata/);
+    await assert.rejects(validator.preflight(opaque, structural), /formula metadata/);
+    const layout = await run(validator, opaque, { type: 'freeze', rows: 1, columns: 0 });
+    assert.equal(layout.workbook.sheets.source.freeze.ySplit, 1);
+    const retained = layout.workbook.sheets.source.cellData[0][2];
+    assert.equal(retained.ft, formula.ft);
+    assert.equal(retained.ref, formula.ref);
+    assert.equal(layout.workbook.resources.find(resource => resource.name === 'FUTURE_PLUGIN').data, '{"opaque":true}');
+    assert.equal(await validator.preflight(opaque, { type: 'resize_rows', sheetId: 'source', start: 0, count: 1, size: 35 }), undefined);
+    const hiddenLayout = await run(validator, opaque, { type: 'set_rows_hidden', start: 0, count: 1, hidden: true });
+    assert.equal(hiddenLayout.workbook.sheets.source.rowData[0].hd, 1);
+    assert.equal(hiddenLayout.workbook.sheets.source.cellData[0][2].ref, formula.ref);
+    delete opaque.workbook.sheets.source.cellData[0][2];
+    await assert.rejects(validator.preflight(opaque, structural), /unknown workbook resources/);
+    await assert.rejects(validator.preflight(data,
+      { type: 'cells', sheetId: 'source', cells: [{ row: 20, column: 0, value: 1 }] }), /bounds/);
+    assert.equal(await validator.preflight(data,
+      { type: 'format_range', sheetId: 'source', range, style: { bl: 1 } }), undefined);
   } finally {
     validator.close();
     assert.deepEqual(events.map(event => process.stderr.listenerCount(event)), listenerCounts,
@@ -227,8 +269,13 @@ test('Univer packaged MCP applies atomic revisions, bounded inspection and cance
     const ok = async (name, input) => { const result = await call(name, input); assert.ok(!result.isError, JSON.stringify(result)); return result.structuredContent; };
     const created = await ok('import_document', { title: 'Synthetic operations', data: fixture() });
     const preview = await ok('preview_spreadsheet_edit', { data: fixture(), operation: { type: 'cells', sheetId: 'source', cells: [{ row: 0, column: 0, value: 9 }] } });
-    assert.equal(preview.validated, true);
-    assert.equal(preview.workbook, undefined);
+    assert.deepEqual(preview, { validated: true });
+    const oversized = await call('preview_spreadsheet_edit', {
+      data: { workbook: { ...fixture().workbook, description: 'x'.repeat(64 * 1024 * 1024) } },
+      operation: { type: 'cells', sheetId: 'source', cells: [{ row: 0, column: 0, value: 9 }] },
+    });
+    assert.equal(oversized.isError, true);
+    assert.match(oversized.content[0].text, /Document exceeds 64 MiB/);
     assert.equal((await ok('read_document', { id: created.id })).revision, 1);
     const results = await Promise.all([4, 5].map(value => call('edit_spreadsheet', { id: created.id, expectedRevision: 1,
       operation: { type: 'cells', sheetId: 'source', cells: [{ row: 0, column: 0, value }] } })));

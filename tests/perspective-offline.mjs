@@ -213,8 +213,8 @@ try {
         await eventually(workspace, value => value.activePanel === 'detail', 'Manual panel selection must target the detail');
         const plugins = await live('analysis_inspect', { kind: 'plugins' });
         const names = plugins.visualizations.map(plugin => typeof plugin === 'string' ? plugin : plugin.name);
-        assert.equal(names.length, 14);
-        assert.ok(names.includes('Y Bar') && names.includes('Density') && names.includes('OHLC'));
+        assert.equal(names.length, 15);
+        assert.ok(names.includes('Y Bar') && names.includes('Density') && names.includes('OHLC') && names.includes('Box'));
         assert.ok(names.every(name => !name.startsWith('Map')));
         const styled = await live('analysis_inspect', { kind: 'style', panelId: 'detail', plugin: 'Y Bar', column: '数量' });
         assert.equal(styled.styles.plugin, 'Y Bar');
@@ -423,6 +423,36 @@ try {
         assert.equal(imported.rows[0].编号, '001');
         assert.equal(imported.rows[0].更新时间, offlineRows[0].更新时间);
         result.steps.push('real-ndjson-file-import');
+
+        const previousDocument = (await snapshot()).documentId;
+        const metric = 'Width "quoted"';
+        const boxRows = [4, 7, null, 10, 14, 22, 30].map(value => ({ [metric]: value }));
+        await frame.locator('#file').setInputFiles({
+          name: 'synthetic-box.ndjson',
+          mimeType: 'application/x-ndjson',
+          buffer: Buffer.from(boxRows.map(row => JSON.stringify(row)).join('\n')),
+        });
+        await eventually(async () => (await snapshot()).documentId, value => value !== previousDocument, 'Box data import must create a distinct document');
+        await frame.locator('[data-analysis-chart]').selectOption('Box');
+        await action('add');
+        const boxWorkspace = await panelCount(2);
+        const boxId = boxWorkspace.activePanel;
+        assert.equal(boxWorkspace.panels[boxId].plugin, 'Box');
+        const boxResult = await query(boxId);
+        assert.deepEqual(boxResult.rows, [{
+          __ROW_PATH__: ['All rows'],
+          [metric]: 12,
+          下四分位数: 7,
+          上四分位数: 22,
+          最小值: 4,
+          最大值: 30,
+        }]);
+        await frame.locator('[data-action="save"]').click();
+        await frame.locator('[data-app-toolbar] #status').filter({ hasText: /^已保存$/ }).waitFor();
+        await frame.locator('[data-action="reload"]').click();
+        await ready();
+        assert.deepEqual((await query(boxId)).rows, boxResult.rows);
+        result.steps.push('default-box-quoted-column-round-trip');
       }
       await page.evaluate(() => globalThis.bridge.teardownResource({}));
       assert.deepEqual(errors, []);

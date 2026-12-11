@@ -43,6 +43,6 @@ export function withOfflineSheetLimits(preset: IPreset): IPreset {
     configured = true;
     return [constructor, { ...options, largeSheetOperation: { largeSheetCellCountThreshold: (MAX_ROWS + 1) * MAX_COLUMNS + 1 } } satisfies IUniverSheetsConfig] as [typeof constructor, object];
   });
-  if (!configured) throw new Error('The bundled sheets preset cannot apply offline operation limits.');
+  if (!configured) throw new Error('Could not configure operation limits for the spreadsheet editor.');
   return { ...preset, plugins };
 }

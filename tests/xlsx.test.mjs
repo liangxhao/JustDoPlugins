@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
@@ -91,19 +92,55 @@ test('XLSX exchange preserves hidden and resized blank rows without adding cell 
   assert.equal(result.cellData[11], undefined);
 });
 
+test('imports a valid XLSX above the former file size limit', async () => {
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet('Large source');
+  const text = randomBytes(11 * 1024 * 1024).toString('base64');
+  const width = 24 * 1024;
+  for (let offset = 0; offset < text.length; offset += width)
+    sheet.addRow([text.slice(offset, offset + width)]);
+  const bytes = new Uint8Array(await book.xlsx.writeBuffer());
+  assert.ok(bytes.byteLength > 10 * 1024 * 1024);
+  const imported = await importXlsx(bytes, 'Large source.xlsx');
+  const data = imported.sheets[imported.sheetOrder[0]];
+  assert.equal(data.cellData[0][0].v, text.slice(0, width));
+  assert.equal(Object.keys(data.cellData).length, Math.ceil(text.length / width));
+});
+
 test('rejects invalid, oversized, macro and forged ZIP sizes before parsing workbook XML', async () => {
   assert.throws(() => validateXlsxArchive(new Uint8Array(10)), /Invalid/);
-  assert.throws(() => validateXlsxArchive(new Uint8Array(10 * 1024 * 1024 + 1)), /10 MiB/);
+  assert.throws(() => validateXlsxArchive(new Uint8Array(64 * 1024 * 1024 + 1)), /64 MiB/);
   const bytes = await spreadsheetFixture();
   const forged = Buffer.from(bytes);
   const directory = forged.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
   forged.writeUInt32LE(0, directory + 24);
   await assert.rejects(importXlsx(forged, 'bad.xlsx'), /declared size/);
   forged.writeUInt32LE(65 * 1024 * 1024, directory + 24);
-  assert.throws(() => validateXlsxArchive(forged), /exceeds/);
+  assert.doesNotThrow(() => validateXlsxArchive(forged));
+  forged.writeUInt32LE(257 * 1024 * 1024, directory + 24);
+  assert.throws(() => validateXlsxArchive(forged), /expanded content exceeds 256 MiB/);
   const nameLength = forged.readUInt16LE(directory + 28);
   forged.writeUInt32LE(0, directory + 24);
   forged.fill(' ', directory + 46, directory + 46 + nameLength);
   forged.write('vbaProject.bin', directory + 46 + nameLength - 14);
   assert.throws(() => validateXlsxArchive(forged), /Macro/);
+});
+
+test('XLSX reports unsupported archive features separately from invalid entry headers', async () => {
+  const bytes = Buffer.from(await spreadsheetFixture());
+  const end = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const directory = bytes.readUInt32LE(end + 16);
+  const split = Buffer.from(bytes);
+  split.writeUInt16LE(1, end + 4);
+  assert.throws(() => validateXlsxArchive(split), /Split XLSX archives/);
+
+  const unsupportedCompression = Buffer.from(bytes);
+  unsupportedCompression.writeUInt16LE(99, directory + 10);
+  assert.throws(() => validateXlsxArchive(unsupportedCompression), /compression method/);
+  unsupportedCompression.writeUInt16LE(bytes.readUInt16LE(directory + 8) | 1, directory + 8);
+  assert.throws(() => validateXlsxArchive(unsupportedCompression), /Encrypted XLSX ZIP entries/);
+
+  const invalidHeader = Buffer.from(bytes);
+  invalidHeader.writeUInt32LE(bytes.length, directory + 42);
+  assert.throws(() => validateXlsxArchive(invalidHeader), /Invalid XLSX entry header/);
 });

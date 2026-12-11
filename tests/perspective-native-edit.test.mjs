@@ -1,20 +1,57 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { posix } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
+
+const mapUrl = new URL(import.meta.resolve(
+  '@perspective-dev/viewer-datagrid/dist/esm/perspective-viewer-datagrid.js.map',
+));
+const publishedMap = JSON.parse(await readFile(mapUrl, 'utf8'));
+const sources = new Map(publishedMap.sources.flatMap((source, index) =>
+  source.startsWith('../../src/ts/')
+    ? [[source.slice('../../src/ts/'.length), publishedMap.sourcesContent[index]]]
+    : [],
+));
+const datagridSources = {
+  name: 'published-datagrid-sources',
+  setup(builder) {
+    const namespace = 'published-datagrid';
+    builder.onResolve({ filter: /^published-datagrid:/ }, args => ({
+      path: args.path.slice('published-datagrid:'.length),
+      namespace,
+    }));
+    builder.onResolve({ filter: /^\.{1,2}\//, namespace }, args => ({
+      path: posix.join(posix.dirname(args.importer), args.path),
+      namespace,
+    }));
+    builder.onLoad({ filter: /.*/, namespace }, args => {
+      // The published bundle inlines this model symbol. The fixture supplies
+      // its own model with no special column style configured.
+      const contents = args.path === 'model/index.ts'
+        ? 'export const PRIVATE_PLUGIN_SYMBOL = Symbol();'
+        : sources.get(args.path);
+      assert.equal(typeof contents, 'string', `Missing published Datagrid source: ${args.path}`);
+      return { contents, loader: 'ts', resolveDir: fileURLToPath(new URL('.', mapUrl)) };
+    });
+  },
+};
 
 const bundle = await build({
   stdin: {
     contents: `import {createNativeEditGuard, normalizeNativeEdit} from './plugins/extensions/perspective/native-edit';
 import {serializeAnalysisDocument, parseAnalysisInput} from './plugins/extensions/perspective/data-input';
-import {createEditPointerdownListener} from './node_modules/@perspective-dev/viewer-datagrid/src/ts/event_handlers/edit_focus';
-import {createFocusinListener, createFocusoutListener} from './node_modules/@perspective-dev/viewer-datagrid/src/ts/event_handlers/focus';
-import {focusSelectedCell} from './node_modules/@perspective-dev/viewer-datagrid/src/ts/style_handlers/focus';
+import {createEditPointerdownListener} from 'published-datagrid:event_handlers/edit_focus.ts';
+import {createFocusinListener, createFocusoutListener} from 'published-datagrid:event_handlers/focus.ts';
+import {focusSelectedCell} from 'published-datagrid:style_handlers/focus.ts';
 globalThis.editApi = {createNativeEditGuard, normalizeNativeEdit, serializeAnalysisDocument, parseAnalysisInput,
   upstream: {createEditPointerdownListener, createFocusinListener, createFocusoutListener, focusSelectedCell}};`,
     resolveDir: process.cwd(), loader: 'ts',
   },
   bundle: true, platform: 'browser', format: 'iife', write: false,
+  plugins: [datagridSources],
 });
 
 function fixture() {
@@ -140,7 +177,7 @@ for (const transition of ['pointerdown', 'keyboard']) {
   });
 }
 
-test('complete analysis JSON near the document limit can be exported and imported without whitespace inflation', async () => {
+test('complete analysis JSON round-trips without whitespace inflation', async () => {
   const { dom, api } = fixture();
   try {
     const columns = Array.from({ length: 12 }, (_, i) => `c${String(i).padStart(2, '0')}`);
@@ -154,9 +191,8 @@ test('complete analysis JSON near the document limit can be exported and importe
       },
     };
     const before = structuredClone(data), text = api.serializeAnalysisDocument(data);
-    assert.ok(Buffer.byteLength(text) <= 2 * 1024 * 1024);
-    assert.ok(Buffer.byteLength(JSON.stringify(JSON.parse(text), null, 2)) > 2 * 1024 * 1024,
-      'The previous pretty export would exceed the file import budget');
+    assert.ok(Buffer.byteLength(text) < Buffer.byteLength(JSON.stringify(JSON.parse(text), null, 2)),
+      'Compact exports preserve document capacity for actual data');
     const restored = await api.parseAnalysisInput({ format: 'json', text });
     assert.deepEqual(JSON.parse(api.serializeAnalysisDocument(restored)), JSON.parse(text));
     assert.deepEqual(data, before, 'Serialization never modifies the editable document');

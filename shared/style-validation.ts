@@ -1,11 +1,3 @@
-import {
-  createNumberFormatter,
-  createDatetimeFormatter,
-  createDateFormatter,
-  type NumberFormatConfig,
-  type DateFormatConfig,
-} from '@perspective-dev/viewer/column-format';
-
 export interface StyleField {
   kind: string;
   key?: string;
@@ -78,21 +70,6 @@ function validCss(value: unknown, kind: 'Color' | 'GradientStops' | 'Palette'): 
   });
 }
 
-/** Use the same public formatters as the viewer, including Intl option checks. */
-export function validateFormatOptions(value: Record<string, unknown>) {
-  if (value.number_format != null) {
-    if (typeof value.number_format !== 'object' || Array.isArray(value.number_format))
-      throw new Error('number_format must be an options object.');
-    createNumberFormatter('float', value.number_format as NumberFormatConfig).format(1.25);
-  }
-  if (value.date_format != null) {
-    if (typeof value.date_format !== 'object' || Array.isArray(value.date_format))
-      throw new Error('date_format must be an options object.');
-    createDatetimeFormatter(value.date_format as DateFormatConfig).format(new Date(0));
-    createDateFormatter(value.date_format as DateFormatConfig).format(new Date(0));
-  }
-}
-
 /** Validate values against the bundled plugin's own public dynamic style schema. */
 export function validateStyleFields(
   value: Record<string, unknown>,
@@ -125,7 +102,6 @@ export function validateStyleFields(
     }
   }
   collect(schema.fields);
-  validateFormatOptions(value);
   for (const [key, item] of Object.entries(value)) {
     if (item == null) continue;
     const choices = fields.get(key);
@@ -167,6 +143,10 @@ export function validateStyleFields(
             ).includes(item)
           );
         case 'NumberFormat':
+          // The native formatter silently defaults an invalid explicit style.
+          return typeof item === 'object' && !Array.isArray(item) &&
+            (!('style' in item) || item.style == null ||
+              (typeof item.style === 'string' && ['decimal', 'currency', 'percent', 'unit'].includes(item.style)));
         case 'DatetimeFormat':
           return typeof item === 'object' && !Array.isArray(item);
         case 'Color':

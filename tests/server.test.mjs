@@ -30,6 +30,7 @@ for (const name of ['univer', 'perspective']) {
         identities.includes('regular-table@0.9.2'),
         'nested table dependency is attributed',
       );
+      assert.ok(identities.includes('regular-layout@0.8.1'), 'embedded viewer layout is attributed');
     }
     for (const pkg of notices) {
       assert.ok(pkg.notices.length > 0, `${pkg.name} must include attribution files`);
@@ -118,7 +119,11 @@ for (const name of ['univer', 'perspective']) {
       const { data: _data, ...reference } = document;
       assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify(reference) }]);
       assert.equal(result._meta, undefined);
-      assert.deepEqual(result.structuredContent, name === 'perspective' ? document : reference);
+      assert.deepEqual(result.structuredContent, document);
+      const openedLibrary = await client.callTool({ name: 'open_editor', arguments: {} });
+      assert.deepEqual(openedLibrary.structuredContent, { library: true });
+      const reopened = await client.callTool({ name: 'open_document', arguments: { id: document.id } });
+      assert.deepEqual(reopened.structuredContent, reference);
       const libraryPage = await client.callTool({ name: 'list_documents', arguments: { limit: 1 } });
       assert.equal(libraryPage.isError, undefined);
       assert.equal(libraryPage.structuredContent.offset, 0);
@@ -197,7 +202,10 @@ for (const name of ['univer', 'perspective']) {
             id: document.id,
             expectedRevision: 2,
             sheetId: 'sheet1',
-            cells: [{ row: 3, column: 1, formula: '=SUM(B2:B3)' }],
+            cells: [
+              { row: 3, column: 1, formula: '=SUM(B2:B3)' },
+              { row: 4, column: 1, formula: '=EUROCONVERT(100,"FRF","EUR")' },
+            ],
           },
         });
         assert.equal(
@@ -232,12 +240,13 @@ for (const name of ['univer', 'perspective']) {
             sheetId: 'sheet1',
             startRow: 3,
             startColumn: 1,
-            rowCount: 1,
+            rowCount: 2,
             columnCount: 1,
           },
         });
         assert.equal(range.structuredContent.revision, 3);
         assert.equal(range.structuredContent.cells[0][0].formula, '=SUM(B2:B3)');
+        assert.equal(range.structuredContent.cells[1][0].value, 15.24);
       } else {
         const configured = await client.callTool({
           name: 'configure_analysis',
@@ -299,6 +308,20 @@ for (const name of ['univer', 'perspective']) {
         arguments: { id: '../secrets' },
       });
       assert.equal(unknown.isError, true);
+      if (name === 'univer') {
+        const wideProjection = await client.callTool({
+          name: 'create_spreadsheet',
+          arguments: { title: 'Projection budget', rows: Array.from({ length: 150 }, () => ['汉']) },
+        });
+        assert.ok(!wideProjection.isError, JSON.stringify(wideProjection));
+        assert.equal(wideProjection.structuredContent.data, undefined);
+        const full = await client.callTool({
+          name: 'read_document',
+          arguments: { id: wideProjection.structuredContent.id },
+        });
+        assert.ok(full.structuredContent.data);
+        assert.ok(Buffer.byteLength(JSON.stringify(full.structuredContent)) <= 6 * 1024);
+      }
       const integrity = JSON.parse(
         await readFile(resolve('plugins', 'extensions', name, 'dist/integrity.json'), 'utf8'),
       );

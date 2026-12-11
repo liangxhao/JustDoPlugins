@@ -1,6 +1,6 @@
 # Univer 扩展
 
-离线表格编辑与工作区文件预览扩展。
+在 OpenClaw 中导入和编辑工作簿、计算公式、预览工作区表格并导出文件。
 
 完整使用说明、MCP 工具、容量限制和兼容范围见 [Univer 详细文档](../../../docs/plugins/extensions/univer/README.md)。
 开发与交付流程见[开发指南](../../../docs/development/README.md)。

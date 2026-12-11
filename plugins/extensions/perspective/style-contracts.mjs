@@ -6,6 +6,7 @@ import { DEFAULT_PLUGIN_CONFIG } from '@perspective-dev/viewer-charts/src/ts/cha
 import { validateStyleFields } from '../../../shared/style-validation';
 import { analysisPlugins } from '../../../shared/analysis';
 import documentation from '@perspective-dev/viewer/dist/docs/perspective-docs.json';
+import { nodeStyleUtilities } from './node-style-utils.mjs';
 
 // Theme defaults only fill schema hints. Validation never creates a DOM,
 // renderer, network client or browser, and never changes the engine's globals.
@@ -20,16 +21,23 @@ const grid = {
     _series_palette: ['#ff0000', '#00ff00'],
   },
 };
-const chartSelf = chart => ({
+const proto = ChartsPlugin.prototype;
+const chartSelf = chart => Object.assign(Object.create(proto), {
   _chartType: chart,
+  _pluginConfig: { ...DEFAULT_PLUGIN_CONFIG, ...chart.plugin_field_defaults },
   _effectiveDefaults: () => ({ ...DEFAULT_PLUGIN_CONFIG, ...chart.plugin_field_defaults }),
   _themeGradientStopsSpec: () => 'linear-gradient(to right, #ff0000 0%, #00ff00 100%)',
   _themeSeriesPaletteHex: () => 'linear-gradient(to right, #ff0000, #00ff00)',
   _themeSeriesColorHex: () => '#ff0000',
+  _themeSeriesColor: () => [1, 0, 0],
 });
-const proto = ChartsPlugin.prototype;
 const chartPluginFields = charts.flatMap(
-  chart => proto.plugin_config_schema.call(chartSelf(chart), {}).fields,
+  chart => [
+    ...chartSelf(chart).plugin_config_schema({}).fields,
+    ...(chart.facet_modes?.includes('ridge')
+      ? chartSelf(chart).plugin_config_schema({}, { facet_mode: 'ridge' }).fields
+      : []),
+  ],
 );
 const allPluginFields = [
   ...chartPluginFields,
@@ -56,21 +64,16 @@ function allColumnFields(type) {
           'column',
         ).fields,
       );
-  for (const chart of charts)
-    for (const chart_type of ['bar', 'line', 'scatter', 'area'])
-      for (const group of [undefined, 'Color', ...chart.initial.names])
-        fields.push(
-          ...proto.column_config_schema.call(
-            chartSelf(chart),
-            type,
-            group,
-            name,
-            { chart_type },
-            config,
-            {},
-            'column',
-          ).fields,
-        );
+  for (const chart of charts) {
+    const self = chartSelf(chart);
+    for (const group of [undefined, 'Color', ...chart.initial.names]) {
+      for (const chart_type of ['bar', 'line', 'scatter', 'area'])
+        fields.push(...self.column_config_schema(type, group, name, { chart_type }, config, {}, 'column').fields);
+      if (chart.facet_modes?.includes('ridge'))
+        for (const color_mode of ['single', 'gradient', 'series'])
+          fields.push(...self.column_config_schema(type, group, name, { color_mode }, config, { facet_mode: 'ridge' }, 'column').fields);
+    }
+  }
   columnFields.set(type, fields);
   return fields;
 }
@@ -108,6 +111,26 @@ export function validateStyles(config, types) {
     // Upstream retains foreign/hidden style keys when changing plugins. Check
     // those against the union too, without discarding the preserved settings.
     validateStyleFields(value, { fields: allColumnFields(type) });
+    const temporal = type === 'date' || type === 'datetime';
+    const format = temporal ? value.date_format : value.number_format;
+    if (format != null) {
+      let options = format;
+      if (type === 'datetime') {
+        // The native formatter cannot resolve browser time zones in Node.
+        const timeZone = format.timeZone;
+        if (timeZone != null) {
+          if (typeof timeZone !== 'string') throw new Error('date_format.timeZone must be a string.');
+          new Intl.DateTimeFormat(undefined, { timeZone });
+        }
+        options = { ...format, timeZone: 'UTC' };
+      }
+      const formatter = nodeStyleUtilities.formatter(type, options);
+      try {
+        formatter.format(0);
+      } finally {
+        formatter.free();
+      }
+    }
   }
 }
 
@@ -118,7 +141,11 @@ export function listAnalysisVisualizations() {
     return chart ? {
       name,
       category: chart.category,
-      columns: { initialCount: chart.initial.count, roles: chart.initial.names },
+      columns: {
+        initialCount: chart.initial.count,
+        roles: chart.initial.names,
+        ...(chart.initial.aggregates ? { defaultAggregates: chart.initial.aggregates } : {}),
+      },
       groupByRole: chart.group_by_role ?? 'Aggregation keys',
       splitByRole: chart.split_by_role ?? 'Series',
       connectsRowOrder: chart.connects_row_order ?? false,
@@ -167,7 +194,7 @@ export function analysisReference(section, search = '', limit = 8) {
     ? ['Windows', 'WindowSpec', 'WindowSort', 'WindowSortDir', 'Aggregate']
     : section === 'expressions' ? ['Expressions']
       : ['Filter', 'FilterTerm', 'FilterReducer', 'Aggregate'];
-  const definitions = documentation.schemas.ViewerConfigUpdate.definitions ?? {};
+  const definitions = documentation.schemas.ViewerConfigUpdate.$defs ?? {};
   const schema = Object.fromEntries(names.filter(name => Object.hasOwn(definitions, name))
     .map(name => [name, definitions[name]]));
   const needle = search.toLowerCase();

@@ -2,7 +2,7 @@
   "id": "perspective-app",
   "name": "Perspective",
   "version": "0.1.0",
-  "description": "Interactive data analysis with pivot tables, filters, and linked charts.",
+  "description": "Analyze files and records with pivot tables, filters, and linked charts. Save analysis views and export results.",
   "enabledByDefault": false,
   "categories": ["productivity"],
   "skills": ["./skills"],

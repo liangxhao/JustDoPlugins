@@ -89,11 +89,11 @@ AppBridge 的 `listTools` 核对名称、schema 和只读/写入语义，不能�
 
 | 返回 | 含义 |
 | --- | --- |
-| `{prepared:true,status:"ready",snapshot:{…}}` | 已提交当前输入并取得新内容戳及有界预览 |
+| `{prepared:true,status:"ready",snapshot:{…}}` | 已提交当前输入并取得当前内容戳及有界预览 |
 | `{prepared:true,status:"no-target",snapshot:null}` | 已初始化的文档库或文件原文预览，没有活动分析目标；本轮不要绑定上一次文档 |
 | `isError:true` | 加载中、初始化失败、已关闭、快照冲突或读取失败；不得按无目标继续 |
 
-snapshot 沿用最多 16000 UTF-8 字节的摘要和最近 8 个内容戳；精确内容通过 query 分页读取。
+snapshot 摘要最多 16000 UTF-8 字节。编辑计数和完整内容相同的连续读取复用当前内容戳，精确内容仍通过 query 分页读取。
 摘要不能拼成完整工作簿后覆盖保存。无目标必须来自已确认的文档库或文件原文预览状态，不能吞掉任意异常。
 
 ## 原生接入顺序

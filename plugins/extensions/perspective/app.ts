@@ -4,35 +4,29 @@ import '@perspective-dev/viewer/themes/pro.css';
 import '@perspective-dev/viewer/themes/pro-dark.css';
 import './app.css';
 
-import perspective, { type Client, type Table, type View } from '@perspective-dev/client';
-import clientWasm from '@perspective-dev/client/dist/wasm/perspective-js.wasm';
-import serverWasm from '@perspective-dev/server/dist/wasm/perspective-server.wasm';
-import viewer, { type ViewerConfigUpdate, type WorkspaceConfigUpdate } from '@perspective-dev/viewer';
-import viewerWasm from '@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm';
+import type { Client, Table, View } from '@perspective-dev/client';
+import type { ViewerConfigUpdate, WorkspaceConfigUpdate } from '@perspective-dev/viewer';
 
 import { toCsv } from '../../../shared/csv';
+import { base64FromBytes, MAX_FILE_BYTES } from '../../../shared/file-contracts';
 import { isReadOnlyAppView } from '../../../shared/app-presentation';
 import { iconMarkup, mountApp } from '../../../shared/ui';
 import { boundedQueryResult, MAX_DOCUMENT_BYTES, rowsSchema, type Scalar, validateData } from '../../../shared/contracts';
 import { analysisPlugins, analysisSchema, analysisValue, type AnalysisTypes } from '../../../shared/analysis';
 import { analysisApplySchema, analysisInspectSchema, analysisQuerySchema } from './app-protocol';
-import { base64FromBytes, parseAnalysisInput, serializeAnalysisDocument, type AnalysisInput } from './data-input';
-import { startPerspectiveWorker } from './engine-worker';
+import { parseAnalysisInput, serializeAnalysisDocument, type AnalysisInput } from './data-input';
+import { initializePerspective, startPerspectiveWorker } from './engine-worker';
 import { readJsonFile } from './json-file';
 import { createNativeEditGuard, type NativeEditTable } from './native-edit';
 import { activeAnalysisConfig, normalizeAnalysisWorkspace, patchAnalysisConfig, patchAnalysisWorkspace, type AnalysisConfig, type AnalysisData, type AnalysisLayout, type AnalysisWorkspace } from './workspace';
-
-const bytes = (base64: string) => Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer;
-perspective.init_client(bytes(clientWasm));
-perspective.init_server(bytes(serverWasm));
-await viewer.init_client(bytes(viewerWasm));
 
 async function importAnalysisFile(file: File, signal: AbortSignal) {
   const extension = file.name.split('.').pop()?.toLowerCase();
   if (extension === 'json') return readJsonFile(file, signal);
   const format = extension === 'jsonl' ? 'ndjson' : extension === 'feather' ? 'arrow' : extension;
   if (!['ndjson', 'csv', 'tsv', 'arrow'].includes(format ?? '')) throw new Error('Supported formats: CSV, TSV, JSON, NDJSON, Arrow.');
-  if (file.size > MAX_DOCUMENT_BYTES) throw new Error('Analysis input exceeds 2 MiB.');
+  if (file.size > MAX_DOCUMENT_BYTES)
+    throw new Error(`Analysis input exceeds ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB.`);
   const buffer = await file.arrayBuffer();
   if (format !== 'arrow') return { data: await parseAnalysisInput({ format: format as AnalysisInput['format'], text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) }) };
   const worker = await startPerspectiveWorker(signal);
@@ -68,7 +62,9 @@ function showPanelInLayout(layout: AnalysisLayout, panel: string): AnalysisLayou
 }
 const actionIcons = { add: 'chartAdd', duplicate: 'duplicate', close: 'close', master: 'link', 'clear-filters': 'filterClear' } as const;
 
-mountApp('Perspective', async (container, changed, app, _initialDocument, requestContext, runAction) => {
+mountApp('Perspective', async (container, changed, app, _initialDocument, requestContext, runAction, signal) => {
+  await initializePerspective(signal, app.getHostContext()?.locale?.startsWith('zh') ?? true);
+  signal.throwIfAborted();
   const readOnly = isReadOnlyAppView(app);
   container.classList.add('analysis-editor');
   container.toggleAttribute('data-read-only', readOnly);
@@ -162,7 +158,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
         const { table: _table, theme: _theme, ...value } = config!;
         return [id, value];
       })),
-      layout: saved.layout,
+      layout: saved.layout?.type ? saved.layout : null,
       activePanel: element.getActivePanel() ?? null,
       settings: saved.active !== undefined,
       masters: saved.masters ?? [],
@@ -351,6 +347,40 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   function defaultConfig(plugin: string): AnalysisConfig {
     const numeric = Object.keys(sourceSchema).filter(name => ['float', 'integer'].includes(sourceSchema[name]));
     const category = Object.keys(sourceSchema).find(name => sourceSchema[name] === 'string');
+    if (plugin === 'Box') {
+      const metric = numeric.find(name => !name.includes('\0'));
+      if (!metric) throw new Error(text(
+        '箱线图至少需要一列可用的数值。',
+        'A box plot needs at least one usable numeric column.',
+      ));
+      // A zero-offset lag copies the column when ExprTK cannot quote its name.
+      const useWindow = /["\n]|\\$/.test(metric);
+      const expressions: NonNullable<AnalysisConfig['expressions']> = {};
+      const windows: NonNullable<AnalysisConfig['windows']> = {};
+      const aggregates: NonNullable<AnalysisConfig['aggregates']> = { [metric]: 'median' };
+      const columns = [metric];
+      const availableName = (label: string) => {
+        let name = label;
+        for (let suffix = 2; Object.hasOwn(sourceSchema, name) || columns.includes(name); suffix++)
+          name = `${label} ${suffix}`;
+        return name;
+      };
+      for (const [cn, en, aggregate] of [
+        ['下四分位数', 'Lower quartile', 'q1'],
+        ['上四分位数', 'Upper quartile', 'q3'],
+        ['最小值', 'Minimum', 'min'],
+        ['最大值', 'Maximum', 'max'],
+      ]) {
+        const name = availableName(text(cn, en));
+        if (useWindow) windows[name] = { column: metric, aggregate: 'lag', offset: 0 };
+        else expressions[name] = `"${metric}"`;
+        columns.push(name);
+        aggregates[name] = aggregate;
+      }
+      const group = category ?? availableName(text('数据组', 'Data group'));
+      if (!category) expressions[group] = "'All rows'";
+      return { plugin, columns, group_by: [group], expressions, aggregates, ...(useWindow ? { windows } : {}) };
+    }
     const columns = plugin === 'Datagrid' ? Object.keys(sourceSchema) : ['X/Y Scatter', 'X/Y Line', 'Density'].includes(plugin) ? numeric.slice(0, 2) : ['Candlestick', 'OHLC'].includes(plugin) ? numeric.slice(0, 4) : numeric.slice(0, 1);
     return { plugin: plugin as AnalysisConfig['plugin'], columns, ...(category && !['Datagrid', 'X/Y Scatter', 'X/Y Line', 'Density'].includes(plugin) ? { group_by: [category] } : {}) };
   }
@@ -384,7 +414,9 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     const activePanel = panels.value;
     const activate = async () => {
       const { layout } = await element.saveWorkspace();
-      const selected = layout && showPanelInLayout(layout, activePanel);
+      const selected = layout?.type
+        ? showPanelInLayout(layout as AnalysisLayout, activePanel)
+        : undefined;
       if (readOnly) {
         if (selected && selected !== layout) await element.restoreWorkspace({ layout: selected });
         await element.setActivePanel(activePanel);
@@ -446,7 +478,8 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
         const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
         output = { text: `<!doctype html><meta charset="utf-8"><title>Analysis</title><table><thead><tr>${columns.map(name => `<th>${escape(name)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${columns.map(name => `<td>${escape(typeof row[name] === 'object' ? JSON.stringify(row[name]) : row[name])}</td>`).join('')}</tr>`).join('')}</tbody></table>`, extension: 'html', mimeType: 'text/html' };
       } else output = { text: toCsv([columns, ...rows.map(row => columns.map(key => row[key]))]), extension: 'csv', mimeType: 'text/csv' };
-      if (new TextEncoder().encode(output.text).byteLength > 8 * 1024 * 1024) throw new Error('Export exceeds 8 MiB. Reduce the view first.');
+      if (new TextEncoder().encode(output.text).byteLength > MAX_FILE_BYTES)
+        throw new Error(`Export exceeds ${MAX_FILE_BYTES / (1024 * 1024)} MiB. Reduce the view first.`);
       return output;
     } finally { await view.delete(); }
   }
@@ -481,10 +514,22 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
       if (!table) return { rows: source, schema: sourceSchema, config: {} };
       return snapshot();
     },
-    async describe() {
+    async describe(captured?: Record<string, unknown>) {
       if (!table) return { rowCount: 0, schema: sourceSchema, config: {}, activePanelId: null, panels: [], preview: { rows: [] } };
-      const data = await snapshot();
-      return { rowCount: source.length, schema: sourceSchema, selection, config: data.config, workspace: data.workspace, activePanelId: data.workspace!.activePanel, panels: Object.entries(data.workspace!.panels).map(([id, config]) => ({ id, title: config.title, plugin: config.plugin, master: data.workspace!.masters?.includes(id) ?? false })), preview: await query({ limit: 10, columnLimit: 10 }) };
+      const data = captured ? captured as unknown as AnalysisData : await snapshot();
+      const workspace = data.workspace!;
+      return {
+        rowCount: data.rows.length,
+        schema: data.schema,
+        selection,
+        config: data.config,
+        workspace,
+        activePanelId: workspace.activePanel,
+        panels: Object.entries(workspace.panels).map(([id, config]) => ({
+          id, title: config.title, plugin: config.plugin, master: workspace.masters?.includes(id) ?? false,
+        })),
+        preview: await query({ limit: 10, columnLimit: 10 }),
+      };
     },
     query,
     async inspect(raw) {
@@ -511,7 +556,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     },
   };
 }, {
-  kind: 'perspective', appName: 'Perspective', importFile: importAnalysisFile, allowEmptyDocument: false,
+  kind: 'perspective', importFile: importAnalysisFile, allowEmptyDocument: false,
   applySchema: analysisApplySchema, querySchema: analysisQuerySchema, inspectSchema: analysisInspectSchema,
   accept: '.csv,.tsv,.json,.ndjson,.jsonl,.arrow,.feather',
   exportFormats: [

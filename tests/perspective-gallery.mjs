@@ -198,7 +198,7 @@ try {
       );
       assert.deepEqual(
         [...plugins].sort(),
-        galleryCases.map(item => item.plugin).sort(),
+        [...new Set(galleryCases.map(item => item.plugin))].sort(),
       );
       const live = async (name, input = {}) => {
         const response = await page.evaluate(params => globalThis.bridge.callTool(params), {
@@ -238,6 +238,10 @@ try {
       await frame.locator('.title:not(:disabled)').waitFor();
       const restored = await live('analysis_snapshot');
       assert.equal(restored.config.plugin, fixture.plugin);
+      if (fixture.id === 'ridge' || fixture.id === 'y-step') {
+        for (const [key, value] of Object.entries(fixture.config.plugin_config))
+          assert.equal(restored.config.plugin_config[key], value);
+      }
       assert.equal(restored.dirty, false);
       const after = await live('analysis_query', { limit: 10, columnLimit: 10 });
       assert.deepEqual(after.rows, query.rows);

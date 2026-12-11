@@ -142,16 +142,14 @@ try {
       await libraryContext();
       const homeNew = frame.locator('[data-library-action="new"]');
       const homeImport = frame.locator('[data-library-action="import"]');
+      const toolbarNew = frame.locator('[data-app-toolbar] [data-action="new"]');
       await homeImport.waitFor({ state: 'visible' });
       assert.match(await homeImport.innerText(), locale === 'zh-CN' ? /导入/ : /import/i);
-      if (kind === 'univer') {
-        await homeNew.waitFor({ state: 'visible' });
-        assert.match(await homeNew.innerText(), locale === 'zh-CN' ? /新建/ : /new|create/i);
-      } else {
-        assert.equal(await homeNew.count(), 0);
-        assert.equal(await frame.locator('[data-app-toolbar] [data-action="new"]').count(), 0);
+      assert.equal(await homeNew.count(), 0);
+      assert.equal(await toolbarNew.isVisible(), false);
+      if (kind === 'perspective') {
+        assert.equal(await toolbarNew.count(), 0);
         assert.equal((await client.listTools()).tools.some(tool => tool.name === 'new_document'), false);
-        result.steps.push('perspective-home-uses-import-as-its-entry');
       }
       assert.equal(await frame.locator('.title').evaluate(element => element.readOnly), true);
       for (const action of ['save', 'export', 'reload']) assert.equal(
@@ -162,22 +160,13 @@ try {
       await page.screenshot({ path: join(output, `${mode}-home.png`) });
       if (reducedMotion === 'reduce') {
         await page.setViewportSize({ width: 480, height: 860 });
-        if (kind === 'univer') await homeNew.scrollIntoViewIfNeeded();
         await homeImport.scrollIntoViewIfNeeded();
         await page.screenshot({ path: join(output, `${mode}-home-narrow.png`) });
         await page.setViewportSize({ width: 1360, height: 920 });
       }
-      result.steps.push('localized-empty-home-and-disabled-document-actions');
+      result.steps.push('localized-home-with-import-and-no-new-action');
 
-      if (kind === 'univer') {
-        await homeNew.click();
-        await frame.locator('#editor').waitFor({ state: 'visible' });
-        await ready();
-        const blank = await snapshot();
-        assert.equal(blank.dirty, false, 'Opening a blank document must not invent unsaved changes');
-        assert.equal((await readSaved(blank.documentId)).revision, blank.revision);
-        result.steps.push('body-new-action-opens-a-clean-document');
-      } else {
+      if (kind === 'perspective') {
         const legacyTitle = 'Legacy empty analysis';
         const legacy = (await call('import_document', { title: legacyTitle, data: { rows: [] } })).structuredContent;
         await openLibrary();
@@ -197,8 +186,8 @@ try {
         assert.equal(blank.dirty, false);
         assert.equal((await readSaved(legacy.id)).revision, legacy.revision);
         result.steps.push('legacy-empty-analysis-opens-without-unavailable-controls');
+        await openLibrary();
       }
-      await openLibrary();
 
       // Exercise the body Import action and the browser file chooser, instead
       // of bypassing the action by setting the hidden input directly.
@@ -212,10 +201,20 @@ try {
       await eventually(() => frame.locator('.title').inputValue(), title => title === 'Synthetic import', 'Import must open the selected file');
       const imported = await snapshot();
       assert.equal(imported.dirty, false);
-      if (kind === 'univer') assert.equal(savedCell(await readSaved(imported.documentId), 1, 0).v, 'Imported');
-      else assert.equal((await readSaved(imported.documentId)).data.rows[0].Item, 'Imported');
-      await openLibrary();
+      if (kind === 'univer') {
+        assert.equal(savedCell(await readSaved(imported.documentId), 1, 0).v, 'Imported');
+      } else assert.equal((await readSaved(imported.documentId)).data.rows[0].Item, 'Imported');
       result.steps.push('body-import-action-uses-the-real-file-chooser');
+
+      if (kind === 'univer') {
+        await toolbarNew.click();
+        const blank = await eventually(snapshot, value => value.documentId !== imported.documentId, 'New must open a different workbook');
+        assert.equal(blank.dirty, false, 'Opening a blank document must not invent unsaved changes');
+        assert.equal((await readSaved(blank.documentId)).revision, blank.revision);
+        result.steps.push('editor-toolbar-new-action-opens-a-clean-workbook');
+      }
+      await openLibrary();
+      assert.equal(await toolbarNew.isVisible(), false);
 
       // The agent creates a saved document through the real MCP service. The
       // tool result opens that same document through the public AppBridge.

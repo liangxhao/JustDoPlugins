@@ -26,9 +26,9 @@
 | [实时文档准备与模型切换接入](development/live-editor-lifecycle.md) | 共用本地准备协议、当前原生依赖、宿主职责及模型切换回归用例 |
 | [App 插件与 SDK 开发](development/app-plugin-development.md) | SDK 分工、清单与入口、Main/Browser 生命周期、信任与验证边界 |
 | [桌面伴随插件的独立构建](development/desktop-companion-builds.md) | 独立协议的发现、工具准备、构建回执、打包与验证限制 |
-| [架构与隔离边界](development/architecture.md)                | 扩展与 MCP App、存储、并发和离线资源                 |
+| [架构与隔离边界](development/architecture.md)                | 扩展与 MCP App、存储、并发和运行资源                 |
 | [测试与验收](development/testing.md)                         | 自动测试、历史投影、权限和插件状态保留验收     |
-| [离线构建与交付](development/offline-delivery.md)            | 依赖准备、构建、打包、许可和完整性校验               |
+| [构建与交付](development/delivery.md)                       | 依赖准备、构建、打包、许可和完整性校验               |
 
 ## 后续计划与调研
 
@@ -39,7 +39,7 @@
 | [后续计划总览](plans/README.md) | 建议验证项、条件候选、暂缓专项，以及从验证到交付的步骤 |
 | [轻量科研 MCP App 选型](plans/research/research-mcp-app-roadmap.md) | 脑图、文献关系图、精简科研图和运行依赖筛选 |
 | [轻量科研组件扩展调研](plans/research/research-mcp-app-components.md) | 结构化实验方案、图片标注、科研图引擎及数学/科学 3D 候选 |
-| [内容编辑选型与离线条件](plans/research/mcp-app-roadmap.md) | 暂缓专项：图像、PDF 编辑、Office、3D 和视频 |
+| [内容编辑器选型与部署条件](plans/research/mcp-app-roadmap.md) | 暂缓专项：图像、PDF 编辑、Office、3D 和视频 |
 | [内容编辑器 MCP App 适配性](plans/research/mcp-app-feasibility.md) | 暂缓专项：完整编辑、辅助操作形态、源码证据及改造边界 |
 
 ## 目录结构

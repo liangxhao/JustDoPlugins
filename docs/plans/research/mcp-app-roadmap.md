@@ -1,4 +1,4 @@
-# 内容编辑插件选型与离线开发路线
+# 内容编辑器选型与部署条件
 
 **状态：暂缓专项。** 本文保留历史调研与本专项内部建议，不属于当前轻量插件实施顺序；整体取舍统一见[计划总览](../README.md)。
 
@@ -14,7 +14,7 @@
 - 官方 MCP 指产品维护者提供的实现；官方 SDK 指上游公开接口，不等于上游已提供 MCP。MCP 客户端、文件管理服务和产品开发文档检索都不能代替编辑器 MCP。
 - 普通 MCP 可操作桌面编辑器或返回预览，但不自动成为 MCP App。下表没有把这些产品声明为已经提供标准 MCP App；本仓库新增的 App 包装须单独实现和验收。
 - 近期活动按 180 天内的发布或相关源码维护核对。Star 不能代替可用性；alpha、实验版、商业授权和服务依赖均单列。
-- 离线要求覆盖编辑器、MCP 进程、字体、素材、编解码器、模型与帮助资源；运行时不从公网安装或更新。准备阶段可获取锁定依赖，运行阶段只能使用已交付资源或明确配置的内网服务。
+- 编辑器、MCP 进程、字体、素材、编解码器、模型和帮助资源均纳入运行验收。准备阶段可下载锁定依赖，运行阶段使用随包资源或明确配置的内网服务。
 - 本轮完成官方来源、版本、部分源码与发布文件核查，未启动这些产品或生成新增插件包，也未通过最终包断网验收。
 
 ## 核心候选
@@ -41,7 +41,7 @@ Blender 满足常用产品、官方来源和近期维护要求，但其官方 MC
 
 首版应先验证一种完整工作流：打开真实图片或 PSD，用户与模型在同一文档上继续修改，撤销、保存，再重开检查。Web 编辑器与桌面 MCP 是不同运行实例；不能仅嵌入网页就声称 MCP 会修改该网页的当前画布。若先走桌面 bridge，App 先承担预览和状态展示；内嵌编辑需要另行打通同一实例的操作协议。
 
-离线包需要预置 Web/WASM 或匹配平台的本地程序、字体与许可文件。Web 版本可按需加载字体，必须将字体清单和对应文件一起纳入本地资源。先验证常用格式与真实 PSD 样例，不承诺完整 Photoshop 往返或所有高级功能等价；Web 沙箱、图形后端和保存流程也要实际验证。
+交付包包含 Web/WASM 或对应平台的程序、字体与许可文件。Web 版本可按需加载随包字体。先用真实 PSD 样例验证常用功能，并检查 Web 沙箱、图形后端和保存流程。Photoshop 往返兼容性以实测为准。
 
 ## Office：ONLYOFFICE 的编辑能力与 MCP 分开接入
 
@@ -53,7 +53,7 @@ Blender 满足常用产品、官方来源和近期维护要求，但其官方 MC
 
 [Automation API](https://api.onlyoffice.com/docs/docs-api/usage-api/automation-api)是 Developer 版的额外商业能力，不把它当作社区版默认可用接口。选定版本、许可与插件接口后，先验证 DOCX 段落/表格和 PPTX 页面/文本/图片编辑，再决定是否增加更复杂自动化。
 
-离线环境同时需要内网 Document Server、文档读取与保存回调服务、字体、模板和转换依赖。插件不能只交付一个打开公网编辑器的链接；服务地址通过配置提供。验收覆盖真实 DOCX/PPTX 的显示、手改、模型修改、撤销、保存回调、原文件冲突和重开，保留图片、表格及版式的实际兼容范围。
+部署需要内网 Document Server、文档读取与保存回调服务、字体、模板和转换依赖。服务地址由配置提供。用真实 DOCX/PPTX 验证显示、手工编辑、模型修改、撤销、保存回调、原文件冲突和重开，并记录图片、表格与版式的兼容范围。
 
 ## PDF：PdfCraft
 
@@ -65,13 +65,13 @@ Blender 满足常用产品、官方来源和近期维护要求，但其官方 MC
 
 ## 视频：FilmCraft 与已有 DaVinci Resolve Studio 环境
 
-[FilmCraft 官方控制说明](https://github.com/storytold/filmcraft/blob/v0.10.0/docs/control-protocol.md)和 [Web 说明](https://github.com/storytold/filmcraft/blob/v0.10.0/docs/web.md)提供命令、MCP 和浏览器运行方式。它适合验证能否把视频素材、时间线、预览和导出组合成离线插件。
+FilmCraft 可作为原型，验证视频素材、时间线、预览和导出能否由同一个插件提供。命令、MCP 和浏览器接口见[官方控制说明](https://github.com/storytold/filmcraft/blob/v0.10.0/docs/control-protocol.md)和 [Web 说明](https://github.com/storytold/filmcraft/blob/v0.10.0/docs/web.md)。
 
 上游仍为 alpha，不能以命令数量或 Star 推断可以替代成熟剪辑软件。首版使用短小的本地素材，限定裁切、顺序拼接、简单字幕与音轨和一种已验证的导出组合。分别记录原生版与 Web 版的编解码、性能及文件访问差异；不能将原生版格式支持直接复制为浏览器承诺。
 
 有 DaVinci Resolve Studio 环境时，优先评估其自带能力：[21.1 官方发布说明](https://www.blackmagicdesign.com/media/partial/release/20260908-03)确认 AI 接入；已读取[官方 21.1 手册](https://documents.blackmagicdesign.com/UserManuals/DaVinci_Resolve_21.1_Reference_Manual.pdf#page=4318)第 4318 页，确认内置 MCP、Studio 版及项目/时间线操作。官方支持目录还列出 2026-10-02 的 Studio 21.1.1 更新。
 
-此路线依赖已安装的 Studio 与适合内网的有效授权，没有可比较的独立 GitHub Star。工具目录、插件和编码依赖、许可断网行为仍须在目标安装版验证，不能把云授权或云素材工作流算作离线通过。原生编辑器窗口与 MCP App 预览分开设计，不承诺在 Web iframe 中完整运行 Resolve。
+此路线依赖已安装的 Studio 和适用于部署环境的授权，缺少可用于对比的独立 GitHub Star 数据。用目标安装版本验证工具目录、编码依赖，以及禁止公网请求时的授权和素材访问行为。原生编辑器窗口与 MCP App 预览分开设计，完整 Resolve 窗口仍由桌面程序提供。
 
 ## 3D：Blender 官方 Lab
 
@@ -79,15 +79,15 @@ Blender 满足常用产品、官方来源和近期维护要求，但其官方 MC
 
 首版基于本地 `.blend` 项目，验证对象、材质、场景和节点修改，以及保存与预览。3D 查看 App 可采用本地导出的 glTF/GLB 或渲染结果；静态预览不等于已经把完整 Blender 编辑器嵌入宿主。编辑操作必须指向当前实际打开的项目，预览刷新不能重新执行建模操作。
 
-离线交付覆盖 Blender、对应 add-on、MCP Bundle 和本地素材。禁用依赖云端的资产搜索与生成工作流，不将第三方素材下载能力纳入首版。官方执行能力可运行 Blender Python，目标范围、工作区与进程网络行为仍须按实际工具审查。
+交付内容包括 Blender、对应 add-on、MCP Bundle 和本地素材。首版使用用户已有素材，禁用依赖云服务的资产搜索与生成。第三方素材下载另行评估。官方执行能力可运行 Blender Python，按实际工具审查目标范围、工作区与进程网络行为。
 
 ## 可选的矢量设计与暂缓项
 
 [Penpot](https://github.com/penpot/penpot)，约 61.5k Star，适合矢量图、UI 设计稿和原型，不能替代照片编辑器。官方 MCP 已[迁入主仓](https://github.com/penpot/penpot/tree/develop/mcp)，旧独立仓已归档；主仓 MCP 目录 2026-10-17 仍有维护。npm 稳定 MCP 包为 [2.15.4](https://registry.npmjs.org/@penpot%2Fmcp/2.15.4)，发布于 2026-06-02，接入时与实际 Penpot 版本配对。
 
-按[官方自托管指南](https://help.penpot.app/technical-guide/getting-started/)部署完整内网 Penpot，再连接本地/内网 MCP 与插件服务。仅本地运行 MCP、编辑器仍打开 SaaS 的方式不符合离线要求。[官方 Docker 配置](https://github.com/penpot/penpot/blob/develop/docker/images/docker-compose.yaml)默认启用匿名遥测，须设置 `PENPOT_TELEMETRY_ENABLED=false`，并核查字体、素材、邮件和外部认证依赖。
+按[官方自托管指南](https://help.penpot.app/technical-guide/getting-started/)部署完整的内网 Penpot，再连接 MCP 与插件服务。验收同时覆盖编辑器、字体、素材、邮件和认证依赖。[官方 Docker 配置](https://github.com/penpot/penpot/blob/develop/docker/images/docker-compose.yaml)默认启用匿名遥测，部署时设置 `PENPOT_TELEMETRY_ENABLED=false`。
 
-以下不列作当前成熟离线主选：
+### 其他待验证方向
 
 - [OpenCut](https://github.com/OpenCut-app/OpenCut)主仓仍把 MCP 列为重写目标，不能把路线图当作已发布编辑接口。
 - [Adobe for creativity](https://developer.adobe.com/adobe-for-creativity/)与 [Run-Workflow](https://helpx.adobe.com/firefly/web/work-with-enterprise-features/creative-production/run-workflow-mcp-overview.html)是官方服务，但不能作为无需公网的本地 Photoshop/Premiere 编辑接入。
@@ -96,6 +96,6 @@ Blender 满足常用产品、官方来源和近期维护要求，但其官方 MC
 
 ## 实施与验收入口
 
-本页仅保留选型证据与候选的离线条件。是否开展、验证顺序及从候选到交付的步骤统一见[计划总览](../README.md#从候选到可交付插件)；完整编辑与辅助操作形态的具体取舍见[适配性分析](mcp-app-feasibility.md)。
+本页记录候选工具和部署条件。验证顺序与交付步骤见[计划总览](../README.md#从候选到可交付插件)，完整编辑与辅助操作的取舍见[适配性分析](mcp-app-feasibility.md)。
 
-工程约束与验收分别以[MCP App 开发与接入](../../development/mcp-app-development.md)、[接入 checklist](../../development/mcp-app-checklist.md)、[测试与验收](../../development/testing.md)和[离线交付](../../development/offline-delivery.md)为准，不在调研快照中重复维护。
+工程约束与验收见[MCP App 开发与接入](../../development/mcp-app-development.md)、[接入清单](../../development/mcp-app-checklist.md)、[测试与验收](../../development/testing.md)和[构建与交付](../../development/delivery.md)。

@@ -11,7 +11,7 @@ import {
 
 export interface LiveEditor {
   snapshot(): Promise<Record<string, unknown>>;
-  describe(): Promise<Record<string, unknown>>;
+  describe(snapshot?: Record<string, unknown>): Promise<Record<string, unknown>>;
   apply(patch: Record<string, unknown>, unchanged: () => boolean): Promise<void>;
   query?(input: Record<string, unknown>): Promise<Record<string, unknown>>;
   inspect?(input: Record<string, unknown>): Promise<Record<string, unknown>>;
@@ -94,7 +94,7 @@ export function registerLiveTools(
   const profile = createLiveEditorProfile(prefix, {
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: Boolean(options.save),
   });
-  const stamps = new Map<string, { generation: number; editVersion: number; json: string }>();
+  let stamp: { token: string; generation: number; editVersion: number; json: string } | undefined;
   const operations = new Set<string>();
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const same = (state: LiveState) => {
@@ -127,15 +127,18 @@ export function registerLiveTools(
     await options.commit();
     const state = options.state();
     const data = await state.editor.snapshot();
-    const description = await state.editor.describe();
+    const description = await state.editor.describe(data);
     if (!same(state)) throw new Error('CONFLICT: The editor changed while reading. Read again.');
-    const stamp = crypto.randomUUID();
-    if (stamps.size >= 8) stamps.delete(stamps.keys().next().value!);
-    stamps.set(stamp, {
-      generation: state.generation,
-      editVersion: state.editVersion,
-      json: json(state, data),
-    });
+    const content = json(state, data);
+    // Repeated reads and send preparations of the same editor state share one stamp.
+    if (!stamp || stamp.generation !== state.generation || stamp.editVersion !== state.editVersion || stamp.json !== content) {
+      stamp = {
+        token: crypto.randomUUID(),
+        generation: state.generation,
+        editVersion: state.editVersion,
+        json: content,
+      };
+    }
     const value = JSON.parse(
       contextText({
         kind: `${options.kind}.snapshot.v1`,
@@ -143,7 +146,7 @@ export function registerLiveTools(
         title: state.title,
         revision: state.document.revision,
         dirty: state.dirty,
-        contentStamp: stamp,
+        contentStamp: stamp.token,
         ...(state.document.sourceFile
           ? {
               file: { name: state.document.sourceFile.name },
@@ -189,13 +192,13 @@ export function registerLiveTools(
   }
   tool(
     `${prefix}_snapshot`,
-    'Commit active editing and read the current document identity, content stamp and bounded preview. Includes unsaved edits; does not save.',
+    'Finish the active input and read the current editor’s unsaved state. Returns the document ID, a content stamp and a limited preview to use before a change or save.',
     z.object({}).strict(),
     async () => result((await snapshot()).value),
   );
   tool(
     PREPARE_DOCUMENT_TOOL,
-    'Commit active editing and return a bounded current-document snapshot. The document library and source-only file previews have no editable target. Does not synchronize model context, send, save, or grant native access.',
+    'Finish the active input and return a limited snapshot for the host to use. The library and source-text previews return no-target. Saving and publishing context are separate actions.',
     z.object({}).strict(),
     async () => {
       const target = options.target();
@@ -210,7 +213,7 @@ export function registerLiveTools(
   );
   registerAppContextPreparation(
     app,
-    'Commit active editing and synchronize the current document. The document library and source-only file previews clear the prior document context. Waits for host acknowledgement without saving or sending a message.',
+    'Finish the active input, share a summary of the current document with the host, and wait for acknowledgement. In the library or a source-text preview, clear the previous document context.',
     signal => options.exclusive(async () => {
       signal?.throwIfAborted();
       if (!app.getHostCapabilities()?.updateModelContext?.text)
@@ -239,16 +242,14 @@ export function registerLiveTools(
     input: { operationId: string; documentId: string; baseContentStamp: string },
     state: LiveState,
   ) {
-    const base = stamps.get(input.baseContentStamp);
-    if (input.documentId !== state.document.id || !base || base.generation !== state.generation)
+    const base = stamp;
+    if (input.documentId !== state.document.id || !base || base.token !== input.baseContentStamp || base.generation !== state.generation)
       throw new Error('CONFLICT: Document or editor instance changed. Read a fresh snapshot.');
     if (operations.has(input.operationId))
       throw new Error('Repeated operation. Read the current editor; do not replay.');
     const data = await state.editor.snapshot();
     if (!same(state) || base.editVersion !== state.editVersion || base.json !== json(state, data))
       throw new Error('CONFLICT: The document has local edits. Read a fresh snapshot.');
-    if (operations.size >= 128)
-      throw new Error('Reopen the document before further live operations.');
     // Reserve before mutation or persistence. A lost response never authorizes replay.
     operations.add(input.operationId);
   }
@@ -260,7 +261,7 @@ export function registerLiveTools(
     .strict();
   tool(
     `${prefix}_apply`,
-    'Apply one operation to this exact live document at a previously read content stamp. A stale stamp or repeated operation is rejected. Success confirms editor application only; save explicitly to persist.',
+    'Apply a change to the current editor using its document ID, a fresh content stamp and a unique operation ID. Returns the updated editor snapshot. Save separately to keep the change.',
     apply,
     async raw => {
       const input = apply.parse(raw);
@@ -288,7 +289,7 @@ export function registerLiveTools(
       .strict();
     tool(
       `${prefix}_save`,
-      'Save this exact live document at a fresh content stamp, or explicitly save a local copy. Source-file writing is unavailable through this tool. Edits made while saving remain unsaved. Never replay an unknown result.',
+      'Save the current editor at a fresh content stamp with a unique operation ID. Use mode=copy for a source file or to create a separate library entry. The result identifies the saved revision. Later edits remain unsaved. Verify the current state if the result is uncertain.',
       save,
       async raw => {
         const input = save.parse(raw);
@@ -320,7 +321,7 @@ export function registerLiveTools(
             revision: saved.savedDocument.revision,
           },
         };
-        stamps.clear();
+        stamp = undefined;
         try {
           return result({ ...value, snapshot: (await snapshot()).value });
         } catch {
@@ -336,7 +337,9 @@ export function registerLiveTools(
   if (options.querySchema)
     tool(
       `${prefix}_query`,
-      'Read a bounded window of the current editor result, including its current filtering, grouping and aggregation. Does not create or save documents.',
+      options.kind === 'univer'
+        ? 'Read cell values and formulas from a range in the current workbook, including unsaved edits. Select the sheet and a row and column window.'
+        : 'Read a row and column window from the current analysis result with its active filters, groups and aggregations. Choose a panel or use the active panel.',
       options.querySchema,
       async input => {
         await options.commit();
@@ -357,7 +360,9 @@ export function registerLiveTools(
   if (options.inspectSchema)
     tool(
       `${prefix}_inspect`,
-      'Inspect the live workspace, source data, selection or supported rendering/style contracts. Includes unsaved edits; does not save.',
+      options.kind === 'univer'
+        ? 'Inspect the current workbook, including unsaved edits. Choose sheet details, resources, operation support or the values and resolved styles in a range.'
+        : 'Inspect the current analysis, including unsaved edits. Choose workspace layout, source records, selection, available visualizations or style controls.',
       options.inspectSchema,
       async input => {
         await options.commit();
@@ -371,7 +376,7 @@ export function registerLiveTools(
   return {
     profile,
     clear() {
-      stamps.clear();
+      stamp = undefined;
       operations.clear();
     },
   };

@@ -1,6 +1,7 @@
 import { MAX_COLUMNS, MAX_DOCUMENT_BYTES, MAX_ROWS } from '../../../shared/contracts';
 
-export const MAX_ARROW_BODY_BYTES = 16 * 1024 * 1024;
+export const MAX_ARROW_BODY_BYTES = 256 * 1024 * 1024;
+const arrowBodyMiB = MAX_ARROW_BODY_BYTES / (1024 * 1024);
 function fail(message: string): never { throw new Error(`Invalid Arrow input: ${message}`); }
 
 /** A range-checked reader for the fixed IPC metadata structures, not array data.
@@ -78,7 +79,9 @@ export interface ArrowInputMetadata { rows: number; columns: number; expandedByt
 
 /** Check every allocation-bearing IPC batch before any decompression or engine call. */
 export function inspectArrowInput(bytes: Uint8Array): ArrowInputMetadata {
-  if (!bytes.length || bytes.length > MAX_DOCUMENT_BYTES) fail('binary input must fit within 2 MiB.');
+  if (!bytes.length) fail('binary input is empty.');
+  if (bytes.length > MAX_DOCUMENT_BYTES)
+    fail(`binary input exceeds ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB.`);
   const input = new Metadata(bytes);
   const stats: ArrowInputMetadata = { rows: 0, columns: 0, expandedBytes: 0 };
   let schemaSeen = false, messages = 0, cells = 0, buffers = 0;
@@ -174,7 +177,7 @@ export function inspectArrowInput(bytes: Uint8Array): ArrowInputMetadata {
         const valueBytes = dictionaryValueBytes.get(id);
         if (valueBytes === undefined) fail('dictionary data is missing.');
         stats.expandedBytes += size * valueBytes;
-        if (stats.expandedBytes > MAX_ARROW_BODY_BYTES) fail('dictionary expansion exceeds 16 MiB.');
+        if (stats.expandedBytes > MAX_ARROW_BODY_BYTES) fail(`dictionary expansion exceeds ${arrowBodyMiB} MiB.`);
       }
     }
     const compression = meta.target(table, 3);
@@ -195,12 +198,13 @@ export function inspectArrowInput(bytes: Uint8Array): ArrowInputMetadata {
       let raw: number | undefined = bodyStart + offset;
       if (compression !== undefined && size) {
         if (size < 8) fail('truncated compressed buffer.');
-        expanded = input.integer(bodyStart + offset, MAX_ARROW_BODY_BYTES, -1);
+        expanded = input.integer(bodyStart + offset, undefined, -1);
+        if (expanded > MAX_ARROW_BODY_BYTES) fail(`expanded array buffer exceeds ${arrowBodyMiB} MiB.`);
         if (expanded === -1) { expanded = size - 8; raw += 8; }
         else raw = undefined;
       }
       stats.expandedBytes += expanded;
-      if (stats.expandedBytes > MAX_ARROW_BODY_BYTES) fail('expanded array buffers exceed 16 MiB.');
+      if (stats.expandedBytes > MAX_ARROW_BODY_BYTES) fail(`combined expanded array buffers exceed ${arrowBodyMiB} MiB.`);
       bufferInfo.push({ expanded, raw });
     }
     const temporal = (field: PhysicalField, dataIndex: number, nodeIndex: number) => {

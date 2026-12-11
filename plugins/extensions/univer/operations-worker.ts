@@ -18,9 +18,9 @@ import { boundedQueryResult, validateData } from '../../../shared/contracts';
 import { readRange, readRangeSchema } from '../../../shared/spreadsheet';
 import { offlineFormulaFunctions } from './offline-formulas';
 import {
-  executeSpreadsheetOperation, inspectSpreadsheet, isStructuralSpreadsheetOperation,
-  materializeWorkbook, normalizeSpreadsheetOperation, spreadsheetInspectSchema,
-} from './operations';
+  isStructuralSpreadsheetOperation, spreadsheetInspectSchema, validateSpreadsheetOperation,
+} from './operation-contracts';
+import { executeSpreadsheetOperation, inspectSpreadsheet, materializeWorkbook } from './operations';
 
 function hasContent(value: unknown): boolean {
   if (value === '' || value == null) return false;
@@ -33,17 +33,18 @@ function populated(text: string) {
 }
 
 if (!parentPort) throw new Error('Spreadsheet operations require a worker.');
-parentPort.on('message', async (message: { id: number; task: 'preview' | 'inspect' | 'read'; data: Record<string, unknown>; operation?: unknown; options?: unknown }) => {
+parentPort.on('message', async (message: { id: number; task: 'preview' | 'preflight' | 'inspect' | 'read'; data: Record<string, unknown>; operation?: unknown; options?: unknown }) => {
   let univer: Univer | undefined;
   try {
     const data = validateData('univer', message.data);
     const original = data.workbook as unknown as IWorkbookData;
-    const options = spreadsheetInspectSchema.parse(message.task === 'inspect' ? message.options ?? {} : {});
-    if (message.task === 'inspect' && options.kind !== 'range') {
+    const options = message.task === 'inspect' ? spreadsheetInspectSchema.parse(message.options ?? {}) : undefined;
+    if (options && options.kind !== 'range') {
       parentPort!.postMessage({ id: message.id, result: inspectSpreadsheet(original, options) });
       return;
     }
-    const operation = message.task === 'preview' ? normalizeSpreadsheetOperation(original, message.operation) : undefined;
+    const operation = message.task === 'preview' || message.task === 'preflight'
+      ? validateSpreadsheetOperation(original, message.operation) : undefined;
     univer = new Univer({ locale: LocaleType.EN_US, locales: { enUS }, undoRedoHistoryLimit: 0, logLevel: LogLevel.SILENT });
     univer.registerPlugin(UniverSheetsPlugin, { largeSheetOperation: { largeSheetCellCountThreshold: 500101 } });
     univer.registerPlugin(UniverFormulaEnginePlugin, { function: offlineFormulaFunctions });
@@ -65,7 +66,11 @@ parentPort.on('message', async (message: { id: number; task: 'preview' | 'inspec
     const workbook = materializeWorkbook(api);
     workbook.resources = [...(workbook.resources ?? []), ...opaque];
     const checked = validateData('univer', { workbook });
-    const result = operation ? { workbook: checked.workbook, operation }
+    if (message.task === 'preflight') {
+      parentPort!.postMessage({ id: message.id });
+      return;
+    }
+    const result = operation ? { workbook: checked.workbook }
       : message.task === 'read' ? boundedQueryResult(readRange(checked.workbook, readRangeSchema.parse(message.options)))
         : inspectSpreadsheet(checked.workbook, options);
     parentPort!.postMessage({ id: message.id, result });

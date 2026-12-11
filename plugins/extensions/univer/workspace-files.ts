@@ -24,6 +24,7 @@ const SERVER = 'univer';
 const TTL = 10 * 60 * 1000;
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 class SourceFileConflict extends Error {}
+class SourceFileSelectionChanged extends Error {}
 type Handler = Parameters<OpenClawPluginApi['registerGatewayMethod']>[1];
 type Request = Parameters<Handler>[0];
 type Entry = NonNullable<ReturnType<typeof getSessionEntry>>;
@@ -69,16 +70,14 @@ function readEntry(scope: Scope) {
 
 function sourceWriteInput(params: Record<string, unknown>) {
   const { ifMatch, blob } = params;
-  if (
-    typeof ifMatch !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(ifMatch) ||
-    typeof blob !== 'string' ||
-    blob.length > Math.ceil(MAX_FILE_BYTES / 3) * 4
-  )
+  if (typeof ifMatch !== 'string' || !/^[a-f0-9]{64}$/.test(ifMatch) || typeof blob !== 'string')
     throw new Error('A matching file revision and file content are required.');
+  const tooLarge = `Spreadsheet file exceeds ${MAX_FILE_BYTES / 1024 / 1024} MiB.`;
+  if (blob.length > Math.ceil(MAX_FILE_BYTES / 3) * 4) throw new Error(tooLarge);
   const bytes = Buffer.from(blob, 'base64');
-  if (!bytes.length || bytes.length > MAX_FILE_BYTES || bytes.toString('base64') !== blob)
-    throw new Error('Invalid spreadsheet content (maximum 10 MiB).');
+  if (bytes.length > MAX_FILE_BYTES) throw new Error(tooLarge);
+  if (!bytes.length || bytes.toString('base64') !== blob)
+    throw new Error('Invalid spreadsheet file encoding or empty content.');
   return { ifMatch, blob, bytes };
 }
 
@@ -107,7 +106,7 @@ function watchSaveSelection(api: OpenClawPluginApi, scope: Scope) {
   const assertCurrent = () => {
     if (changed || readSelection() !== selection) {
       changed = true;
-      throw new Error('Spreadsheet model selection changed before saving.');
+      throw new SourceFileSelectionChanged('Spreadsheet model selection changed before saving.');
     }
   };
   const unsubscribe = api.runtime.gateway.subscribeSessionChanges(({ agentId, sessionKey }) => {
@@ -227,9 +226,11 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
         try {
           request.respond(true, await operation(request));
         } catch (error) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
           request.respond(false, undefined, {
             code: 'UNAVAILABLE',
-            message: error instanceof Error ? error.message : 'Spreadsheet operation failed.',
+            message: code === 'EACCES' || code === 'EPERM' ? 'Access to the spreadsheet or its workspace was denied.'
+              : error instanceof Error ? error.message : 'Spreadsheet operation failed.',
           });
         }
       },
@@ -264,6 +265,7 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
     ctx.assertCurrent();
     if ((await ctx.workspace()) !== ctx.directory)
       throw new Error('Spreadsheet workspace changed.');
+    if (!file.buffer.length) throw new Error('The spreadsheet file is empty.');
     const token = randomBytes(32).toString('hex');
     const launch = await ctx.dispatch('mcp.app.launch', {
       sessionKey: scope.sessionKey,
@@ -318,12 +320,19 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
       (action !== 'describe' && params.uri !== uri)
     )
       throw new Error('Invalid spreadsheet resource.');
+    const assertGrantCurrent = () => {
+      if (grants.get(grant.viewId) !== grant || grant.expires <= Date.now())
+        throw new Error('Spreadsheet access expired.');
+    };
     const save =
       action === 'write'
         ? { ...sourceWriteInput(params), selection: watchSaveSelection(api, scope) }
         : undefined;
+    let assertRequestCurrent: (() => void) | undefined;
+    let sourceWriteStarted = false;
     try {
       const ctx = await access(api, request, scope, grant.entry);
+      assertRequestCurrent = ctx.assertCurrent;
       save?.selection.assertCurrent();
       if (ctx.directory !== grant.directory) throw new Error('Spreadsheet workspace changed.');
       // Native validates requester ownership and current interaction authority.
@@ -352,28 +361,35 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
       const assertWritable = () => {
         ctx.assertCurrent();
         selection.assertCurrent();
-        if (grant.expires <= Date.now()) throw new Error('Spreadsheet access expired.');
+        assertGrantCurrent();
       };
       assertWritable();
       // A read grant alone cannot write: native MCP approval covers this exact intent.
-      const authorized = await ctx.dispatch('mcp.app.callTool', {
-        sessionKey: scope.sessionKey,
-        agentId: scope.agentId,
-        viewId: grant.viewId,
-        toolName: AUTHORIZE_FILE_SAVE_TOOL,
-        arguments: {
-          token: grant.token,
-          name: grant.name,
-          ifMatch,
-          blob,
-        },
-      });
+      let authorized;
+      try {
+        authorized = await ctx.dispatch('mcp.app.callTool', {
+          sessionKey: scope.sessionKey,
+          agentId: scope.agentId,
+          viewId: grant.viewId,
+          toolName: AUTHORIZE_FILE_SAVE_TOOL,
+          arguments: {
+            token: grant.token,
+            name: grant.name,
+            ifMatch,
+            blob,
+          },
+        });
+      } catch {
+        assertWritable();
+        // Approval has no file side effects. Only this request can reach the write below.
+        return { outcome: 'not-written' };
+      }
       assertWritable();
       if (
         authorized.isError ||
         (authorized.structuredContent as { authorized?: boolean })?.authorized !== true
       )
-        throw new Error('Spreadsheet save was not authorized.');
+        return { outcome: 'not-written' };
       const write = async () => {
         assertWritable();
         await ctx.assertBinding();
@@ -399,6 +415,7 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
         assertWritable();
         if (hash(latest.buffer) !== ifMatch) return { outcome: 'conflict' };
         try {
+          sourceWriteStarted = true;
           await ctx.boundary.write(grant.relative, bytes, {
             renameIdentity: 'strict',
             assertBeforeMutation: () => {
@@ -424,6 +441,13 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
       const pending = saving.then(write, write);
       saving = pending.catch(() => undefined);
       return await pending;
+    } catch (error) {
+      if (sourceWriteStarted || !(error instanceof SourceFileSelectionChanged) || !assertRequestCurrent)
+        throw error;
+      assertRequestCurrent();
+      assertGrantCurrent();
+      // A new request must obtain approval under the current model and recheck the revision.
+      return { outcome: 'not-written' };
     } finally {
       save?.selection.unsubscribe();
     }

@@ -22,7 +22,7 @@ export interface DomainTool {
   schema: z.ZodObject;
   readOnly?: boolean;
   view?: boolean;
-  includeViewDocument?: (document: AppDocument, reference: Omit<AppDocument, 'data'>) => boolean;
+  includeViewDocument?: boolean;
   fileExtensions?: string[];
   appOnly?: boolean;
   run: (
@@ -31,6 +31,20 @@ export interface DomainTool {
     context: { signal: AbortSignal },
   ) => unknown;
 }
+
+function fitsViewSnapshot(document: AppDocument, reference: Omit<AppDocument, 'data'>) {
+  if (Buffer.byteLength(JSON.stringify(document)) > 6 * 1024) return false;
+  // Leave room for the host envelope and the formatted copy of the structured result.
+  const projected = {
+    content: [
+      { type: 'text', text: `structuredContent:\n${JSON.stringify(document, null, 2)}` },
+      { type: 'text', text: JSON.stringify(reference) },
+    ],
+    details: { structuredContent: document },
+  };
+  return Buffer.byteLength(JSON.stringify(projected)) <= 24 * 1024;
+}
+
 export async function startServer(
   kind: Kind,
   label: string,
@@ -59,28 +73,28 @@ export async function startServer(
   const tools: DomainTool[] = [
     {
       name: 'open_editor',
-      description: `Open ${label} and the local document library.`,
+      description: `Open the ${label} library to browse saved documents or choose a file to import.`,
       schema: z.object({}),
       view: true,
       readOnly: true,
-      run: () => ({ library: true, documents: store.list() }),
+      run: () => ({ library: true }),
     },
     ...(initialData ? [{
       name: 'new_document',
-      description: `Create an empty ${label} document.`,
+      description: `Create and open a blank ${label} document in the library.`,
       schema: z.object({ title: titleSchema.default(label) }),
       view: true,
       run: (input, _store, { signal }) => store.create(String(input.title), initialData(), signal),
     } satisfies DomainTool] : []),
     {
       name: 'import_document',
-      description: 'Import user-selected data as one validated local document.',
+      description: 'Import data from the selected file into the document library. Returns the saved document and revision.',
       schema: z.object({ title: titleSchema, data: z.record(z.string(), z.unknown()) }),
       run: (input, _store, { signal }) => store.create(String(input.title), input.data, signal),
     },
     {
       name: 'list_documents',
-      description: `List saved local ${label} documents, newest first. Follow hasMore with the returned offset plus document count to read older documents.`,
+      description: `List saved ${label} documents with IDs and titles, newest first. When hasMore is true, add the number of documents returned to offset to get the next page.`,
       schema: z.object({
         offset: z.number().int().nonnegative().default(0),
         limit: z.number().int().min(1).max(100).default(100),
@@ -94,7 +108,7 @@ export async function startServer(
     },
     {
       name: 'open_document',
-      description: `Open an existing ${label} document by its exact ID.`,
+      description: `Open a saved ${label} document using its library ID. Get the ID from list_documents or a creation result.`,
       schema: z.object({ id: idSchema }),
       view: true,
       readOnly: true,
@@ -102,14 +116,14 @@ export async function startServer(
     },
     {
       name: 'read_document',
-      description: 'Read the current persisted document and revision before editing.',
+      description: 'Read the latest saved data, title and revision by document ID. Use the current editor snapshot to see unsaved work.',
       schema: z.object({ id: idSchema }),
       readOnly: true,
       run: input => store.get(String(input.id)),
     },
     {
       name: 'save_document',
-      description: 'Save the editor snapshot if its revision is still current.',
+      description: 'Save the complete document and title at the expected revision. Returns the saved document with its new revision.',
       schema: z.object({
         id: idSchema,
         expectedRevision: revisionSchema,
@@ -131,7 +145,12 @@ export async function startServer(
     { name: `${kind}-app`, version: '0.1.0', icons },
     {
       capabilities: { tools: {}, resources: {} },
-      instructions: options?.instructions ?? `${label} is a local offline MCP App. Use its creation tool for real user data; the result opens an interactive interface. Saved-document tools read and edit persisted data at an exact revision. For a host-admitted current editor, discover its AppBridge tools: snapshot includes unsaved changes; apply needs a fresh content stamp and unique operation ID; save persists that current document or an explicitly requested local copy. A saved-document read does not include unsaved editing. Source-file writes use the existing approved file save action, not the live save tool. Never replay an unknown mutation, choose an editor by title, or claim lossless Excel round trips or cloud collaboration.`,
+      instructions: options?.instructions ?? [
+        `Use ${label} to create a document from the user's data or open an existing one by library ID.`,
+        'For a saved document, read its latest revision before writing. For an editor opened by the host, use the AppBridge tools to read and modify unsaved work.',
+        'Get a fresh content stamp and supply a unique operation ID for each live change or save. Use the approved file-save action to write back to a source file.',
+        'If the result of a change or save is uncertain, read the current state before making another change.',
+      ].join(' '),
     },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -173,8 +192,8 @@ export async function startServer(
         const { data: _data, ...reference } = document;
         return {
           content: [{ type: 'text', text: JSON.stringify(reference) }],
-          structuredContent: tool.includeViewDocument?.(document, reference)
-            ? { ...document }
+          structuredContent: tool.includeViewDocument && fitsViewSnapshot(document, reference)
+            ? document
             : reference,
         };
       }

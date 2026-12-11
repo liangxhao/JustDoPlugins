@@ -1,4 +1,4 @@
-# 离线构建与交付
+# 构建与交付
 
 本文覆盖 `plugins/extensions/` 中已注册 MCP App 的原生扩展。桌面伴随插件使用[独立构建与打包分支](desktop-companion-builds.md)，其产物结构不适用下文 MCP App 清单。其他类型的独立插件尚未提供构建与打包流程，分类见[插件分类与列表](../plugins/README.md)。
 
@@ -24,7 +24,7 @@ npm run test:ui
 npm run pack:apps
 ```
 
-首次准备依赖需要可访问所配置的 registry，或者已有完整的 npm 缓存；离线运行不等于准备机首次安装依赖也无需下载。
+首次安装依赖使用所配置的 registry 或完整的 npm 缓存。构建会把运行所需的资源随包交付。
 构建和运行均不依赖宿主源码。
 App 列表由仓库注册自动发现；`npm test` 包含 App 规范检查，`npm run pack:apps` 打包前再次执行该检查。源码指纹或产物哈希不匹配时须重新构建，不能交付旧产物。
 
@@ -36,19 +36,19 @@ App 列表由仓库注册自动发现；`npm test` 包含 App 规范检查，`np
 | `dist/plugins/extensions/<name>/` | 干净的扩展交付目录，可直接导入                           |
 | `dist/archives/extensions/`       | 每个扩展的 `.tgz` 压缩包与 `SHA256SUMS`                  |
 
-压缩包文件名由各插件 `package.json` 中的包名和版本生成，实际交付文件及校验和以 `dist/archives/extensions/` 为准。
+压缩包文件名由各插件 `package.json` 中的包名和版本生成。以本次生成的 `dist/archives/extensions/SHA256SUMS` 为交付清单，较早的打包结果可能仍留在旧输出目录中。
 
 每个交付目录包含包信息、原生清单、编译后的 `dist/extension.cjs`、原生声明的 `skills/`、完整 `dist/`，以及从 `docs/plugins/extensions/<name>/README.md` 复制的详细使用说明。
 JS、CSS、WASM 和字体内嵌于 `dist/app.html`；`dist/server.cjs` 是无 npm 运行依赖的 stdio 服务。
-Perspective 另带 `dist/validation-worker.mjs`、`dist/perspective-js.wasm` 和 `dist/perspective-server.wasm`，用于持久化前的真实引擎校验。构建按锁定的公开 Node 发行包迁移资源路径，使用兼容的 wasm32 引擎；这些文件必须随完整目录一起交付，不能只复制服务入口。
+Perspective 另带 `dist/validation-worker.mjs` 及客户端、服务端、查看器和迁移 WASM，用于持久化前的真实引擎校验。构建按锁定的发行包定位这些 wasm32 资源，从同版本 npm 包的 source map 读取列与图表样式 schema。完整交付目录包含这些运行资源及许可。
 `dist/licenses/` 和 `dist/THIRD_PARTY_NOTICES.json` 按实际打包依赖及其版本保留第三方许可。
 
 交付包不含开发依赖、公共源码、测试或仓库专用的 `mcpApp` 注册字段，复制到另一台机器后仍可独立导入。
 运行使用宿主提供的 Node 24，不使用 `npx`、不访问 registry、不执行安装脚本或首次启动资源下载。
 
-## 离线验收
+## 交付验收
 
-离线可用以最终交付包在禁止公网、干净状态和空缓存下首次启动并完成业务流程为准。准备阶段允许下载锁定的依赖，运行阶段不能依赖准备机缓存、源码仓库或开发依赖。
+用最终交付包在无源码、空缓存且禁止公网请求的环境中首次启动，并完成核心操作。准备阶段可下载锁定依赖，运行阶段使用交付包内的资源。
 
 - 将独立交付目录或解压后的包放入隔离环境，验证打开、核心操作、保存/导出及重开；按插件实际支持的能力执行。
 - 同时检查浏览器与 MCP 进程的网络行为。主动请求公网即判失败，即使请求被拦截后界面仍能显示。
@@ -56,7 +56,7 @@ Perspective 另带 `dist/validation-worker.mjs`、`dist/perspective-js.wasm` 和
 - 检查引擎的默认联网行为，包括扩展自动下载、在线校验、公共包索引回退和远程资源引用；未实现候选的资源与接入限制见[计划与调研](../plans/README.md)，实际交付范围以插件详细说明为准。
 - 记录插件版本、上游版本、包哈希、所测格式和实际结果；上游支持本地部署不等于本插件已经完成交付验收。
 
-插件若另有内网 API 请求能力，单独记录其允许目标和连接要求；本地文档查看及数据计算仍需独立通过离线验证。模型推理服务的内网部署由接入环境保证。
+插件若另有内网 API 请求能力，单独记录允许的目标与连接要求。文档查看和数据计算按上述步骤独立验收。模型推理服务的部署由接入方负责。
 
 ## 分发与安装
 
@@ -64,7 +64,7 @@ Perspective 另带 `dist/validation-worker.mjs`、`dist/perspective-js.wasm` 和
 原生清单声明附带 MCP，由 OpenClaw 管理相对安装路径、服务启停和进程；分发时使用 `extension` 类型。
 安装后的使用方法见[安装与使用](../guides/install-and-use.md)。本仓库不提供自动上架 Provider。
 
-构建指纹覆盖界面、服务、原生入口、校验器构建及附带 Skill；测试、打包和启动核对完整清单中全部资源的 SHA-256，包括离线校验器与 WASM，用于检测不完整或被修改的资源。
+构建指纹覆盖界面、服务、原生入口、校验器构建及随包 Skill。测试、打包和启动核对清单中所有资源的 SHA-256，用于发现缺失或被改动的文件。
 分发方仍需对整个交付包提供可信哈希或签名，包内清单不能充当来源认证。
 `SHA256SUMS` 可用于核对传输前后的压缩包是否一致。
 

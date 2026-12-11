@@ -10,9 +10,10 @@ import {
 } from '@univerjs/presets';
 import { CalculationMode } from '@univerjs/sheets-formula';
 
-import { createWorkbook, MAX_SPREADSHEET_BYTES, validateData } from '../../../shared/contracts';
-import { MAX_FILE_BYTES } from '../../../shared/file-contracts';
+import { createWorkbook, validateData } from '../../../shared/contracts';
+import { base64FromBytes, MAX_FILE_BYTES } from '../../../shared/file-contracts';
 import { csvDelimiter, parseCsv, toCsv } from '../../../shared/csv';
+import { isReadOnlyAppView } from '../../../shared/app-presentation';
 import { mountApp } from '../../../shared/ui';
 import { exportXlsx, importXlsx } from './xlsx';
 import { writebackXlsx } from './xlsx-writeback';
@@ -20,7 +21,8 @@ import { ViewStorage } from './view-storage';
 import { offlineLocales, offlinePresets, withOfflineSheetLimits } from './offline-presets';
 import { assertDelimitedSourceSupport, usedSheetBounds } from './text-exchange';
 import { offlineFormulaFunctions } from './offline-formulas';
-import { univerApplySchema, spreadsheetInspectSchema, normalizeSpreadsheetOperation, executeSpreadsheetOperation, inspectSpreadsheet, materializeWorkbook } from './operations';
+import { univerApplySchema, spreadsheetInspectSchema, spreadsheetOperationSchema } from './operation-contracts';
+import { executeSpreadsheetOperation, inspectSpreadsheet, materializeWorkbook } from './operations';
 import {
   readRangeSchema,
   readRange,
@@ -106,7 +108,9 @@ mountApp(
             });
           });
         }
-        workbook.setEditable(!document.sourceFile || document.sourceFile.writable === true);
+        workbook.setEditable(
+          !isReadOnlyAppView(app) && (!document.sourceFile || document.sourceFile.writable === true),
+        );
         listener = univerAPI.addEvent(univerAPI.Event.CommandExecuted, command => {
           if (command.params?.unitId !== workbook?.getId()) return;
           // Formula application is awaited by snapshots. Its cached-value
@@ -114,16 +118,16 @@ mountApp(
           if (command.type === 2 && !command.options?.applyFormulaCalculationResult) changed();
           clearTimeout(selectionTimer);
           selectionTimer = setTimeout(() => {
-            if (!disposed) requestContext?.();
+            if (!disposed) requestContext();
           }, 350);
         });
       },
       async snapshot() {
         return { workbook: await snapshotWorkbook() };
       },
-      async describe() {
+      async describe(captured?: Record<string, unknown>) {
         if (!workbook || disposed) throw new Error('No active workbook.');
-        const data = await snapshotWorkbook();
+        const data = captured ? captured.workbook as IWorkbookData : await snapshotWorkbook();
         const active = workbook.getActiveSheet();
         let range: ReturnType<typeof active.getRange> | null | undefined;
         let selectionPending = false;
@@ -186,15 +190,17 @@ mountApp(
       },
       async apply(input, unchanged) {
         if (!workbook || disposed) throw new Error('No active workbook.');
-        if (initialDocument?.sourceFile && !initialDocument.sourceFile.writable)
+        if (initialDocument.sourceFile && !initialDocument.sourceFile.writable)
           throw new Error('Read-only spreadsheet. Save a copy before editing.');
         const patch = univerApplySchema.parse(input);
         const current = await snapshotWorkbook();
-        const operation = normalizeSpreadsheetOperation(current, patch.operation ?? { type: 'cells', sheetId: patch.sheetId, cells: patch.cells });
+        const operation = patch.operation ?? spreadsheetOperationSchema.parse({ type: 'cells', sheetId: patch.sheetId, cells: patch.cells });
         // Saved operations and live editing use the same bounded headless
         // engine. The preview has no persistence side effects.
         const preview = await app.callServerTool({ name: 'preview_spreadsheet_edit', arguments: { data: { workbook: current }, operation } });
-        if (preview.isError || !preview.structuredContent) throw new Error(preview.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'Spreadsheet operation failed validation.');
+        const result = preview.structuredContent;
+        if (preview.isError || !result || typeof result !== 'object' || !('validated' in result) || result.validated !== true)
+          throw new Error(preview.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'Spreadsheet operation failed validation.');
         if (disposed || !unchanged()) throw new Error('CONFLICT: The editor changed before applying.');
         sheet.inert = true;
         try {
@@ -219,14 +225,13 @@ mountApp(
             const safe = typeof value === 'string' && /^[=+@-]/.test(content) ? `'${content}` : content;
             return `"${safe.replaceAll('"', '""')}"`;
           }).join('\t')).join('\r\n');
-          if (new TextEncoder().encode(output).byteLength > MAX_FILE_BYTES) throw new Error('Export exceeds 10 MiB. Export a smaller worksheet.');
+          if (new TextEncoder().encode(output).byteLength > MAX_FILE_BYTES)
+            throw new Error(`Export exceeds ${MAX_FILE_BYTES / 1024 / 1024} MiB. Export a smaller worksheet.`);
           return { text: output, extension: format, mimeType: format === 'csv' ? 'text/csv' : 'text/tab-separated-values' };
         }
         const bytes = await exportXlsx(current);
-        let binary = '';
-        for (const byte of bytes) binary += String.fromCharCode(byte);
         return {
-          blob: btoa(binary),
+          blob: base64FromBytes(bytes),
           extension: 'xlsx',
           mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         };
@@ -284,7 +289,6 @@ mountApp(
     inspectSchema: spreadsheetInspectSchema,
     accept: '.csv,.tsv,.json,.xlsx',
     spreadsheet: true,
-    maxDocumentBytes: MAX_SPREADSHEET_BYTES,
     exportFormats: [
       { value: 'xlsx', zh: 'XLSX 工作簿', en: 'XLSX workbook' },
       { value: 'csv', zh: 'CSV 当前工作表', en: 'CSV current sheet' },

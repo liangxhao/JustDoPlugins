@@ -25,6 +25,7 @@ export const analysisPlugins = [
   'Treemap',
   'Sunburst',
   'Heatmap',
+  'Box',
   'Candlestick',
   'OHLC',
 ] as const;

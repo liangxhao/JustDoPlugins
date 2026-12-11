@@ -5,8 +5,9 @@ import {
   normalizeAnalysisWorkspace,
 } from '../plugins/extensions/perspective/workspace';
 
-export const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
-export const MAX_SPREADSHEET_BYTES = 8 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024;
+export const MAX_SPREADSHEET_BYTES = MAX_DOCUMENT_BYTES;
+export const UNIVER_WORKBOOK_APP_VERSION = '1.6.3';
 export const MAX_ROWS = 5000;
 export const MAX_COLUMNS = 100;
 export const MAX_QUERY_BYTES = 256 * 1024;
@@ -137,7 +138,7 @@ export function createWorkbook(title: string, columns: string[], rows: Scalar[][
   return {
     id: 'workbook',
     name: title,
-    appVersion: '1.1.0',
+    appVersion: UNIVER_WORKBOOK_APP_VERSION,
     locale: 'zhCN',
     sheetOrder: ['sheet1'],
     sheets: {

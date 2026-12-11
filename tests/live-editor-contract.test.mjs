@@ -68,6 +68,16 @@ async function fixture(name, mode) {
       external.push(url.origin); return route.abort();
     });
     const page = await context.newPage();
+    if (name === 'perspective') await page.addInitScript(() => {
+      globalThis.wasmCompilations = 0;
+      for (const name of ['instantiate', 'instantiateStreaming', 'compile', 'compileStreaming']) {
+        const original = WebAssembly[name];
+        WebAssembly[name] = (...args) => {
+          globalThis.wasmCompilations++;
+          return original(...args);
+        };
+      }
+    });
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/?liveEditor=${mode}`);
     await page.waitForFunction(() => globalThis.appCapabilities, undefined, { timeout: 45000 });
@@ -88,12 +98,12 @@ async function fixture(name, mode) {
   }
 }
 
-async function openDocument(f, name) {
+async function openDocument(f, name, analysisRows = [{ 项目: 'baseline', 金额: 5 }, { 项目: 'next', 金额: 10 }]) {
   const document = await f.client.callTool(name === 'univer'
     ? { name: 'create_spreadsheet', arguments: { title: 'Live contract workbook',
       columns: ['项目', '数量'], rows: [['baseline', 5], ['next', 10]] } }
     : { name: 'analyze_data', arguments: { title: 'Live contract analysis',
-      rows: [{ 项目: 'baseline', 金额: 5 }, { 项目: 'next', 金额: 10 }] } });
+      rows: analysisRows } });
   assert.ok(!document.isError, JSON.stringify(document));
   await f.page.evaluate(result => globalThis.bridge.sendToolResult(result), document);
   await f.frame.locator('#editor:not([hidden])').waitFor({ timeout: 45000 });
@@ -110,11 +120,50 @@ for (const name of apps) {
       const initial = await callPreparation();
       assert.deepEqual(initial.structuredContent, { prepared: true, status: 'no-target', snapshot: null });
       assert.deepEqual((await f.page.evaluate(() => globalThis.context)).content, []);
-      await openDocument(f, name);
+      const wasmCompilations = () => f.frame.locator('html').evaluate(() => globalThis.wasmCompilations);
+      if (name === 'perspective') assert.equal(await wasmCompilations(), 0);
+      await openDocument(f, name, [1, 2, 3, 4, 5].map(value => ({ 'A "quoted"': value * 10, '金额\\总额': value })));
+      if (name === 'perspective') {
+        assert.ok(await wasmCompilations() > 0);
+        await f.frame.locator('[data-analysis-chart]').selectOption('Box');
+        await f.frame.locator('[data-analysis-action="add"]').click();
+        const option = f.frame.locator('[data-analysis-panel] option').nth(1);
+        const error = f.frame.locator('#status.error');
+        await option.or(error).first().waitFor({ state: 'attached' });
+        if (await error.count()) assert.fail(await error.textContent());
+        const describe = await f.page.evaluate(() =>
+          globalThis.bridge.callTool({ name: 'analysis_snapshot', arguments: {} }));
+        assert.ok(!describe.isError, JSON.stringify(describe));
+        const config = describe.structuredContent.config;
+        assert.equal(config.plugin, 'Box');
+        assert.equal(config.columns[0], 'A "quoted"');
+        assert.equal(config.group_by.length, 1);
+        const result = await f.page.evaluate(() =>
+          globalThis.bridge.callTool({ name: 'analysis_query', arguments: {} }));
+        assert.ok(!result.isError, JSON.stringify(result));
+        const expected = [30, 20, 40, 10, 50];
+        assert.ok(result.structuredContent.rows.some(row =>
+          config.columns.every((column, index) => row[column] === expected[index])), JSON.stringify(result));
+      }
       const prepared = await callPreparation();
       assert.equal(prepared.structuredContent.prepared, true);
       assert.ok(prepared.structuredContent.documentId);
       assert.ok((await f.page.evaluate(() => globalThis.context)).content.length);
+      if (name === 'perspective') {
+        const close = f.frame.locator('[data-analysis-action="close"]');
+        const options = f.frame.locator('[data-analysis-panel] option');
+        await close.click();
+        await options.nth(1).waitFor({ state: 'detached' });
+        await close.click();
+        await options.first().waitFor({ state: 'detached' });
+        const empty = await f.page.evaluate(() =>
+          globalThis.bridge.callTool({ name: 'analysis_snapshot', arguments: {} }));
+        assert.ok(!empty.isError, JSON.stringify(empty));
+        assert.equal(empty.structuredContent.activePanelId, null);
+        assert.deepEqual(empty.structuredContent.workspace.panels, {});
+        await f.frame.locator('[data-action="save"]').click();
+        await f.frame.locator('#status').filter({ hasText: /^(已保存|Saved)$/ }).waitFor();
+      }
       await f.frame.locator('[data-action="library"]').click();
       await f.frame.locator('#library:not([hidden])').waitFor();
       await f.frame.locator('.title:not(:disabled)').waitFor();

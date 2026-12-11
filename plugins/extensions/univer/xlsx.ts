@@ -1,14 +1,15 @@
 import type { ICellData, IStyleData, IWorkbookData, IWorksheetData } from '@univerjs/presets';
 import ExcelJS from 'exceljs';
-import { validateData } from '../../../shared/contracts';
+import { UNIVER_WORKBOOK_APP_VERSION, validateData } from '../../../shared/contracts';
+import { MAX_FILE_BYTES } from '../../../shared/file-contracts';
 import { assertXlsxFeatureSupport } from './workbook-features';
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
+const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
 
 /** Inspect the central directory before the ZIP parser allocates uncompressed data. */
 export function validateXlsxArchive(bytes: Uint8Array) {
-  if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('XLSX exceeds 10 MiB.');
+  if (bytes.byteLength > MAX_FILE_BYTES)
+    throw new Error(`XLSX exceeds ${MAX_FILE_BYTES / 1024 / 1024} MiB.`);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
@@ -20,13 +21,14 @@ export function validateXlsxArchive(bytes: Uint8Array) {
       break;
     }
   }
-  if (end < 0) throw new Error('Invalid or encrypted XLSX archive.');
+  if (end < 0) throw new Error('Invalid XLSX archive: ZIP directory is missing.');
   const count = view.getUint16(end + 10, true);
   const entries: { start: number; compressed: number; size: number; method: number }[] = [];
   let offset = view.getUint32(end + 16, true),
     total = 0;
-  if (count > 2000 || view.getUint16(end + 4, true) || view.getUint16(end + 6, true))
-    throw new Error('Unsupported XLSX archive layout.');
+  if (view.getUint16(end + 4, true) || view.getUint16(end + 6, true))
+    throw new Error('Split XLSX archives are not supported.');
+  if (count > 2000) throw new Error('XLSX archive contains more than 2000 entries.');
   for (let i = 0; i < count; i++) {
     if (offset + 46 > end || view.getUint32(offset, true) !== 0x02014b50)
       throw new Error('Invalid XLSX directory.');
@@ -36,19 +38,19 @@ export function validateXlsxArchive(bytes: Uint8Array) {
     const compressed = view.getUint32(offset + 20, true),
       method = view.getUint16(offset + 10, true);
     const local = view.getUint32(offset + 42, true);
-    if (
-      local + 30 > bytes.length ||
-      view.getUint32(local, true) !== 0x04034b50 ||
-      ![0, 8].includes(method)
-    )
-      throw new Error('Unsupported XLSX compression.');
+    if (view.getUint16(offset + 8, true) & 1)
+      throw new Error('Encrypted XLSX ZIP entries are not supported.');
+    if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50)
+      throw new Error('Invalid XLSX entry header.');
+    if (![0, 8].includes(method)) throw new Error('Unsupported XLSX compression method.');
     const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
     if (start + compressed > view.getUint32(end + 16, true))
       throw new Error('Invalid XLSX entry bounds.');
     entries.push({ start, compressed, size, method });
     total += size;
-    if (total > MAX_UNPACKED_BYTES || size === 0xffffffff || view.getUint16(offset + 8, true) & 1)
-      throw new Error('XLSX expanded content exceeds the supported limit.');
+    if (size === 0xffffffff) throw new Error('ZIP64 XLSX entries are not supported.');
+    if (total > MAX_UNPACKED_BYTES)
+      throw new Error(`XLSX expanded content exceeds ${MAX_UNPACKED_BYTES / 1024 / 1024} MiB.`);
     if (/vbaProject\.bin$/i.test(name)) throw new Error('Macro workbooks are not supported.');
     offset +=
       46 + nameLength + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
@@ -248,7 +250,7 @@ export async function importXlsx(bytes: Uint8Array, title: string): Promise<IWor
   return {
     id: 'workbook',
     name: title,
-    appVersion: '1.1.0',
+    appVersion: UNIVER_WORKBOOK_APP_VERSION,
     locale: 'zhCN',
     sheetOrder: Object.keys(sheets),
     sheets,

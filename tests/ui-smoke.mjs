@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, truncate, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
@@ -62,7 +62,7 @@ await mkdir(join(reports, 'screenshots'), { recursive: true });
 try {
   const modes = [
     'univer', 'perspective', 'univer-file', 'univer-write', 'perspective-file',
-    'perspective-graph-file', 'perspective-json-file',
+    'perspective-graph-file', 'perspective-json-file', 'univer-history',
   ];
   if (process.argv[2] && !modes.includes(process.argv[2])) throw new Error('Unknown UI test mode');
   for (const mode of process.argv[2] ? [process.argv[2]] : modes) {
@@ -70,7 +70,8 @@ try {
     const rawJsonFile = mode === 'perspective-json-file';
     const analysisFile = mode === 'perspective-file' || graphFile || rawJsonFile;
     const name = mode.startsWith('univer-') ? 'univer' : analysisFile ? 'perspective' : mode;
-    const fileMode = mode.startsWith('univer-');
+    const historyMode = mode === 'univer-history';
+    const fileMode = mode === 'univer-file' || mode === 'univer-write';
     const writable = mode === 'univer-write';
     const fixture = fileMode
       ? await spreadsheetFixture(false, true)
@@ -87,6 +88,7 @@ try {
             : undefined;
     const analysisFileName = graphFile ? 'graph.json' : rawJsonFile ? 'preview.json' : '分析.tsv';
     let sourceBytes = fixture;
+    let missingFileContent = false;
     let writeUnknown = false;
     const sourceWrites = [];
     const etag = () => createHash('sha256').update(sourceBytes).digest('hex');
@@ -146,6 +148,16 @@ try {
                 },
               },
     );
+    if (historyMode) {
+      assert.ok(initial.structuredContent.data, 'The create result must contain the historical workbook');
+      const { id, revision, title, data } = structuredClone(initial.structuredContent);
+      data.workbook.sheets.sheet1.cellData[1][2].v = 81000;
+      const update = await client.callTool({
+        name: 'save_document',
+        arguments: { id, expectedRevision: revision, title, data },
+      });
+      assert.equal(update.structuredContent.revision, revision + 1);
+    }
     const resource = await client.readResource({
       uri: `ui://${name}/app.html`,
     });
@@ -163,7 +175,8 @@ try {
         res.setHeader('Content-Type', 'application/json');
         res.end(
           JSON.stringify(
-            fileMode ? { 'openai/deepLink': { url: `/workspace-file/${fileToken}` } } : {},
+            historyMode ? { 'ui/view-read-only': true }
+              : fileMode ? { 'openai/deepLink': { url: `/workspace-file/${fileToken}` } } : {},
           ),
         );
       } else if (req.url === '/initial') {
@@ -180,7 +193,8 @@ try {
         res.setHeader('Content-Type', 'application/json');
         res.end(
           JSON.stringify(
-            analysisFile
+            missingFileContent ? { contents: [] }
+            : analysisFile
               ? {
                   contents: [
                     {
@@ -218,11 +232,13 @@ try {
         }
         res.setHeader('Content-Type', 'application/json');
         if (params.ifMatch !== etag()) res.end(JSON.stringify({ outcome: 'conflict' }));
+        else if (sourceWrites.length === 1) res.end(JSON.stringify({ outcome: 'not-written' }));
         else {
           sourceBytes = Buffer.from(params.blob, 'base64');
           res.end(JSON.stringify({ outcome: 'saved', etag: etag() }));
         }
       } else if (req.url === '/tool') {
+        if (historyMode) return res.writeHead(403).end();
         const buffers = [];
         for await (const data of req) buffers.push(data);
         res.setHeader('Content-Type', 'application/json');
@@ -260,6 +276,36 @@ try {
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       const wrapperFrame = page.frameLocator('iframe');
       const editor = wrapperFrame.frameLocator('iframe');
+      if (historyMode) {
+        await editor.locator('#status').filter({ hasText: '只读预览' }).waitFor({ timeout: 90000 });
+        await editor.locator('.title:not(:disabled)').waitFor();
+        assert.equal(await editor.locator('.title').inputValue(), '项目预算');
+        assert.equal(await editor.locator('.title').getAttribute('readonly'), '');
+        assert.ok(await editor.locator('[data-action="save"]').isDisabled());
+        assert.ok((await page.evaluate(() => globalThis.bridge.callTool({
+          name: 'spreadsheet_snapshot',
+          arguments: {},
+        }))).isError, 'History must not register an active edit target');
+        const nameBox = editor.locator('[data-u-comp="defined-name"] input');
+        await nameBox.fill('C2');
+        await nameBox.press('Enter');
+        await page.keyboard.type('99999', { delay: 40 });
+        await page.keyboard.press('Enter');
+        await editor.getByRole('button', { name: '导出 XLSX', exact: true }).click();
+        await page.waitForFunction(() => globalThis.download);
+        const download = await page.evaluate(() => globalThis.download);
+        const exported = new ExcelJS.Workbook();
+        await exported.xlsx.load(Buffer.from(download.contents[0].resource.blob, 'base64'));
+        assert.equal(exported.getWorksheet('项目预算').getCell('C2').value, 80000,
+          'The snapshot must preserve the creation value and reject keyboard edits');
+        assert.deepEqual(await page.evaluate(() => ({
+          tools: globalThis.nativeToolAttempts,
+          context: globalThis.modelContextAttempts,
+        })), { tools: 0, context: 0 });
+        assert.deepEqual(errors, []);
+        console.log('univer-history: creation snapshot rendered read-only with no live tool or context calls');
+        continue;
+      }
       if (rawJsonFile) {
         const toolbar = editor.locator('[data-app-toolbar]');
         const preview = editor.locator('[data-file-preview]');
@@ -278,10 +324,10 @@ try {
           assert.equal(await source.locator('img, script').count(), 0);
           await toolbar.locator('.title:not(:disabled)').waitFor({ state: 'attached' });
         };
-        const pickJson = async (name, raw) => {
+        const pickFile = async (name, raw, mimeType = 'application/json') => {
           const choosing = page.waitForEvent('filechooser');
           await action('import').click();
-          await (await choosing).setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(raw) });
+          await (await choosing).setFiles({ name, mimeType, buffer: Buffer.from(raw) });
         };
         const noTarget = { prepared: true, status: 'no-target', snapshot: null };
         await assertPreview(fixture.toString('utf8'), '9007199254740993');
@@ -301,10 +347,26 @@ try {
         assert.deepEqual((await appTool('prepare_document')).structuredContent, noTarget);
         assert.equal((await documents()).length, 0);
 
+        await page.setViewportSize({ width: 420, height: 790 });
+        await setSharedHeader(page, editor, 146);
+        missingFileContent = true;
+        await action('reload').click();
+        const fileAlert = editor.getByRole('alert').filter({ hasText: '宿主没有返回该文件的内容' });
+        await fileAlert.waitFor();
+        assert.match(await fileAlert.textContent(), /preview\.json/);
+        assert.equal(await fileAlert.evaluate(element => element.scrollWidth <= element.clientWidth), true);
+        assert.equal(await preview.locator('pre').textContent(), fixture.toString('utf8'));
+        await page.evaluate(() => globalThis.bridge.setHostContext({ locale: 'en-US' }));
+        await fileAlert.getByText('Could not open the file', { exact: true }).waitFor();
+        missingFileContent = false;
+        await page.evaluate(() => globalThis.bridge.setHostContext({ 'ui/shared-header': null, locale: 'zh-CN' }));
+        await editor.locator('html:not([data-shared-header])').waitFor();
+        await page.setViewportSize({ width: 1360, height: 790 });
         const malformed = '{"message":"Workspace draft",\n';
         sourceBytes = Buffer.from(malformed);
         await action('reload').click();
         await assertPreview(malformed, 'Workspace draft', 'JSON 格式不完整或有语法问题');
+        assert.equal(await fileAlert.isVisible(), false);
         assert.equal(await preview.getAttribute('data-preview-appearance'), 'warning');
         assert.equal(await preview.locator('.file-preview-notice svg[aria-hidden="true"]').count(), 1);
         await page.setViewportSize({ width: 360, height: 790 });
@@ -316,14 +378,38 @@ try {
         await page.setViewportSize({ width: 1360, height: 790 });
         assert.deepEqual(sourceWrites, []);
 
+        const oversizedPath = join(dir, 'oversized.csv');
+        await writeFile(oversizedPath, 'A');
+        await truncate(oversizedPath, 64 * 1024 * 1024 + 1);
+        const oversizedChooser = page.waitForEvent('filechooser');
+        await action('import').click();
+        await (await oversizedChooser).setFiles(oversizedPath);
+        const oversizedAlert = editor.getByRole('alert').filter({ hasText: 'oversized.csv' });
+        await oversizedAlert.waitFor();
+        assert.match(await oversizedAlert.textContent(), /exceeds 64 MiB/);
+        assert.equal(await preview.locator('pre').textContent(), malformed);
+        assert.equal((await documents()).length, 0);
+
+        const invalidFormat = JSON.stringify({ rows: [{ x: 1 }], config: { columns_config: {
+          x: { number_format: { useGrouping: 'false' } },
+        } } });
+        await pickFile('invalid-format.json', invalidFormat);
+        await assertPreview(invalidFormat, 'useGrouping', /UseGrouping/i);
+        assert.equal((await documents()).length, 0);
+
         const grid = editor.locator('perspective-viewer regular-table');
-        const records = '[\n  {"id": "001", "label": "Tabular import"}\n]\n';
-        await pickJson('records.json', records);
+        const longText = 'x'.repeat(24576);
+        const records = JSON.stringify([{ id: '001', label: 'Tabular import', notes: '' },
+          ...Array.from({ length: 100 }, (_, index) => ({ id: String(index + 2), label: 'Detail', notes: longText }))], null, 2);
+        assert.ok(Buffer.byteLength(records) > 2 * 1024 * 1024);
+        await pickFile('records.json', records);
         await grid.getByText('Tabular import', { exact: true }).waitFor();
         await toolbar.locator('.title:not(:disabled)').waitFor();
         assert.equal(await preview.isVisible(), false);
         const [saved] = await documents();
         assert.equal(saved.title, 'records');
+        const persisted = (await client.callTool({ name: 'read_document', arguments: { id: saved.id } })).structuredContent;
+        assert.equal(persisted.data.rows.at(-1).notes, longText);
         assert.equal((await appTool('prepare_context')).structuredContent.prepared, true);
         assert.match(JSON.stringify(await page.evaluate(() => globalThis.context)), /Tabular import/);
 
@@ -341,11 +427,11 @@ try {
         assert.equal(await preview.isVisible(), false);
 
         const localDraft = '{"notes":["Local draft",';
-        await pickJson('draft.json', localDraft);
+        await pickFile('draft.json', localDraft);
         await editor.getByRole('button', { name: '取消', exact: true }).click();
         assert.equal(await toolbar.locator('.title').inputValue(), 'Unsaved title');
         assert.equal(await grid.getByText('Tabular import', { exact: true }).isVisible(), true);
-        await pickJson('draft.json', localDraft);
+        await pickFile('draft.json', localDraft);
         await editor.getByRole('button', { name: '放弃修改', exact: true }).click();
         await assertPreview(localDraft, 'Local draft', 'JSON 格式不完整或有语法问题');
         assert.ok(!(await action('reload').isVisible()) || await action('reload').isDisabled());
@@ -354,15 +440,19 @@ try {
         assert.deepEqual((await page.evaluate(() => globalThis.context)).content, []);
         assert.equal((await documents()).length, 1);
 
-        await pickJson('empty.json', '[]');
+        await pickFile('empty.json', '[]');
         await assertPreview('[]', '[]');
-        await pickJson('blank.json', '');
+        await pickFile('blank.json', '');
         await preview.getByText('文件为空。', { exact: true }).waitFor();
         assert.equal(await preview.getAttribute('data-preview-appearance'), 'empty');
         assert.equal(await preview.locator('pre').isVisible(), false);
-        const largePrefix = '{"large":"' + 'a'.repeat(2 * 1024 * 1024 - 10);
-        await pickJson('large.json', largePrefix + 'b"}');
-        await assertPreview(largePrefix, '"large"', '预览显示开头 2 MiB');
+        const rawPadding = (' '.repeat(511) + '\n').repeat(8 * 1024 * 1024 / 512);
+        await pickFile('large.json', '{"large":true}\n' + rawPadding);
+        await preview.getByText(/开头 8 MiB/).waitFor();
+        const rawPrefix = await preview.locator('pre').evaluate(element => ({
+          length: element.textContent.length, start: element.textContent.slice(0, 15),
+        }));
+        assert.deepEqual(rawPrefix, { length: 8 * 1024 * 1024, start: '{"large":true}\n' });
         assert.equal(await preview.getAttribute('data-preview-appearance'), 'partial');
         await action('library').click();
         await editor.locator('#library .document').getByText('records', { exact: true }).click();
@@ -539,9 +629,19 @@ try {
         await editor
           .getByRole('button', { name: '保存', exact: true })
           .evaluate(button => button.click());
-        await editor.locator('[data-app-toolbar] #status').filter({ hasText: '已保存' }).waitFor();
+        await editor.locator('#status.error').filter({ hasText: '未取得写回授权' }).waitFor();
         await editor.locator('.title:not(:disabled)').waitFor();
         assert.equal(sourceWrites.length, 1);
+        assert.deepEqual(sourceBytes, fixture);
+        const unsaved = await page.evaluate(() => globalThis.bridge.callTool({
+          name: 'spreadsheet_snapshot',
+          arguments: {},
+        }));
+        assert.equal(unsaved.structuredContent?.dirty, true);
+        await editor.getByRole('button', { name: '保存', exact: true }).click();
+        await editor.locator('[data-app-toolbar] #status').filter({ hasText: '已保存' }).waitFor();
+        await editor.locator('.title:not(:disabled)').waitFor();
+        assert.equal(sourceWrites.length, 2);
         const saved = new ExcelJS.Workbook();
         await saved.xlsx.load(sourceBytes);
         assert.equal(
@@ -565,7 +665,7 @@ try {
           .locator('#status.error')
           .filter({ hasText: '文件已被其他程序修改' })
           .waitFor({ state: 'visible' });
-        assert.equal(sourceWrites.length, 2);
+        assert.equal(sourceWrites.length, 3);
         const beforeUnknown = sourceBytes;
         writeUnknown = true;
         await editor.getByRole('button', { name: '保存', exact: true }).click();
@@ -580,7 +680,7 @@ try {
           .waitFor({ state: 'visible' });
         assert.equal(
           sourceWrites.length,
-          3,
+          4,
           'An uncertain source save must not be automatically retried',
         );
         assert.deepEqual(sourceBytes, beforeUnknown);
@@ -596,6 +696,7 @@ try {
           JSON.stringify(
             {
               activeCellCommitted: true,
+              savedAfterUnapprovedAttempt: true,
               formulaResult: saved.getWorksheet('部门预算').getCell('C5').result,
               unchangedRichText: true,
               sourceConflictVisibleAt420px: true,
@@ -662,6 +763,14 @@ try {
         assert.equal(await editor.getByRole('button', { name: '保存', exact: true }).count(), 0);
         await editor.locator('.title:not(:disabled)').waitFor();
         await editor.locator('#file').setInputFiles({
+          name: '损坏.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          buffer: Buffer.from('not an XLSX archive'),
+        });
+        const alert = editor.getByRole('alert').filter({ hasText: '损坏.xlsx' });
+        await alert.waitFor();
+        assert.match(await alert.textContent(), /ZIP directory|invalid XLSX/i);
+        assert.equal(await editor.locator('.title').inputValue(), '预算.xlsx');
+        await editor.locator('#file').setInputFiles({
           name: '本机导入.xlsx',
           mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           buffer: fixture,
@@ -672,12 +781,41 @@ try {
         );
         await editor.locator('.title:not(:disabled)').waitFor();
         assert.equal(await editor.locator('.title').inputValue(), '本机导入');
+        assert.equal(await alert.isVisible(), false);
         await mkdir(join(reports, 'fixtures'), { recursive: true });
         await writeFile(join(reports, 'fixtures', '预算.xlsx'), fixture);
         await page.setViewportSize({ width: 560, height: 790 });
         await page.screenshot({
           path: join(reports, 'screenshots', 'univer-xlsx-sidebar.png'),
         });
+        const cell = 'x'.repeat(28000);
+        const workbook = {
+          id: 'large', name: '大工作簿', appVersion: '1.6.3', locale: 'zhCN', styles: {},
+          sheetOrder: ['sheet1'], sheets: { sheet1: { id: 'sheet1', name: '数据',
+            rowCount: 500, columnCount: 26, cellData: Object.fromEntries(
+              Array.from({ length: 400 }, (_, index) => [index + 100, { 0: { v: cell, t: 1 } }]),
+            ),
+          } },
+        };
+        const largeWorkbook = Buffer.from(JSON.stringify({ workbook }));
+        assert.ok(largeWorkbook.byteLength > 10 * 1024 * 1024);
+        await editor.locator('#file').setInputFiles({
+          name: '大工作簿.json', mimeType: 'application/json', buffer: largeWorkbook,
+        });
+        await page.waitForFunction(() => globalThis.context?.content?.some(item => item.text.includes('大工作簿')));
+        const library = (await client.callTool({ name: 'list_documents', arguments: {} })).structuredContent;
+        const largeDocument = library.documents.find(item => item.title === '大工作簿');
+        assert.ok(largeDocument);
+        const savedLarge = (await client.callTool({ name: 'read_document', arguments: { id: largeDocument.id } })).structuredContent;
+        assert.equal(savedLarge.data.workbook.sheets.sheet1.cellData[499][0].v, cell);
+        await editor.getByRole('button', { name: '文档', exact: true }).click();
+        await editor.locator('#library .document').getByText('大工作簿', { exact: true }).click();
+        await editor.locator('#editor:not([hidden]) canvas[id^="univer-sheet-main-canvas"]').waitFor();
+        assert.equal(await editor.locator('.title').inputValue(), '大工作簿');
+        const reloaded = await page.evaluate(() => globalThis.bridge.callTool({ name: 'spreadsheet_query', arguments: {
+          sheetId: 'sheet1', startRow: 499, startColumn: 0, rowCount: 1, columnCount: 1,
+        } }));
+        assert.equal(reloaded.structuredContent?.cells?.[0]?.[0]?.value, cell);
         assert.deepEqual(errors, []);
         await writeFile(
           join(reports, 'univer-xlsx-proof.json'),
@@ -689,6 +827,7 @@ try {
               sourceEditingRequiresNativeHost: true,
               xlsxImported: true,
               xlsxExported: true,
+              largeWorkbookImportedAndReopened: largeWorkbook.byteLength,
               requests,
               errors,
             },
@@ -816,7 +955,9 @@ try {
         mimeType: 'text/csv',
         buffer: Buffer.from('编号,金额\n"unterminated,120'),
       });
-      await editor.locator('#status.error').waitFor({ state: 'visible' });
+      const fileOpenError = editor.getByRole('alert').filter({ hasText: '无效.csv' });
+      await fileOpenError.waitFor({ state: 'visible' });
+      assert.match(await fileOpenError.textContent(), /Unclosed CSV quote/);
       assert.equal(await editor.locator('.title').inputValue(), '导入验证');
       const headerFits = await editor
         .locator('body > header')
@@ -832,7 +973,7 @@ try {
       const calls = await page.evaluate(() => globalThis.businessCalls);
       const toolbar = editor.locator('[data-app-toolbar]');
       const status = toolbar.locator('#status');
-      const errorText = await status.textContent();
+      const errorText = await fileOpenError.textContent();
       const saveButton = toolbar.getByRole('button', { name: '保存', exact: true });
       if (name === 'perspective') {
         assert.equal(await saveButton.locator('svg[aria-hidden="true"]').count(), 1);
@@ -843,8 +984,8 @@ try {
       }
       assert.equal(await editor.locator('.title').isVisible(), false);
       assert.equal(await toolbar.evaluate(el => el.offsetHeight), 44);
-      assert.equal(await status.isVisible(), true);
-      assert.equal(await status.textContent(), errorText);
+      assert.equal(await fileOpenError.isVisible(), true);
+      assert.equal(await fileOpenError.textContent(), errorText);
       await visibleToolbarButtonCenter(saveButton);
       await editor
         .locator('[data-app-toolbar]')

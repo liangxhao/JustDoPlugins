@@ -20,7 +20,7 @@
 - [开发指南](docs/development/README.md)
 - [MCP App 接入与验收](docs/development/mcp-app-development.md)
 - [后续计划与调研](docs/plans/README.md)
-- [离线构建与交付](docs/development/offline-delivery.md)
+- [构建与交付](docs/development/delivery.md)
 
 ## 仓库概览
 

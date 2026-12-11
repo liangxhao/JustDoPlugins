@@ -132,6 +132,7 @@ function fixture(options = {}) {
     saves = 0,
     savedVersion = 0,
     commits = 0,
+    captures = 0,
     target = 'document';
   let failSync = false,
     failApply = false,
@@ -150,10 +151,11 @@ function fixture(options = {}) {
   const editor = {
     async snapshot() {
       if (failSnapshot) throw new Error('Snapshot unavailable');
+      captures++;
       return structuredClone(data);
     },
-    async describe() {
-      describeHook?.();
+    async describe(captured) {
+      describeHook?.(captured);
       return { preview: data.rows, config: data.config };
     },
     async apply(patch, unchanged) {
@@ -251,10 +253,11 @@ function fixture(options = {}) {
     target(value) { target = value; },
     duringCommit(hook) { commitHook = hook; },
     commits: () => commits,
+    captures: () => captures,
     source(writable = false) {
       document.sourceFile = { name: 'Source.xlsx', resourceUri: 'app-file://private-token', etag: 'private-etag', writable };
     },
-    rawEdit() { data.rows[0].count++; },
+    rawEdit(delta = 1) { data.rows[0].count += delta; },
     beforeCapture(hook) { beforeCaptureHook = hook; },
     duringSave(hook) { savingHook = hook; },
     afterSave(hook) { afterSaveHook = hook; },
@@ -291,11 +294,13 @@ async function operationInput(f, prefix = 'analysis') {
 
 test('live tools expose opt-in preparation and wait for real context synchronization', async () => {
   const f = fixture();
+  f.duringDescribe(captured => assert.deepEqual(captured.rows, [{ count: 1 }]));
   assert.equal(f.tools.get('prepare_context').config._meta['workspace/prepare-context'], true);
   assert.equal(f.tools.get('analysis_apply').config.annotations.readOnlyHint, false);
   const prepared = await f.call('prepare_context');
   assert.equal(prepared.structuredContent.prepared, true);
   assert.equal(f.synchronizations(), 1);
+  assert.equal(f.captures(), 1);
   assert.equal(f.edits(), 0);
   f.failSync();
   assert.equal((await f.call('prepare_context')).isError, true);
@@ -423,6 +428,32 @@ test('profiles omit absent tools and host snapshot preparation requires an exact
   for (const value of [undefined, null, [], {}, { version: 2, preparation: 'snapshot' },
     { version: 1, preparation: 'model-context' }, { version: 1, preparation: 'snapshot', extra: true }])
     assert.equal(api.acceptsSnapshotPreparation(value), false);
+});
+
+test('repeated preparation preserves the current stamp and an observed change cannot revive an earlier stamp', async () => {
+  const f = fixture();
+  const initial = await operationInput(f);
+  for (let read = 0; read < 9; read++) {
+    const prepared = (await f.call('prepare_document')).structuredContent;
+    assert.equal(prepared.snapshot.contentStamp, initial.baseContentStamp);
+    const synchronized = (await f.call('prepare_context')).structuredContent;
+    assert.equal(synchronized.contentStamp, initial.baseContentStamp);
+  }
+
+  const applied = await f.call('analysis_apply', { ...initial, patch: {} });
+  assert.equal(applied.structuredContent.status, 'applied');
+  const original = applied.structuredContent.snapshot.contentStamp;
+  f.rawEdit();
+  const changed = (await f.call('analysis_snapshot')).structuredContent.contentStamp;
+  f.rawEdit(-1);
+  const restored = (await f.call('analysis_snapshot')).structuredContent.contentStamp;
+  assert.notEqual(restored, original);
+  assert.notEqual(restored, changed);
+  const stale = await f.call('analysis_apply', {
+    ...initial, operationId: 'earlier-observation', baseContentStamp: original, patch: {},
+  });
+  assert.equal(stale.isError, true);
+  assert.equal(f.edits(), 1);
 });
 
 test('live stamps reject local edits, other documents, generations, and closed editors', async () => {
@@ -586,7 +617,7 @@ test('confirmed persistence remains successful if a later snapshot fails or the 
   }
 });
 
-test('apply and save share the bounded operation reservation', async () => {
+test('live edits and saves continue past 128 operations with replay protection', async () => {
   const f = fixture({ withSave: true });
   let input = await operationInput(f);
   for (let i = 0; i < 127; i++) {
@@ -596,12 +627,15 @@ test('apply and save share the bounded operation reservation', async () => {
   }
   const saved = await f.call('analysis_save', { ...input, operationId: 'save-128' });
   assert.equal(saved.structuredContent.status, 'saved');
-  const excess = await f.call('analysis_save', {
+  const nextSave = await f.call('analysis_save', {
     ...input, operationId: 'save-129', baseContentStamp: saved.structuredContent.snapshot.contentStamp,
   });
-  assert.equal(excess.isError, true);
-  assert.match(excess.content[0].text, /Reopen/);
-  assert.equal(f.saves(), 1);
+  assert.equal(nextSave.structuredContent.status, 'saved');
+  const replay = await f.call('analysis_apply', { ...input, operationId: 'edit-0',
+    baseContentStamp: nextSave.structuredContent.snapshot.contentStamp, patch: {} });
+  assert.equal(replay.isError, true);
+  assert.match(replay.content[0].text, /Repeated operation/);
+  assert.equal(f.saves(), 2);
 });
 
 test('editing during context synchronization cannot be acknowledged as prepared', async () => {
@@ -730,9 +764,11 @@ test('declared analysis types preserve cleared columns and reject incompatible v
 });
 
 test('the persisted analysis size includes its normalized schema', () => {
-  const data = { rows: Array.from({ length: 64 }, () => ({ x: 'x'.repeat(32768) })), config: {} };
+  const cell = 'x'.repeat(32768);
+  const rowCount = Math.ceil(api.MAX_DOCUMENT_BYTES / (cell.length + 9));
+  const data = { rows: Array.from({ length: rowCount }, () => ({ x: cell })), config: {} };
   const excess = Buffer.byteLength(JSON.stringify(data)) - (api.MAX_DOCUMENT_BYTES - 1);
-  data.rows.at(-1).x = data.rows.at(-1).x.slice(0, 32768 - excess);
+  data.rows.at(-1).x = cell.slice(0, cell.length - excess);
   assert.equal(Buffer.byteLength(JSON.stringify(data)), api.MAX_DOCUMENT_BYTES - 1);
   assert.throws(() => api.validateData('perspective', data), /after normalization/);
 });

@@ -29,12 +29,14 @@ npm run pack:apps
 `npm test`、`npm run test:apps` 和 `npm run pack:apps` 均需已安装 Chrome；测试不会自动下载浏览器，缺失时直接失败，不跳过规范检查。
 单独排查时可运行 `node --test tests/xlsx-writeback.test.mjs`，或用 `npm run test:ui -- univer-write` 验证指定浏览器场景。
 浏览器模式还包括 `univer`、`perspective`、`univer-file`、`perspective-file`、`perspective-graph-file` 和 `perspective-json-file`。
+`univer-history` 验证无需实时工具权限即可显示创建时的工作簿和导出，且键盘输入无法更改历史单元格。
 
 `node --test tests/live-editor-contract.test.mjs` 对 Univer 和 Perspective 复用同一套真实
 AppBridge/Chrome 检查，普通未声明实时文档能力的其它 App 不被强制纳入该协议。
 覆盖初始化文档库的 no-target、本地 `prepare_document`、未保存标题与当前表格内容、
 撤销原生上下文和 MCP 工具权限后同一 iframe/编辑器及 snapshot/query 保留，
 预检/保存明确失败、不改变文档且不重放，以及缺少原生 text context 时旧准备仍严格拒绝。
+Perspective 场景还确认文档库未编译 WASM，打开分析后才启动引擎，并验证从工具栏为纯数值数据新建箱线图的实际聚合结果。
 共享状态测试另覆盖协议未知版本/额外字段的默认行为、加载/关闭/快照冲突与排队摘要。
 这些测试不启动真实 Gateway，不证明模型切换后的原生写入或静态资源已经接通；
 需要补充的 L01–L08 原生验收见[实时文档生命周期](live-editor-lifecycle.md)。
@@ -47,7 +49,7 @@ AppBridge/Chrome 检查，普通未声明实时文档能力的其它 App 不被�
 
 `node tests/app-usability.mjs` 验证两个 App 的人机协作流程，包含中文/普通动画与英文/减少动画的四个场景（可传 `univer-zh`、`univer-en`、`perspective-zh`、`perspective-en`）：空库首页、真实选择文件导入、Agent 创建/修改/保存、人手改后继续修改、过期保存拒绝、保存重开，以及延迟上下文确认时的串行发送和首页目标清理。使用真实键盘输入核对 Perspective 原生整数编辑，非法值必须在写入前拒绝。报告和截图位于 `test-results/ui/app-usability/`。
 
-`tests/perspective-native-edit.test.mjs` 覆盖手工输入的完整数值与既有类型规则、捕获校验先于原生写入、监听幂等和销毁，以及接近 2 MiB 的完整分析 JSON 往返。共享状态测试还覆盖已保存但副本打开失败、已确认保存后的快照读取失败，以及旧描述晚于显式 prepare 返回时不得覆盖新选区。
+`tests/perspective-native-edit.test.mjs` 覆盖手工输入的完整数值与既有类型规则、捕获校验先于原生写入、监听幂等和销毁，以及完整分析 JSON 的紧凑序列化和往返。Chrome 文件场景还覆盖超过原有体积上限的分析和工作簿，检查导入、保存及重开。共享状态测试覆盖已确认保存后的读取失败和迟到的描述回包。
 
 共享界面回归覆盖文档库分页和加载时保留搜索词、超过 100 份文档的继续读取，以及保留名称和带原后缀标题的安全导出文件名。CSV/TSV 源文件回归核对正常值写回，并在公式、格式或规则无法写回原格式时保留当前编辑，避免保存成功后丢失这些内容。
 
@@ -57,9 +59,9 @@ AppBridge/Chrome 检查，普通未声明实时文档能力的其它 App 不被�
 node tests/perspective-gallery.mjs
 ```
 
-仅排查一个样例时可传 fixture ID，例如 `node tests/perspective-gallery.mjs density`。样例定义在 `tests/fixtures/perspective-gallery.mjs`，全部为确定性的合成演示数据。完整运行覆盖 Datagrid 与 13 个非地图图表：真实 MCP 创建、界面保存、重开后的当前查询、导出前屏幕绘图区像素、原生导出及 App CSV 下载；截图、原生图像、可导入 JSON、结果 CSV、报告和 HTML 图集保存在 `test-results/ui/perspective-gallery/`，不提交 Git。
+仅排查一个样例时可传 fixture ID，例如 `node tests/perspective-gallery.mjs density`。样例定义在 `tests/fixtures/perspective-gallery.mjs`，使用确定性的合成数据并覆盖已接入的展示器，以及阶梯线和山脊布局。测试执行真实 MCP 创建、界面保存、重开后的查询、导出前屏幕绘图区像素检查、原生导出及 App CSV 下载。报告和产物位于 `test-results/ui/perspective-gallery/`。
 
-图集在不授予 `allow-same-origin` 的沙箱中加载真实分析结果，验证 App 能扩大初始 160px 容器并绘制表格或图表。图集检查实际绘图区；图例、插件名称和导出结果无法证明首次绘制正常。它同时拒绝浏览器错误与公网请求。三种地图因缺少离线底图明确排除，14 个展示器覆盖不等于上游全部功能接入。普通五模式验证仍保留原职责，图集按图表或生命周期变更另行运行。
+图集在不授予 `allow-same-origin` 的沙箱中加载真实分析结果，验证 App 能扩大初始 160px 容器并绘制表格或图表。图集检查实际绘图区，同时拒绝浏览器错误和公网请求。普通浏览器冒烟验证覆盖文档操作与文件入口。
 
 `node tests/perspective-gallery.mjs y-bar --history` 使用真实 `analyze_data` 的自包含结果验证历史视图。测试宿主提供 `ui/view-read-only` 并拒绝实时 MCP 操作，检查绘图区、保存状态和调用计数。
 
@@ -80,13 +82,13 @@ App 注册和发现统一位于 `scripts/apps.mjs`，仅扫描 `plugins/extensio
 浏览器截图与验证记录输出到仓库 `test-results/ui/`；
 它验证独立应用，不能代替产品内真实模型端到端验收。
 
-宿主集成验收由宿主工程维护。插件发布时还需在匹配版本的宿主中验证目录/压缩包离线导入、
+宿主集成验收由宿主工程维护。发布时还需在匹配版本的宿主中验证目录和压缩包导入、
 扩展启停、模型调用、文件资源读取、源文件保存与权限边界；独立 AppBridge 测试不能替代这项验收。
 本仓库不要求宿主源码位于某个固定目录，宿主普通构建和测试也不依赖本仓库。
 
 验收时核对以下操作是否符合插件的详细说明：
 
-- 干净环境中离线导入目录或压缩包，启用、停用和卸载扩展。
+- 在干净环境中用完整目录或压缩包导入、启用、停用和卸载扩展。
 - 发现 MCP 服务、打开手动入口、通过模型创建和重新打开文档。
 - Univer 的文件预览、源文件保存、备份、外部修改冲突与授权失效。
 - Perspective 的数据导入、分组筛选、视图保存与 CSV 导出。
@@ -117,4 +119,4 @@ App 注册和发现统一位于 `scripts/apps.mjs`，仅扫描 `plugins/extensio
 ## 报告与产物
 
 `test-results/ui/` 保存浏览器截图、测试工作簿和验证记录，不纳入 Git。
-当前扩展的可交付产物位于 `dist/plugins/extensions/` 与 `dist/archives/extensions/`；结构和离线准备要求见[离线构建与交付](offline-delivery.md)。
+安装目录位于 `dist/plugins/extensions/`，压缩包位于 `dist/archives/extensions/`。产物结构和验收要求见[构建与交付](delivery.md)。

@@ -12,7 +12,7 @@
 - SDK 不随本仓库依赖自动安装，只用于开发类型检查，不复制到插件交付包。
 - 浏览器验证使用已安装的 Chrome，不在测试启动时下载浏览器。
 
-运行、构建和打包不依赖宿主源码或固定的宿主目录。准备与离线交付步骤见[离线构建与交付](offline-delivery.md)。
+运行、构建和打包只需公开 SDK 及项目依赖。环境准备、构建和分发步骤见[构建与交付](delivery.md)。
 
 普通扩展无需实现交互界面。需要 MCP App 时，先按[MCP App 开发与宿主接入](mcp-app-development.md)选择能力，再用[接入 checklist](mcp-app-checklist.md)核对身份来源、界面显示及所选入口。
 
@@ -56,7 +56,7 @@ npm run pack:apps
 
 单独构建可运行 `npm run build -- univer` 或 `npm run build -- perspective`。
 测试和打包需要先构建；修改源码后应重新构建再验证。
-离线依赖准备和 SDK 设置见 [离线准备](offline-delivery.md)。
+依赖安装和 SDK 设置见[构建与交付](delivery.md)。
 
 ### 新增插件
 
@@ -75,7 +75,7 @@ MCP App 插件必须在包信息中注册 `mcpApp.contractVersion: 1`，实现�
 根 `README.md` 仅介绍项目定位、总体结构和文档入口；文档导航位于 `docs/README.md`。
 未实现方向的状态与取舍统一维护在 `docs/plans/README.md`，带核查日期的来源和选型分析放入 `docs/plans/research/`，不与已实现能力或开发规范混写。
 四类插件导航位于 `docs/plugins/README.md`，类型列表位于 `docs/plugins/<type>/README.md`，每个插件的详细说明统一维护在 `docs/plugins/<type>/<name>/README.md`。
-插件源码目录的 README 只保留简介和文档链接；`npm run pack:apps` 会将对应的详细说明复制为交付包根 README，离线使用时无需访问源码仓库。
+插件源码目录的 README 提供简介和文档链接。`npm run pack:apps` 将详细说明复制为交付包的根 README，安装者可以直接阅读。
 
 新增插件或更改行为时，同步更新插件列表、对应详细说明及受影响的开发指南。
 实现中的公开接口、支持范围与限制应在插件文档中说明，避免在多个入口重复维护。
@@ -84,7 +84,7 @@ MCP App 插件必须在包信息中注册 `mcpApp.contractVersion: 1`，实现�
 
 - [App 插件与 SDK 开发](app-plugin-development.md)：SDK 选择、源码声明、Native/Main/Browser、纯展示与接入验收；当前无实际示例。
 - [桌面伴随插件的独立构建](desktop-companion-builds.md)：独立协议的发现、工具准备、构建与打包；当前尚无此类插件。
-- [架构与隔离边界](architecture.md)：MCP Apps、数据存储、并发与离线资源。
+- [架构与隔离边界](architecture.md)涵盖 MCP Apps、数据存储、并发和运行资源。
 - [MCP App 开发与宿主接入](mcp-app-development.md)：界面协议、身份与来源、入口元数据、稳定回执和可选恢复。
 - [MCP App 接入 checklist](mcp-app-checklist.md)：区分必需项、按需项和真实宿主验收。
 - [MCP App 能力审查与接口约定](app-capabilities.md)：Univer 与 Perspective 的能力补齐、当前内容查询、修改确认及发送前准备。

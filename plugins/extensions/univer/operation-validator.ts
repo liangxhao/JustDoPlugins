@@ -1,13 +1,13 @@
 import { Worker } from 'node:worker_threads';
 import { join } from 'node:path';
-import type { SpreadsheetInspect, SpreadsheetOperation } from './operations';
+import type { SpreadsheetInspect } from './operation-contracts';
 import type { IWorkbookData } from '@univerjs/core';
 import type { readRangeSchema } from '../../../shared/spreadsheet';
 
 export function createSpreadsheetOperationValidator(directory: string) {
   type Job = {
-    id: number; task: 'preview' | 'inspect' | 'read'; data: Record<string, unknown>;
-    operation?: SpreadsheetOperation; options?: SpreadsheetInspect | ReturnType<typeof readRangeSchema.parse>;
+    id: number; task: 'preview' | 'preflight' | 'inspect' | 'read'; data: Record<string, unknown>;
+    operation?: unknown; options?: SpreadsheetInspect | ReturnType<typeof readRangeSchema.parse>;
     resolve(value: unknown): void; reject(error: Error): void;
     signal?: AbortSignal; abort?: () => void; timer?: ReturnType<typeof setTimeout>;
   };
@@ -72,8 +72,10 @@ export function createSpreadsheetOperationValidator(directory: string) {
     });
   }
   return {
-    preview: (data: Record<string, unknown>, operation: SpreadsheetOperation, signal?: AbortSignal): Promise<{ workbook: IWorkbookData; operation: SpreadsheetOperation }> =>
+    preview: (data: Record<string, unknown>, operation: unknown, signal?: AbortSignal): Promise<{ workbook: IWorkbookData }> =>
       enqueue({ task: 'preview', data, operation }, signal),
+    preflight: (data: Record<string, unknown>, operation: unknown, signal?: AbortSignal): Promise<void> =>
+      enqueue({ task: 'preflight', data, operation }, signal),
     inspect: (data: Record<string, unknown>, options: SpreadsheetInspect, signal?: AbortSignal): Promise<Record<string, unknown>> =>
       enqueue({ task: 'inspect', data, options }, signal),
     readRange: (data: Record<string, unknown>, options: ReturnType<typeof readRangeSchema.parse>, signal?: AbortSignal): Promise<Record<string, unknown>> =>

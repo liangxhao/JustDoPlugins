@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { analysisTypesSchema, analysisConfigSchema } from '../../../shared/analysis';
 import { MAX_COLUMNS, MAX_DOCUMENT_BYTES, MAX_ROWS, validateData } from '../../../shared/contracts';
 import { csvRecords } from '../../../shared/csv';
+import { bytesFromBinaryString } from '../../../shared/file-contracts';
 import { analysisWorkspaceSchema } from './workspace';
 import { inspectArrowInput } from './arrow-input';
 import { graphAnalysisInput } from './graph-input';
@@ -17,6 +18,8 @@ export const analysisInputSchema = z.object({
 }).strict();
 export type AnalysisInput = z.infer<typeof analysisInputSchema>;
 const analysisDocumentFields = new Set(['rows', 'schema', 'config', 'workspace']);
+
+export class NonTabularJson extends Error {}
 
 /** Complete documents stay within the same byte budget as file imports. */
 export function serializeAnalysisDocument(data: Record<string, unknown>): string {
@@ -38,26 +41,22 @@ export type AnalysisTableFactory = (
   options?: { list_flatten?: 'stringify' },
 ) => Promise<InputTable>;
 
-export function base64FromBytes(bytes: Uint8Array): string {
-  let value = '';
-  for (let offset = 0; offset < bytes.length; offset += 8192)
-    value += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-  return btoa(value);
-}
-
 export function bytesFromBase64(value: string): Uint8Array {
   if (!value.length || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     throw new Error('Input blob must be valid base64.');
-  const bytes = Uint8Array.from(atob(value), char => char.charCodeAt(0));
-  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Error('Analysis input exceeds 2 MiB.');
+  const bytes = bytesFromBinaryString(atob(value));
+  if (bytes.byteLength > MAX_DOCUMENT_BYTES)
+    throw new Error(`Analysis input exceeds ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB.`);
   return bytes;
 }
 
 function columnRecords(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new Error('Column input must be an object of equally sized arrays.');
+    throw new NonTabularJson('Column input must be an object of equally sized arrays.');
   const entries = Object.entries(value);
-  if (!entries.length || entries.length > MAX_COLUMNS || entries.some(([, values]) => !Array.isArray(values)))
+  if (!entries.length || entries.some(([, values]) => !Array.isArray(values)))
+    throw new NonTabularJson('Column input requires 1 to 100 array columns.');
+  if (entries.length > MAX_COLUMNS)
     throw new Error('Column input requires 1 to 100 array columns.');
   const length = (entries[0][1] as unknown[]).length;
   if (length > MAX_ROWS || entries.some(([, values]) => (values as unknown[]).length !== length))
@@ -96,7 +95,8 @@ export async function parseAnalysisInput(
       for (let offset = 0; offset < size; offset += 64) {
         const page = await view.to_json({ start_row: offset, end_row: Math.min(size, offset + 64) });
         jsonBytes += new TextEncoder().encode(JSON.stringify(page)).byteLength;
-        if (jsonBytes > MAX_DOCUMENT_BYTES) throw new Error('Decoded Arrow records exceed 2 MiB.');
+        if (jsonBytes > MAX_DOCUMENT_BYTES)
+          throw new Error(`Decoded Arrow records exceed ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB.`);
         rows.push(...page);
       }
       // JSON numbers cannot carry arbitrary Arrow int64 values losslessly.
@@ -111,7 +111,7 @@ export async function parseAnalysisInput(
   } else {
     const text = input.text ?? new TextDecoder('utf-8', { fatal: true }).decode(bytesFromBase64(input.blob!));
     if (new TextEncoder().encode(text).byteLength > MAX_DOCUMENT_BYTES)
-      throw new Error('Analysis input exceeds 2 MiB.');
+      throw new Error(`Analysis input exceeds ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB.`);
     const source = text.replace(/^\uFEFF/, '');
     if (input.format === 'ndjson') {
       const lines = source.split(/\r\n|\n|\r/).map((text, index) => ({ text, index })).filter(line => line.text.trim());
@@ -125,7 +125,11 @@ export async function parseAnalysisInput(
     else {
       const value: unknown = JSON.parse(source);
       if (input.format === 'columns') data = { rows: columnRecords(value) };
-      else if (Array.isArray(value)) data = { rows: value };
+      else if (Array.isArray(value)) {
+        if (value.length && !value.some(item => item && typeof item === 'object' && !Array.isArray(item)))
+          throw new NonTabularJson('JSON records must be objects.');
+        data = { rows: value };
+      }
       else if (value && typeof value === 'object' && Object.hasOwn(value, 'rows') &&
         Object.keys(value).every(key => analysisDocumentFields.has(key)))
         data = value as Record<string, unknown>;

@@ -74,6 +74,18 @@ body > header button[data-action='rename'] {
   min-height: 0;
   min-width: 0;
 }
+.file-open-error {
+  flex: none;
+  margin: 6px 10px;
+  padding: 6px 8px;
+  border: 1px solid #d64b55;
+  border-radius: 5px;
+  max-height: 35vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.file-open-error > span { display: block; }
 input.title {
   min-width: 80px;
   flex: 1;
@@ -227,6 +239,12 @@ body > header svg {
   font-size: 11px;
 }
 .file-preview-notice[hidden] { display: none; }
+.file-preview-notice p {
+  min-width: 0;
+  max-height: 35vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .file-preview[data-preview-appearance='warning'] {
   --preview-hint-color: #86520d;
 }

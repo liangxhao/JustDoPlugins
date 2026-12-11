@@ -1,12 +1,12 @@
 # 安装与使用
 
-本文介绍 extensions 类别中扩展共用的安装流程，以及表格和分析文档的操作边界。插件特有的功能、格式、工具和容量限制见[Extensions 列表](../plugins/extensions/README.md)中的详细文档。其他类型见[插件分类与列表](../plugins/README.md)。
+安装 Univer 后可编辑工作簿，安装 Perspective 后可将数据整理成透视表和联动图表。两款插件使用同一套扩展安装流程。各自支持的文件格式和工具见[原生扩展列表](../plugins/extensions/README.md)。
 
 ## 安装准备
 
 使用支持相应原生扩展、MCP 服务和 MCP Apps 能力的 OpenClaw 环境。公开 SDK 与运行接口需匹配各插件所选能力，当前验证版本及兼容约束见[开发指南](../development/README.md)和各插件详细说明。
 
-从交付方取得单个插件的完整目录或 `.tgz`，不要导入整个开发仓库或只有源码的目录。自行生成交付包时，先按[离线构建与交付](../development/offline-delivery.md)完成准备和验证。
+导入时选择对应插件的完整交付目录或 `.tgz`。自行打包时，按[构建与交付](../development/delivery.md)生成并验证安装包。
 
 ## 导入与启用
 
@@ -21,12 +21,11 @@
 
 ## 打开与保存
 
-Univer 与 Perspective 提供本地文档库，可导入文件、重新打开文档，也提供供模型调用的数据创建工具。Univer 首页还可新建空白工作簿。下述文档保存和当前实例准备流程适用于这两个扩展。
+1. 从首页导入文件或选择已有文档，也可以让模型根据你提供的数据创建并打开文档。Univer 的编辑器工具栏提供新建空白工作簿。
+2. 编辑库里的文档时，点击“保存”更新当前版本。用“导出”将可下载文件写入你选择的位置。
+3. 直接打开工作区文件时，Univer 的“保存”可将支持的改动写回获授权的源文件。Perspective 的“保存副本”将源数据和当前分析配置存入文档库。Univer 的文件预览也支持保存副本。
 
-普通文档的修改需主动点击“保存”，导出操作则通过宿主文件保存接口写入用户选择的位置。Univer 直接打开工作区文件时，“保存”写回该源文件，具体备份和冲突规则以 Univer 文档为准。
-Perspective 可直接探索宿主授权的 CSV/TSV/JSON 文件，并用“保存副本”保存数据和当前分析配置；该操作创建本地文档，不修改原文件。Univer 文件预览也提供保存文档副本。
-
-支持相关约定的宿主可在发送前调用 App 的准备工具，提交当前输入并等待内容同步；当前实例读取和修改接口包含未保存内容，成功修改仍需主动保存。已保存文档的读取接口只返回文档库状态。
+如果宿主支持发送前准备，可提交当前输入并同步编辑器内容。让模型继续当前编辑时，使用编辑器的读取和修改工具。查阅已保存版本时，从文档库定位。编辑完成后主动保存。
 
 本地文档跨会话保留，不是当前对话的消息列表。旧版本保存会被拒绝；遇到冲突，先复制或导出未保存内容，再重新读取。当前不自动合并或后台自动保存。
 
@@ -48,12 +47,16 @@ Perspective 可直接探索宿主授权的 CSV/TSV/JSON 文件，并用“保存
 
 ## 开发时单独调试 MCP
 
-从仓库根目录构建后，可在终端启动单个服务：
+构建后，从仓库根目录为单个服务指定独立的绝对数据目录。以下是 PowerShell 示例。
 
-```sh
+```powershell
+$env:MCP_APP_DATA_DIR = Join-Path ([System.IO.Path]::GetTempPath()) ('univer-debug-' + [guid]::NewGuid())
 node plugins/extensions/univer/dist/server.cjs
+
+# 在另一个终端启动 Perspective
+$env:MCP_APP_DATA_DIR = Join-Path ([System.IO.Path]::GetTempPath()) ('perspective-debug-' + [guid]::NewGuid())
 node plugins/extensions/perspective/dist/server.cjs
 ```
 
-以上是各服务独立的启动命令，按需单独运行。手动配置 stdio 客户端时，将对应入口解析为本地实际路径后填入参数。
+手动配置 stdio 客户端时，将对应入口解析为本地实际路径后填入参数，并在进程环境中提供 `MCP_APP_DATA_DIR`。
 独立 stdio 调试没有加载原生扩展的额外文件接口；完整接入与验证要求见[开发指南](../development/README.md)。

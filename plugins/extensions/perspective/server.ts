@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
 import {
-  type AppDocument,
   boundedQueryResult,
+  MAX_DOCUMENT_BYTES,
   rowsSchema,
   titleSchema,
   validateData,
@@ -27,19 +27,6 @@ import {
 
 const validator = createAnalysisValidator(__dirname);
 
-function fitsViewSnapshot(document: AppDocument, reference: Omit<AppDocument, 'data'>) {
-  if (Buffer.byteLength(JSON.stringify(document)) > 6 * 1024) return false;
-  // Reserve room for the host envelope and a model-facing formatted copy of the structured result.
-  const projected = {
-    content: [
-      { type: 'text', text: `structuredContent:\n${JSON.stringify(document, null, 2)}` },
-      { type: 'text', text: JSON.stringify(reference) },
-    ],
-    details: { structuredContent: document },
-  };
-  return Buffer.byteLength(JSON.stringify(projected)) <= 24 * 1024;
-}
-
 startServer(
   'perspective',
   'Perspective',
@@ -48,7 +35,7 @@ startServer(
     {
       name: 'preview_file',
       description:
-        'Open a host-authorized CSV, TSV, JSON, NDJSON or Arrow file. Explore tabular data or preview the JSON source. Source files are read-only. Save a copy to retain the analysis in the document library.',
+        'Open a host-authorized CSV, TSV, JSON, NDJSON or Arrow file for read-only analysis or JSON source preview. Use Save a copy to keep the analysis in the document library.',
       schema: z.object({
         file: z
           .object({
@@ -69,7 +56,7 @@ startServer(
     {
       name: 'analyze_data',
       description:
-        'Create and open an interactive analysis from the supplied records. Users can group, filter, pivot, chart and export results. Pass records with consistent column types. Maximum 5000 rows and 100 columns.',
+        'Create an interactive analysis from a nonempty array of records with consistent types per column. Supply a title and optional column types or initial views. Returns a saved document reference for opening the analysis. Use up to 5000 rows and 100 columns.',
       schema: z.object({
         title: titleSchema,
         rows: rowsSchema.min(1),
@@ -78,7 +65,7 @@ startServer(
         workspace: analysisWorkspaceSchema.optional(),
       }),
       view: true,
-      includeViewDocument: fitsViewSnapshot,
+      includeViewDocument: true,
       run: (input, store, { signal }) =>
         store.create(
           String(input.title),
@@ -90,7 +77,7 @@ startServer(
     {
       name: 'import_analysis',
       description:
-        'Import JSON records, analysis documents or graphs with nodes and edges, NDJSON, column arrays, CSV/TSV text or a base64 Arrow IPC blob as an interactive analysis. Text and binary input are limited to 2 MiB; normalized data to 5000 rows and 100 columns. Explicit types preserve integers and dates; strings such as "001" stay strings.',
+        `Import a CSV, TSV, NDJSON, JSON or Arrow IPC payload. Supply a title, the format and either text or a base64 blob. Use a blob for Arrow. JSON supports records, column arrays, graphs and analysis documents. Returns a saved analysis reference. Input and normalized documents each have a ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB limit, with up to 5000 rows and 100 columns.`,
       schema: analysisInputSchema.extend({ title: titleSchema }),
       view: true,
       run: async (input, store, { signal }) => {
@@ -103,7 +90,7 @@ startServer(
     {
       name: 'list_visualizations',
       description:
-        'List the available table and chart views and their ordered column, group and split roles. initialCount is the renderer’s initial selection count.',
+        'Choose a table or chart by listing available views. The result includes the category, ordered column roles, initial selection count, and grouping and splitting roles for each view.',
       schema: z.object({}),
       readOnly: true,
       run: (_input, _store, { signal }) => validator.visualizations(signal),
@@ -111,7 +98,7 @@ startServer(
     {
       name: 'inspect_analysis',
       description:
-        'Inspect style controls or version-matched local help for expressions, windows and configuration. Provide exactly one saved id or unsaved data object; no document is created. Every panel is preflighted with the real local engine. Optionally select a panel, target plugin or styled column.',
+        'Preflight all panels and inspect available style controls or reference material for expressions, windows and configuration. Provide a saved id or a draft data object. Optionally select a panel, chart or column. Returns reference details without saving.',
       schema: analysisInspectSchema.extend({
         id: z.string().uuid().optional(),
         data: z.record(z.string(), z.unknown()).optional(),
@@ -128,7 +115,7 @@ startServer(
     {
       name: 'query_analysis',
       description:
-        'Read a page of actual filtered, grouped, pivoted or computed results from a saved analysis, optionally selecting a workspace panel. Result is limited to 100 rows, 20 columns and 256 KiB.',
+        'Query a saved analysis by id and optionally select a panel. Returns the rows produced by that panel’s filters, grouping, pivots and calculations, with totals and pagination flags. Request up to 100 rows and 20 columns within 256 KiB.',
       schema: queryWindowSchema.extend({ id: z.string().uuid() }),
       readOnly: true,
       run: async (input, store, { signal }) => {
@@ -141,7 +128,7 @@ startServer(
     {
       name: 'replace_data',
       description:
-        'Replace the source records of an existing analysis using its exact current revision. The saved view configuration is preserved.',
+        'Replace the source records of a saved analysis. Supply the document id, its latest revision and the new records. Keep the saved views or supply an updated view configuration if the columns change. Returns the updated document reference.',
       schema: z.object({
         id: z.string().uuid(),
         expectedRevision: z.number().int().positive(),
@@ -183,7 +170,7 @@ startServer(
     {
       name: 'read_analysis',
       description:
-          'Read the saved analysis schema, workspace configuration and a page of source records. For saved filtered/aggregated results use query_analysis; for unsaved live results use the AppBridge analysis_query tool.',
+        'Read saved source records and column types by document id. Set an offset and page size, or omit configuration with includeConfig=false to fit larger pages. Use query_analysis for the saved panel’s calculated results or AppBridge analysis_query for the current view.',
       schema: z.object({
         id: z.string().uuid(),
         offset: z.number().int().min(0).max(5000).default(0),
@@ -215,7 +202,7 @@ startServer(
     {
       name: 'configure_analysis',
       description:
-        'Patch a saved analysis configuration (group_by, split_by, columns, filter, sort, aggregates, expressions or chart plugin) using its exact revision. Omitted keys are preserved; arrays replace the corresponding setting.',
+        'Change grouping, filters, calculations, chart or other settings for one saved panel. Supply the document id, its latest revision and the configuration patch. Omit panelId to use the active panel. Arrays replace settings and omitted keys stay unchanged. Returns the updated document reference.',
       schema: z.object({
         id: z.string().uuid(),
         expectedRevision: z.number().int().positive(),
@@ -238,7 +225,7 @@ startServer(
     {
       name: 'configure_workspace',
       description:
-        'Patch a local multi-panel analysis workspace using its exact current revision. Up to 8 panels share one source table. A supplied panels object replaces all panels; layout and masters must reference those IDs. The active panel supplies the legacy config mirror.',
+        'Update the layout, linked views, active panel or shared settings of a saved workspace. Supply its id, latest revision and workspace patch. A supplied panels map replaces the full set of up to 8 panels. Use panel ids in layout and masters. Returns the updated document reference.',
       schema: z.object({
         id: z.string().uuid(),
         expectedRevision: z.number().int().positive(),
@@ -255,7 +242,7 @@ startServer(
     {
       name: 'append_data',
       description:
-        'Append records to a saved analysis at an exact revision, preserving its view configuration. Total capacity remains 5000 rows and 100 columns.',
+        'Add source records to a saved analysis using its document id and latest revision. Keeps the saved views and column types. Returns the updated document reference. The full analysis can contain up to 5000 rows and 100 columns.',
       schema: z.object({
         id: z.string().uuid(),
         expectedRevision: z.number().int().positive(),
@@ -278,7 +265,7 @@ startServer(
     },
   ],
   {
-    instructions: 'Perspective analyzes supplied data with pivot tables, filters, aggregations, and linked charts. Use analyze_data for records and import_analysis for supported file contents. Discover AppBridge tools for the current admitted editor and use an exact document ID and revision for saved documents. Source files are read-only and can be saved as analysis copies. Read the current state to verify the outcome of an uncertain write before any further mutation.',
+    instructions: 'Start from the user’s records with analyze_data or from supplied file contents with import_analysis. Use query_analysis to verify calculated results from a saved panel. For the current editor, discover the AppBridge tools on the authorized instance, then read its snapshot and query the relevant panel. Get the latest revision before changing a saved document. Keep authorized source files read-only and save an analysis copy to retain edits. If the outcome of a write is unknown, check the current state before attempting another change.',
     validateDocument: validator.validate,
     close: validator.close,
   },

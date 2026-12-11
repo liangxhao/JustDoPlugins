@@ -82,7 +82,7 @@ Mermaid 适合从文本生成算法流程、时序和模块关系图。[公开�
 
 运行时禁用自动扫描，只更新目标实例；使用固定安全配置、受限图种与资源，不加载 CDN，不执行文本里的点击回调或任意配置。布局规模、渲染错误与清理也需验证。宽泛开启 HTML 或点击行为会扩大资源和消息边界，不能因来源是模型就视为可信。
 
-不要看到 `tiny` 名称就直接替换。[固定 12.2.0 来源的 Tiny README](https://github.com/mermaid-js/mermaid/blob/%40mermaid-js/tiny%4012.2.0/packages/tiny/README.md)明确缺少 Mindmap、Architecture、KaTeX 和懒加载，并以 CDN 使用为主；该子包不作为默认 npm 集成方案。对本仓需要的图种先核对所选版本，再离线打包实际资源。
+选择组件时先核对版本和所需图种，再把实际运行资源随包交付。[Tiny 12.2.0 说明](https://github.com/mermaid-js/mermaid/blob/%40mermaid-js/tiny%4012.2.0/packages/tiny/README.md)记录了 Mindmap、Architecture、KaTeX 和懒加载的支持边界，因此当前选型按完整 npm 包评估。
 
 ## 公式与科学 3D：保留专业条件候选
 
@@ -108,6 +108,6 @@ JSXGraph 的 [COPYRIGHT](https://github.com/jsxgraph/jsxgraph/blob/main/COPYRIGH
 
 保留原有脑图、关系图及科研图路线，本轮增加两种独立任务的候选说明，不同时创建所有插件。优先按实际需求选择：视觉数据研究先验证图片标注；需要参数化实验规划时验证 React Flow；科研出图只对 Plotly 与 Vega-Lite 做同任务比较。只有图表引擎差异，不构成增加多个同类插件的理由。
 
-技术验证应记录固定组件版本、直接与传递资源、最终包大小、冷启动、内存和核心操作。结构化图验证节点参数、连线规则、撤销、重开与同实例修改；标注验证原图坐标、变换、导出与关闭；科研图验证统计口径、CSP、选区和离线导出。未知保存或修改不自动重放，切换与关闭后迟到结果不能进入新实例。
+技术验证记录固定组件版本、直接与传递资源、最终包大小、冷启动、内存和核心操作。结构化图验证节点参数、连线、撤销、重开与同实例修改。标注验证原图坐标、变换、导出与关闭。科研图验证统计口径、CSP、选区和导出结果。保存或修改结果不明时，先核对当前状态，避免迟到回包写入新实例。
 
-真正实现时仍按[MCP App 开发](../../development/mcp-app-development.md)、[接入 checklist](../../development/mcp-app-checklist.md)、[测试与验收](../../development/testing.md)及[离线交付](../../development/offline-delivery.md)执行。组件业务 API 不能代替原生会话和文件授权，不调用宿主私有接口，不读取真实用户数据作为测试。纯文档调研仅检查内容、相对链接与差异，不冒充运行验证通过。
+实现时按[MCP App 开发](../../development/mcp-app-development.md)、[接入清单](../../development/mcp-app-checklist.md)、[测试与验收](../../development/testing.md)和[构建与交付](../../development/delivery.md)执行。文件与会话权限由公开宿主接口提供，测试使用合成数据。调研记录以内容核查为准，运行验收在实现后完成。
