@@ -8,10 +8,9 @@ import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
 import { listenLoopback } from './loopback';
 
 const UI_MIME = 'text/html;profile=mcp-app';
-const INLINE_MAX_BYTES = 2 * 1024 * 1024;
-const COMMON_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
-const INLINE_CSP = `${COMMON_CSP}; script-src 'unsafe-inline'; worker-src 'none'`;
-const LOOPBACK_CSP = `${COMMON_CSP}; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:`;
+const LOOPBACK_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
+  "connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; " +
+  "script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:";
 
 function readVerifiedAppHtml(directory: string) {
   const html = readFileSync(join(directory, 'app.html'));
@@ -84,26 +83,10 @@ async function serveEditor(html: Uint8Array) {
   };
 }
 
-/** A single MCP resource contract for bundled inline pages and WASM editors. */
-export async function createAppUiResource(
-  directory: string,
-  uri: string,
-  mode: 'inline' | 'loopback' = 'loopback',
-) {
-  const html = readVerifiedAppHtml(directory);
-  const editor = mode === 'loopback' ? await serveEditor(html) : undefined;
-  let text = editor?.wrapper;
-  if (mode === 'inline') {
-    // Apply the app's existing restrictive policy before any bundled assets,
-    // in addition to the policy imposed by the host's native proxy.
-    const source = new TextDecoder('utf-8', { fatal: true }).decode(html);
-    const head = '<head><meta charset="utf-8">';
-    if (!source.startsWith(`<!doctype html><html>${head}`))
-      throw new Error('Invalid inline application HTML.');
-    text = source.replace(head, `${head}<meta http-equiv="Content-Security-Policy" content="${INLINE_CSP}">`);
-    if (Buffer.byteLength(text) > INLINE_MAX_BYTES)
-      throw new Error('Inline application HTML exceeds the MCP App limit.');
-  }
+/** Serve the verified editor through a loopback-backed MCP resource. */
+export async function createAppUiResource(directory: string, uri: string) {
+  const editor = await serveEditor(readVerifiedAppHtml(directory));
+  let text: string | undefined = editor.wrapper;
   let closed: Promise<void> | undefined;
   const descriptor = { uri, mimeType: UI_MIME };
   return {
@@ -115,7 +98,7 @@ export async function createAppUiResource(
           ...descriptor,
           text,
           _meta: { ui: {
-            csp: { connectDomains: [], resourceDomains: [], frameDomains: editor ? [editor.origin] : [] },
+            csp: { connectDomains: [], resourceDomains: [], frameDomains: [editor.origin] },
             prefersBorder: true,
           } },
         }],
@@ -123,7 +106,7 @@ export async function createAppUiResource(
     },
     close() {
       text = undefined;
-      return closed ??= editor?.close() ?? Promise.resolve();
+      return closed ??= editor.close();
     },
   };
 }

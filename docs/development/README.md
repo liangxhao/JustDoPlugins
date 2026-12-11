@@ -1,11 +1,5 @@
 # 开发指南
 
-总体方案：[个人领域知识库扩展设计](knowledge-wiki-design.md)，涵盖资料积累、主题Wiki、知识查询、图谱与多Agent实施边界；当前实现能力见[插件详细说明](../plugins/extensions/knowledge-wiki/README.md)。
-
-配套设计：[知识组织、查询与跨插件协作](knowledge-wiki-scenarios.md)，明确知识组织、查询证据与下游独立插件的协作边界。
-
-对标与验收：[Knowledge Wiki 业界对标](knowledge-wiki-benchmark.md)，保存活跃上游的来源、能力差距与验证要求。
-
 本仓库按 `extensions`、`skills`、`mcp-servers`、`hooks` 四类管理 OpenClaw 插件，使用 npm workspaces 统一管理需要 npm 包的插件依赖。以下路径以仓库根目录为基准，所有命令从根目录执行。
 
 ## 环境准备
@@ -14,7 +8,7 @@
 
 - Node 24.16.0 及以上的 24.x 版本，版本选择见根目录的 `.nvmrc`。
 - 依赖版本由根目录 `package-lock.json` 锁定，使用 `npm ci` 安装。
-- 类型检查需要匹配各插件所选能力的 OpenClaw 公开 SDK 声明；包含 Knowledge Wiki 原生工具 v2 上下文的当前全仓验证使用 2026.10.7，具体兼容约束见各插件说明。默认使用 `node_modules/openclaw/dist/plugin-sdk`，也可通过 `OPENCLAW_SDK_ROOT` 指向实际的 `dist/plugin-sdk` 目录。
+- 类型检查需要匹配各插件所选能力的 OpenClaw 公开 SDK 声明，具体兼容约束见各插件说明。默认使用 `node_modules/openclaw/dist/plugin-sdk`，也可通过 `OPENCLAW_SDK_ROOT` 指向实际的 `dist/plugin-sdk` 目录。
 - SDK 不随本仓库依赖自动安装，只用于开发类型检查，不复制到插件交付包。
 - 浏览器验证使用已安装的 Chrome，不在测试启动时下载浏览器。
 
@@ -29,8 +23,7 @@ openclaw-plugins/
 ├── plugins/                 # 按独立安装与交付类型分类
 │   ├── extensions/          # OpenClaw 原生扩展
 │   │   ├── univer/          # 表格编辑、文件预览与写回
-│   │   ├── perspective/     # 数据透视与图表
-│   │   └── knowledge-wiki/  # 资料、整理批次、知识版本与关系图
+│   │   └── perspective/     # 数据透视与图表
 │   ├── skills/              # 独立技能，当前暂无实现
 │   ├── mcp-servers/         # 独立 MCP 服务，当前暂无实现
 │   └── hooks/               # 独立事件钩子，当前暂无实现
@@ -61,7 +54,7 @@ npm run test:ui
 npm run pack:apps
 ```
 
-单独构建可运行 `npm run build -- univer`、`npm run build -- perspective` 或 `npm run build -- knowledge-wiki`。
+单独构建可运行 `npm run build -- univer` 或 `npm run build -- perspective`。
 测试和打包需要先构建；修改源码后应重新构建再验证。
 离线依赖准备和 SDK 设置见 [离线准备](offline-delivery.md)。
 

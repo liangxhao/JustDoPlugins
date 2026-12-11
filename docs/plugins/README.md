@@ -4,7 +4,7 @@
 
 | 类型 | 范围 | 源码（相对仓库根目录） | 当前实现 |
 | ---- | ---- | ---------------------- | -------- |
-| [extensions](extensions/README.md) | OpenClaw 原生扩展，可附带 MCP 服务、MCP App、Skill 或 Hook | `plugins/extensions/<name>/` | Univer、Perspective、Knowledge Wiki |
+| [extensions](extensions/README.md) | OpenClaw 原生扩展，可附带 MCP 服务、MCP App、Skill 或 Hook | `plugins/extensions/<name>/` | Univer、Perspective |
 | [skills](skills/README.md) | 独立分发的技能说明及配套资源 | `plugins/skills/<name>/` | 暂无 |
 | [mcp-servers](mcp-servers/README.md) | 独立配置与运行的 MCP 服务 | `plugins/mcp-servers/<name>/` | 暂无 |
 | [hooks](hooks/README.md) | 独立分发的事件钩子 | `plugins/hooks/<name>/` | 暂无 |

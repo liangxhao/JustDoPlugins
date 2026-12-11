@@ -14,15 +14,8 @@
 | [扩展安装与使用](guides/install-and-use.md) | 扩展的安装、启停、打开应用与本地文档 |
 | [Univer](plugins/extensions/univer/README.md) | 表格编辑、文件预览、源文件保存、MCP 工具与限制 |
 | [Perspective](plugins/extensions/perspective/README.md) | 数据导入、分析视图、MCP 工具与限制 |
-| [Knowledge Wiki](plugins/extensions/knowledge-wiki/README.md) | 资料归档、可审核研究图谱、固定整理批次、知识版本与引用检索 |
 
 ## 开发与交付
-
-总体设计：[个人领域知识库扩展方案](development/knowledge-wiki-design.md)；当前实现能力与限制以插件详细说明为准。
-
-场景补充：[知识组织、查询与跨插件协作](development/knowledge-wiki-scenarios.md)，明确Wiki核心流程、证据包和下游职责。
-
-对标记录：[Knowledge Wiki 业界对标与验收](development/knowledge-wiki-benchmark.md)，列出核验来源、实际差距、实现目标与验证边界。
 
 | 文档                                                         | 内容                                                 |
 | ------------------------------------------------------------ | ---------------------------------------------------- |

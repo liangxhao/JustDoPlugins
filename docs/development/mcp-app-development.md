@@ -2,7 +2,7 @@
 
 本指南用于开发需要交互界面的 OpenClaw 扩展，重点是让界面在宿主中正确显示，并保留可信的应用身份、会话归属和打开来源。普通工具、Hook 或 Skill 插件无需实现 MCP App。
 
-开发环境沿用[开发指南](README.md)，使用匹配所选能力的 OpenClaw 公开 SDK；包含 Knowledge Wiki 原生工具 v2 上下文的当前全仓验证使用 2026.10.7，具体兼容约束见各插件说明。MCP Apps SDK 版本由根目录 `package.json` 和锁文件确定。完成实现后使用[接入 checklist](mcp-app-checklist.md)逐项验收。
+开发环境沿用[开发指南](README.md)，使用匹配所选能力的 OpenClaw 公开 SDK，具体兼容约束见各插件说明。MCP Apps SDK 版本由根目录 `package.json` 和锁文件确定。完成实现后使用[接入 checklist](mcp-app-checklist.md)逐项验收。
 
 ## 1 先确定需要的能力
 
@@ -19,7 +19,7 @@
 | 继续修改当前内容     | 按需             | 读写确切实例时校验对象身份、权限和内容代次                     |
 | 持久保存与重启恢复   | 按需             | 定义存储、冲突和恢复范围，不重放原业务调用                     |
 
-`_meta.ui`、标准 App 初始化和 AppBridge 属于 MCP Apps 接入。`_meta['openai/ui'].entrypoints` 是本指南使用的 OpenClaw 入口扩展。额外文件写回、原件预览或内容关联适配需明确协议与支持版本，不能视为所有 MCP 客户端都会提供的能力。本指南只描述插件需要声明、处理和验证的部分。
+`_meta.ui`、标准 App 初始化和 AppBridge 属于 MCP Apps 接入。`_meta['openai/ui'].entrypoints` 是本指南使用的 OpenClaw 入口扩展。额外文件写回或内容关联适配需明确协议与支持版本，不能视为所有 MCP 客户端都会提供的能力。本指南只描述插件需要声明、处理和验证的部分。
 
 仅需显示一段交互结果的插件，不必同时建设文档库、连续编辑、文件写回或历史版本系统。手动入口也可以是唯一的业务使用入口；其界面协议仍与聊天工具结果相同。
 
@@ -241,10 +241,6 @@ const icons = [
 ```
 
 此对象放入工具的 `_meta`，工具 schema 接受原生传入的 `file` 对象。原生文件入口传递文件名及视图绑定的 `openclaw-file://` 资源，由 App 通过标准桥读取，不能让 MCP 进程按任意路径打开本机文件。插件仅处理声明支持的文件类型与合法资源。
-
-插件还可按需请求宿主打开自身归档的原件。宿主通过 `experimental['ui/preview-resource'] = { version: 1 }` 公告能力。App 发送同名请求，参数为 `{ name, mimeType, sha256, resources: [{ uri, byteLength }] }`，按原始字节顺序提供最多四个 MCP 资源；单段最多 8 MiB，总计最多 32 MiB。宿主通过当前 App 视图读取资源，核对 URI、MIME、每段长度和完整哈希后用现有文件查看器打开。插件提供安全的文件名和资源引用，不提供本机路径，不将原件传入模型上下文。用户离开资料、切换归档版本或关闭 App 时取消尚未完成的请求。宿主未公告能力时，App 保持原有阅读功能。
-
-本机扩展保存可编辑原件时，可使用宿主公告的 `experimental['ui/open-managed-file'] = { version: 1 }`。用户打开文件后，App 请求 `ui/open-managed-file`，只提供 `{path}`，路径格式为 `files/<uuid>/<文件名>`，相对于该扩展的宿主管理数据目录。宿主通过当前原生服务确认归属，并用正常文件入口显示。编辑和保存由对应查看器处理，文件也可由其它本机软件修改。
 
 需要更大的快照或源文件写回时，可实现宿主支持的 `mcp-app-files.open.<serverName>` 和 `mcp-app-files.resource.<serverName>` 约定。它们是额外适配，不是所有 MCP App 的必需项。文件大小、格式、路径边界、视图权限、ETag 冲突、备份和写入回执由插件负责；源文件写回不等于通过保存对话框导出。
 

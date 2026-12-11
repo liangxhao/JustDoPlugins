@@ -69,16 +69,6 @@ node tests/perspective-gallery.mjs
 `tests/ui-state.test.mjs` 使用真实共享界面逻辑，覆盖保存期间已提交或尚未提交的输入、画布锁定、通知忙状态交接和导航等待。服务测试从复制到临时目录的独立产物运行，验证真实引擎拒绝无效表达式/筛选/聚合、失败后继续处理合法请求、校验后并发 revision 冲突，以及长文本分页的 UTF-8 上限和配置省略。
 服务回归还覆盖取消创建/保存不落库、有效与无效图表样式、显式列类型及全空数值列。真实分析界面通过与 Datagrid 相同的公开表更新接口验证数据编辑标脏、源数据保存、全空列类型保持和重新打开，使用实际插件规范校验样式。
 
-Knowledge Wiki 的存储、提取器、stdio 服务、混合资料完整流程和真实 AppBridge 测试位于 `tests/knowledge-wiki-*.test.mjs`，均纳入 `npm test`。原生导入与 host-binding 回归需要匹配的公开 SDK 运行文件，默认查找 `node_modules/openclaw/dist/plugin-sdk`，外置时设置 `OPENCLAW_SDK_ROOT`。host-binding 使用最终原生入口、真实 SDK 会话/文件/配置 API 与 stdio，调用 authority 和 Agent 候选仍为合成，不能代替真实 Gateway 授权签发验收。专门排查界面时运行 `node --test tests/knowledge-wiki-ui.test.mjs`；现有 `npm run test:ui` 的工作簿场景不自动替代知识库行为验证。回归覆盖固定批次、无变化回执、中文短词、不可变原件、旧提取引用、候选正文/关系审核、CAS、迟到回包、消息接纳/拒绝/未知和未知写入查证。
-
-研究图谱的真实宿主验收使用两组内容和出处预先核定的合成论文，每组两篇。第一组有一项可比结果，第二组方法不同且缺少直接可比证据。分别记录归档、证据获取、首份可审核草稿、应用和打开本次图谱所用工具次数，检查无效调用、未知回执恢复和中断后续写。逐条核对方法、发现、局限与对应物理页摘录，并检查跨论文比较的条件。加入一次部分提取和一次同名冲突，核对提示与可恢复性。用证据准确性和关系的具体解释评估内容质量。
-
-`tests/knowledge-wiki-research-budget.test.mjs` 使用真实 stdio 服务比较同一组合成资料的两条路径，包括逐词读取长窗口再提交摘录，以及批量读取短片段并提交片段标识。测试核对落库图谱的实际摘录与定位一致，并记录调用次数、实参、文本副本及序列化 MCP 结果的 UTF-8 字节数。另检查无匹配来源、跨研究错用引用和仅回执查询。字节数用于定位上下文负担。模型实际词元量需要在匹配宿主中以其模型调用统计核验。
-
-最终交付包可通过 `KNOWLEDGE_WIKI_PACKAGE_DIR` 指向其独立根目录，运行知识库 flow 与 package UI smoke 验证；测试复制或从该目录启动运行文件，使用独立工作目录、空缓存及状态目录。服务端网络探针拒绝公网连接，浏览器拦截公网请求。真实宿主授权和调度接入仍需另外验收。
-
-0.3 另有离线 PDF、知识维护与界面回归：真实 PDF 物理页/Unicode/空白/损坏/密码、输出/取消/并发/20秒截止、包外可选依赖阻断；用途与规则 CAS/旧批次快照、入出关系、全库结构检查、超大诊断回执恢复和引用分段；图谱缩放/聚焦/键盘/触屏/reduced-motion，以及切换知识库后的请求前校验和旧回包失效。stdio 回归也接受 `KNOWLEDGE_WIKI_PACKAGE_DIR`，可从最终包验证 PDF 与维护工具，不能用纯存储 mock 替代。
-
 App 注册和发现统一位于 `scripts/apps.mjs`，仅扫描 `plugins/extensions/`。新增 `plugins/extensions/<name>/app.ts` 却没有注册 `mcpApp.contractVersion: 1`，或注册后缺少入口，检查直接失败；普通扩展不加入此列表。`tests/app-registration.test.mjs` 同时验证 skills、mcp-servers、hooks 不进入扩展 App 流程。测试从每个真实 MCP 服务列出并读取全部 App UI 资源，不维护另一份 App 名单。
 
 `tests/app-contract-checks.mjs` 的同一组断言同时用于构建界面和四个故意不合规的 App，验证漏声明、只声明不处理、撤回不恢复及压缩画布都会被拒绝。通用检查证明实际能力声明、工具栏几何、按钮可访问、原 DOM 和未提交标题保留，以及布局通知不调用业务工具；编辑器内部撤销、选区、筛选和原生授权仍需专用测试与集成验收。

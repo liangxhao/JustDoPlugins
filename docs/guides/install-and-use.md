@@ -1,6 +1,6 @@
 # 安装与使用
 
-本文介绍 extensions 类别中扩展共用的安装流程，以及表格、分析文档和知识库的操作边界。插件特有的功能、格式、工具和容量限制见[Extensions 列表](../plugins/extensions/README.md)中的详细文档。其他类型见[插件分类与列表](../plugins/README.md)。
+本文介绍 extensions 类别中扩展共用的安装流程，以及表格和分析文档的操作边界。插件特有的功能、格式、工具和容量限制见[Extensions 列表](../plugins/extensions/README.md)中的详细文档。其他类型见[插件分类与列表](../plugins/README.md)。
 
 ## 安装准备
 
@@ -14,7 +14,7 @@
 2. 导入完成后，按宿主支持的流程启用父扩展。
 3. 确认扩展声明的 MCP 服务已发现，再从应用入口或模型创建工具打开。
 
-可导入生成的 `dist/plugins/extensions/univer/`、`dist/plugins/extensions/perspective/`、`dist/plugins/extensions/knowledge-wiki/` 或 `dist/archives/extensions/` 下对应的压缩包。以上路径均以仓库根目录为基准。
+可导入生成的 `dist/plugins/extensions/univer/`、`dist/plugins/extensions/perspective/` 或 `dist/archives/extensions/` 下对应的压缩包。以上路径均以仓库根目录为基准。
 
 插件随包包含静态资源与服务代码。运行使用宿主的 Node 24，不需要手工安装依赖、设置 API Key 或下载浏览器资源；附带的 MCP 服务由 OpenClaw 自动管理。
 已经导入原生扩展时，不要重复手工配置同名 MCP 服务，以免覆盖原生服务。
@@ -30,13 +30,11 @@ Perspective 可直接探索宿主授权的 CSV/TSV/JSON 文件，并用“保存
 
 本地文档跨会话保留，不是当前对话的消息列表。旧版本保存会被拒绝；遇到冲突，先复制或导出未保存内容，再重新读取。当前不自动合并或后台自动保存。
 
-Knowledge Wiki 提供资料归档、提取、固定整理批次、知识候选审核与查询。知识文章由宿主 Agent 提交候选，确认应用后入库；导入原件不等于完成整理，标准消息交接也不证明 Agent 已运行。它不使用上述工作簿的当前实例保存协议，具体工具、规则和证据边界见[知识库说明](../plugins/extensions/knowledge-wiki/README.md)。
-
 ## 停用、卸载与数据
 
-三个扩展声明需要持久插件目录，宿主通过插件数据 SDK 准备目录，并把同一绝对路径提供给 MCP 的 `PLUGIN_DATA` 和扩展的 `config.dataDirectory`。插件通过 SDK 实时配置读取自身目录，不猜宿主路径，也不依赖注册时快照；目录和配置可在线准备，不因目录准备停止或重启 Gateway。缺少配置时明确拒绝运行；本次不兼容旧默认目录，不自动读取、复制或删除旧文件。停用或卸载父扩展时，接入方须撤下它生成的 MCP 配置及应用入口，按数据保留策略处理用户文档。
+两个扩展声明需要持久插件目录，宿主通过插件数据 SDK 准备目录，并把同一绝对路径提供给 MCP 的 `PLUGIN_DATA` 和扩展的 `config.dataDirectory`。插件通过 SDK 实时配置读取自身目录，不猜宿主路径，也不依赖注册时快照；目录和配置可在线准备，不因目录准备停止或重启 Gateway。缺少配置时明确拒绝运行；本次不兼容旧默认目录，不自动读取、复制或删除旧文件。停用或卸载父扩展时，接入方须撤下它生成的 MCP 配置及应用入口，按数据保留策略处理用户文档。
 
-备份文档库前先停用相关扩展并确认写入已结束，再复制整个 SDK 提供的数据目录，包括 SQLite WAL、Knowledge Wiki 的 `objects/` 和 Univer 的 `backups/`。独立调试 MCP 可用 `MCP_APP_DATA_DIR` 显式指定绝对目录；原生导入或源文件操作仍须校验 SDK 提供目录与当前有效 MCP 服务目录一致，不以 MCP 名字或归属字段代替权限。
+备份文档库前先停用相关扩展并确认写入已结束，再复制整个 SDK 提供的数据目录，包括 SQLite WAL 和 Univer 的 `backups/`。独立调试 MCP 可用 `MCP_APP_DATA_DIR` 显式指定绝对目录；原生源文件操作仍须校验 SDK 提供目录与当前有效 MCP 服务目录一致，不以 MCP 名字或归属字段代替权限。
 
 ## 常见问题
 
@@ -55,7 +53,6 @@ Knowledge Wiki 提供资料归档、提取、固定整理批次、知识候选�
 ```sh
 node plugins/extensions/univer/dist/server.cjs
 node plugins/extensions/perspective/dist/server.cjs
-node plugins/extensions/knowledge-wiki/dist/server.cjs
 ```
 
 以上是各服务独立的启动命令，按需单独运行。手动配置 stdio 客户端时，将对应入口解析为本地实际路径后填入参数。

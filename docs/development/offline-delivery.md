@@ -7,7 +7,7 @@
 准备机使用 Node 24.16.0 及以上的 24.x 版本。依赖精确版本、下载地址与完整性由根目录 `package-lock.json` 锁定。
 下载使用 npm registry `https://registry.npmjs.org/`，内网环境可使用已经准备好对应版本的镜像或缓存。
 
-类型检查需要匹配各插件所选能力的 OpenClaw 公开 SDK 声明，包含 Knowledge Wiki 原生工具 v2 上下文的当前全仓验证使用 2026.10.7，具体兼容约束见各插件说明。默认读取 `node_modules/openclaw/dist/plugin-sdk`；
+类型检查需要匹配各插件所选能力的 OpenClaw 公开 SDK 声明，具体兼容约束见各插件说明。默认读取 `node_modules/openclaw/dist/plugin-sdk`；
 如果 SDK 在其他位置，在执行命令前设置 `OPENCLAW_SDK_ROOT` 指向实际的 `dist/plugin-sdk` 目录。
 脚本不会自动下载 OpenClaw。App 规范测试、界面验证及打包前检查均需要准备机已安装 Chrome，不会在测试时下载或因缺失而跳过。
 
@@ -42,8 +42,6 @@ App 列表由仓库注册自动发现；`npm test` 包含 App 规范检查，`np
 JS、CSS、WASM 和字体内嵌于 `dist/app.html`；`dist/server.cjs` 是无 npm 运行依赖的 stdio 服务。
 Perspective 另带 `dist/validation-worker.mjs`、`dist/perspective-js.wasm` 和 `dist/perspective-server.wasm`，用于持久化前的真实引擎校验。构建按锁定的公开 Node 发行包迁移资源路径，使用兼容的 wasm32 引擎；这些文件必须随完整目录一起交付，不能只复制服务入口。
 `dist/licenses/` 和 `dist/THIRD_PARTY_NOTICES.json` 按实际打包依赖及其版本保留第三方许可。
-
-Knowledge Wiki 将二维 SVG 界面、受限格式提取器和 PDF.js 的文字引擎/Worker/CMap/字体/WASM/ICC 及许可文件一并构建，不需要公网资源或运行时下载。PDF Worker 阻止加载包外可选 Canvas 模块，文字路径无需该模块；准备阶段依赖树与运行包内容分别核验。原件与知识库属于运行数据，不进入交付包。其固定库、容量、解析与证据边界以插件详细说明为准，OCR 和图表理解仍需宿主实际能力。
 
 交付包不含开发依赖、公共源码、测试或仓库专用的 `mcpApp` 注册字段，复制到另一台机器后仍可独立导入。
 运行使用宿主提供的 Node 24，不使用 `npx`、不访问 registry、不执行安装脚本或首次启动资源下载。

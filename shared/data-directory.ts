@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-export type AppDataKind = 'univer' | 'perspective' | 'knowledge-wiki';
+export type AppDataKind = 'univer' | 'perspective';
 type Environment = Readonly<Record<string, string | undefined>>;
 
 function environmentValue(environment: Environment, name: string): string | undefined {
@@ -36,7 +36,7 @@ function canonicalDirectory(value: string): string {
   }
 }
 
-/** All three extensions use the explicitly bound, durable MCP child environment. */
+/** The extensions use the explicitly bound, durable MCP child environment. */
 export function resolveAppDataDirectory(kind: AppDataKind, environment: Environment = process.env): string {
   const configured = environmentValue(environment, 'MCP_APP_DATA_DIR') ?? environmentValue(environment, 'PLUGIN_DATA');
   if (configured === undefined)
