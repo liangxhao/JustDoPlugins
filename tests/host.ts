@@ -2,7 +2,7 @@ import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/
 import { z } from 'zod';
 
 const frame = document.querySelector<HTMLIFrameElement>('iframe')!;
-const hostContext = await (await fetch('/context')).json();
+const { openedFile, ...hostContext } = await (await fetch('/context')).json();
 const readOnly = hostContext['ui/view-read-only'] === true;
 const mode = new URLSearchParams(window.location.search).get('liveEditor');
 const liveEditor = mode === 'snapshot' ? { version: 1, preparation: 'snapshot' }
@@ -16,7 +16,9 @@ const bridge = new AppBridge(
     ...(readOnly || mode === 'missing-context' ? {} : { updateModelContext: { text: {} } }),
     downloadFile: {},
     experimental: { 'ui/shared-header': { version: 1 },
-      ...(liveEditor ? { 'workspace/live-editor': liveEditor } : {}) },
+      ...(liveEditor ? { 'workspace/live-editor': liveEditor } : {}),
+      ...(openedFile && !readOnly ? { 'ui/read-opened-file': { version: 1, ...openedFile } } : {}),
+    },
   },
   {
     hostContext: {
@@ -56,6 +58,20 @@ bridge.onreadresource = async params => {
   if (!response.ok) throw new Error('Unknown fixture file');
   return response.json();
 };
+if (openedFile && !readOnly) {
+  bridge.setRequestHandler(
+    z.object({
+      method: z.literal('ui/read-opened-file'),
+      params: z.object({ offset: z.number().int().nonnegative(), length: z.number().int().positive() }).strict(),
+    }),
+    async ({ params }) => {
+      const response = await fetch('/opened-file-chunk', { method: 'POST', body: JSON.stringify(params) });
+      if (!response.ok) throw new Error('The opened file chunk could not be read.');
+      if (response.headers.get('Content-Type') === 'application/json') return response.json();
+      return { bytes: new Uint8Array(await response.arrayBuffer()) };
+    },
+  );
+}
 bridge.setRequestHandler(
   z.object({
     method: z.literal('openai/resources/write'),

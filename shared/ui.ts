@@ -1,9 +1,10 @@
 import './ui.css';
+import { openedFile, readOpenedFile } from './opened-file';
 
 import type { App } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 
-import { type AppDocument, type Kind, validateData } from './contracts';
+import { type AppDocument, DOCUMENT_CHUNK_BYTES, type Kind, MAX_DOCUMENT_BYTES, validateData } from './contracts';
 import { applySharedHeader, createApp, isReadOnlyAppView } from './app-presentation';
 import { createAppContextPublisher } from './app-context';
 import { registerLiveTools, contextText, type LiveEditor, type LiveSaveMode, type LiveSaveResult } from './live-app';
@@ -71,6 +72,8 @@ const strings = {
     filePreviewSaved: '分析已保存到文档库',
     fileOpenFailed: '无法打开文件',
     fileReasonUnavailable: '没有收到更详细的失败原因。',
+    reopenFile: '文件版本已变化或读取许可已失效。请从工作区重新打开文件。',
+    missingReader: '宿主未提供分段读取能力。请在插件首页导入文件。',
     fileReadFailed: '宿主读取文件失败',
     fileResourceMissing: '宿主没有返回该文件的内容。',
     fileReferenceInvalid: '宿主返回的文件引用无效。请从工作区重新打开。',
@@ -79,7 +82,7 @@ const strings = {
     fileSavedButOpenFailed: '文件已导入文档库，但编辑器未能打开它。',
     historyUnavailable: '这张历史卡片没有可用的文档快照。已保存的文档可以从文档库打开。',
     conflict: '文件已被其他程序修改，请重新读取后再保存',
-    saveNotWritten: '未取得写回授权，本次未写入源文件',
+    saveNotWritten: '未取得写回授权，本次未写入源文件。授权过期时，请先保存副本再重新打开原文件。',
     saveUnknown: '保存结果未确认，请核对文件后重新打开',
     importSpreadsheet: '导入表格',
     exportSpreadsheet: '导出 XLSX',
@@ -126,6 +129,8 @@ const strings = {
     filePreviewSaved: 'Analysis saved to the library',
     fileOpenFailed: 'Could not open the file',
     fileReasonUnavailable: 'No further details were provided.',
+    reopenFile: 'The file changed or access expired. Reopen the file from the workspace.',
+    missingReader: 'The host does not support chunked file reads. Import the file from the library.',
     fileReadFailed: 'The host could not read the file',
     fileResourceMissing: 'The host did not return the contents of this file.',
     fileReferenceInvalid: 'The host returned an invalid file reference. Reopen the file from the workspace.',
@@ -134,7 +139,7 @@ const strings = {
     fileSavedButOpenFailed: 'The file was imported into the library, but the editor could not open it.',
     historyUnavailable: 'This history card has no available snapshot. Open saved documents from the library.',
     conflict: 'The file changed outside this app. Reload before saving.',
-    saveNotWritten: 'Save approval was not obtained. This request did not write to the source file.',
+    saveNotWritten: 'Save approval was not obtained. This request did not write to the source file. If access expired, save a copy before reopening the original.',
     saveUnknown: 'Save result is unknown. Check the file and reopen it.',
     importSpreadsheet: 'Import spreadsheet',
     exportSpreadsheet: 'Export XLSX',
@@ -461,7 +466,7 @@ export function mountApp(
       cancel.focus();
     });
   };
-  async function call(name: string, args: Record<string, unknown> = {}) {
+  async function requestTool(name: string, args: Record<string, unknown>) {
     if (disposed) throw new Error('App is closed.');
     const response = await app.callServerTool({ name, arguments: args });
     if (disposed) throw new Error('App is closed.');
@@ -472,12 +477,54 @@ export function mountApp(
           .map(item => item.text)
           .join('\n') || t('error'),
       );
-    return response.structuredContent as unknown as AppDocument & {
+    return response.structuredContent as Record<string, unknown> | undefined;
+  }
+  async function prepareDocumentData(data: unknown) {
+    const json = JSON.stringify(data);
+    // A UTF-16 code unit needs at most three UTF-8 bytes.
+    if (json.length <= DOCUMENT_CHUNK_BYTES / 3) return data;
+    const bytes = new TextEncoder().encode(json);
+    if (bytes.length > MAX_DOCUMENT_BYTES) throw fileSizeError();
+    if (bytes.length <= DOCUMENT_CHUNK_BYTES) return data;
+    const own = generation;
+    let uploadId: string | undefined;
+    for (let offset = 0; offset < bytes.length; offset += DOCUMENT_CHUNK_BYTES) {
+      const end = Math.min(bytes.length, offset + DOCUMENT_CHUNK_BYTES);
+      const result = await requestTool('stage_document_chunk', {
+        uploadId, offset, size: bytes.length, blob: base64FromBytes(bytes.subarray(offset, end)),
+      });
+      if (readOnlyView() || generation !== own) throw new Error(t('readOnly'));
+      if (typeof result?.uploadId !== 'string' || result.offset !== end ||
+          (uploadId && result.uploadId !== uploadId)) throw new Error(t('error'));
+      uploadId = result.uploadId;
+    }
+    return uploadId;
+  }
+  async function call(name: string, args: Record<string, unknown> = {}) {
+    if (name === 'import_document' || name === 'save_document') {
+      args = { ...args, data: await prepareDocumentData(args.data) };
+    }
+    const value = await requestTool(name, args) as unknown as AppDocument & {
+      dataBytes?: number;
       documents: { id: string; title: string; updatedAt: string }[];
       offset?: number;
       hasMore?: boolean;
       library?: boolean;
     };
+    if (name === 'read_document' && value.dataBytes !== undefined) {
+      const size = z.number().int().positive().max(MAX_DOCUMENT_BYTES).parse(value.dataBytes);
+      const bytes = new Uint8Array(size);
+      for (let offset = 0; offset < size; offset += DOCUMENT_CHUNK_BYTES) {
+        const part = await requestTool('read_document_chunk', { id: value.id, revision: value.revision, offset });
+        if (part?.offset !== offset || typeof part.blob !== 'string') throw new Error(t('error'));
+        const decoded = bytesFromBinaryString(atob(part.blob));
+        if (decoded.length !== Math.min(size - offset, DOCUMENT_CHUNK_BYTES)) throw new Error(t('error'));
+        bytes.set(decoded, offset);
+      }
+      value.data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      delete value.dataBytes;
+    }
+    return value;
   }
   function inLibrary() {
     return libraryLoaded && !current && !editor && container.hidden && !library.hidden;
@@ -566,7 +613,7 @@ export function mountApp(
       await next.load(value, events.signal);
       // Capture the source baseline before exposing the new canvas. Toggling
       // inert on a newly displayed Univer canvas disrupts its input activation.
-      if (value.sourceFile && options.spreadsheet) baseline = await next.snapshot();
+      if (value.sourceFile?.writable && options.spreadsheet) baseline = await next.snapshot();
       if (own !== generation || disposed) throw new Error('Editor load was cancelled.');
     } catch (error) {
       await next?.dispose().catch(() => undefined);
@@ -701,27 +748,16 @@ export function mountApp(
       en: { ...preview.labels.en, description: `${preview.labels.en.description} ${reason}` },
     } };
   }
-  async function openSourceFile(target: SourceFile) {
-    const own = generation;
-    const extensions = (options.accept ?? '').split(',');
-    if (!extensions.some(extension => target.name.toLowerCase().endsWith(extension)))
-      throw new Error(`${t('supportedFormats')} ${extensions.join(' / ')}`);
-    if (!(
-      /^openclaw-file:\/\//.test(target.resourceUri) ||
-      (options.spreadsheet &&
-        target.resourceUri.startsWith(FILE_RESOURCE_PREFIX) &&
-        FILE_TOKEN_PATTERN.test(target.resourceUri.slice(FILE_RESOURCE_PREFIX.length)))
-    )) throw new Error(t('fileReferenceInvalid'));
+  async function readPreviewResource(target: SourceFile) {
     const resource = await app.readServerResource({
       uri: target.resourceUri,
       _meta: { 'openai/resource': { representation: 'blob' } },
     }).catch(error => {
       throw new Error([t('fileReadFailed'), errorDetail(error)].filter(Boolean).join(' · '));
     });
-    if (disposed || generation !== own) throw new Error('File load was cancelled.');
     const content = resource.contents.find(item => item.uri === target.resourceUri);
     if (!content) throw new Error(t('fileResourceMissing'));
-    let bytes: Uint8Array;
+    let bytes: Uint8Array<ArrayBuffer>;
     if ('blob' in content && typeof content.blob === 'string' &&
         content.blob.length <= Math.ceil(MAX_FILE_BYTES / 3) * 4) {
       let binary: string;
@@ -735,17 +771,49 @@ export function mountApp(
       throw fileSizeError();
     } else throw new Error(t('fileContentInvalid'));
     if (bytes.byteLength > MAX_FILE_BYTES) throw fileSizeError();
-    const meta = (content._meta?.['openai/resource'] ?? {}) as {
-      writable?: boolean;
-      etag?: string;
-    };
-    const sourceFile = {
-      ...target,
-      writable:
-        options.spreadsheet === true && meta.writable === true && typeof meta.etag === 'string',
-      etag: meta.etag,
-    };
-    const imported = await options.importFile(new File([Uint8Array.from(bytes)], target.name), events.signal);
+    const meta = content._meta?.['openai/resource'] as { writable?: boolean; etag?: string } | undefined;
+    return { bytes, meta };
+  }
+  async function openSourceFile(target: SourceFile) {
+    const own = generation;
+    const extensions = (options.accept ?? '').split(',');
+    if (!extensions.some(extension => target.name.toLowerCase().endsWith(extension)))
+      throw new Error(`${t('supportedFormats')} ${extensions.join(' / ')}`);
+    const dedicated = target.resourceUri.startsWith(FILE_RESOURCE_PREFIX);
+    const sourceFile: SourceFile = { name: target.name, resourceUri: target.resourceUri, writable: false };
+    let bytes: Uint8Array<ArrayBuffer>;
+    if (dedicated) {
+      const file = openedFile(app);
+      if (!file) throw new Error(t('missingReader'));
+      if (file.name !== target.name || !FILE_TOKEN_PATTERN.test(target.resourceUri.slice(FILE_RESOURCE_PREFIX.length)))
+        throw new Error(t('fileReferenceInvalid'));
+      bytes = await readOpenedFile(app, file, events.signal, {
+        reopen: t('reopenFile'), invalid: t('fileContentInvalid'), tooLarge: fileSizeError,
+      });
+      if (options.spreadsheet) {
+        // The binary grant permits reading only. Check write access on the view's own URI.
+        const permission = await app.readServerResource({ uri: target.resourceUri }, { signal: events.signal })
+          .catch(() => undefined);
+        const item = permission?.contents.find(entry => entry.uri === target.resourceUri);
+        const meta = item?._meta?.['openai/resource'] as { writable?: boolean } | undefined;
+        if (meta?.writable === true || target.etag) {
+          const digest = await crypto.subtle.digest('SHA-256', bytes);
+          sourceFile.etag = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+          if (target.etag && sourceFile.etag !== target.etag) throw new Error(t('reopenFile'));
+          sourceFile.writable = meta?.writable === true;
+        }
+      }
+    } else {
+      if (!target.resourceUri.startsWith('openclaw-file://')) throw new Error(t('fileReferenceInvalid'));
+      const preview = await readPreviewResource(target);
+      bytes = preview.bytes;
+      if (options.spreadsheet && preview.meta?.writable === true && typeof preview.meta.etag === 'string') {
+        sourceFile.writable = true;
+        sourceFile.etag = preview.meta.etag;
+      }
+    }
+    if (disposed || generation !== own) throw new Error('File load was cancelled.');
+    const imported = await options.importFile(new File([bytes], target.name), events.signal);
     if (disposed || generation !== own) throw new Error('File load was cancelled.');
     if ('preview' in imported) {
       await showFilePreview(target.name, imported.preview, { source: sourceFile });
@@ -768,7 +836,7 @@ export function mountApp(
       return;
     }
     if (disposed) return;
-    sourceBytes = bytes;
+    if (sourceFile.writable) sourceBytes = bytes;
     saveUncertain = false;
   }
   function renderLibrary() {
@@ -1224,10 +1292,16 @@ export function mountApp(
               const token = link?.startsWith(FILE_DEEP_LINK_PREFIX)
                 ? link.slice(FILE_DEEP_LINK_PREFIX.length)
                 : '';
-              if (options.spreadsheet && FILE_TOKEN_PATTERN.test(token)) {
-                await withFileOpenError(undefined, async () => {
+              if (FILE_TOKEN_PATTERN.test(token)) {
+                const file = openedFile(app);
+                await withFileOpenError(file?.name, async () => {
+                  if (!file) throw new Error(t('missingReader'));
+                  if (!options.spreadsheet) {
+                    await openSourceFile({ name: file.name, resourceUri: FILE_RESOURCE_PREFIX + token });
+                    return;
+                  }
                   const source = (await call(OPEN_FILE_TOOL, { token })) as unknown as { file: SourceFile };
-                  await loadSourceFile(source.file);
+                  await openSourceFile(source.file);
                 });
               } else await showLibrary();
             } else if (value.id) await load(await call('read_document', { id: value.id }));

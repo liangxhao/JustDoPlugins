@@ -172,9 +172,11 @@ query 读取当前筛选、分组、透视和聚合后的结果，不把源记�
 
 ## 文件探索与保存副本
 
-工作区预览读取宿主为当前视图签发的 `openclaw-file://` 资源，支持 CSV、TSV、JSON、NDJSON/JSONL 和 Arrow/Feather，以及标准 blob 和 UTF-8 text 响应。使用 OpenClaw 2026.10.7 的普通工作区文件通道时，预览上限为 256 KiB。较大的本地文件可在 App 内选取并导入，文件输入和规范化后文档各为 64 MiB。JSON 可以是 records、列数组、`nodes`/`edges` 图谱或包含 `rows`、`schema`、`workspace` 的分析文档。
+宿主通过 `ui/read-opened-file` 按顺序交付当前视图获准读取的文件。编辑器按宿主公布的每段大小读取，收齐后再解析。读取中途许可失效时，丢弃已读片段，请从工作区重新打开文件。也可以从插件首页直接导入。
 
-64 MiB 是插件的容量，导入、保存和读取大文档还受宿主的单次消息预算约束。
+`mcp-app-files.open.perspective` 支持 CSV、TSV、JSON、NDJSON/JSONL 和 Arrow/Feather。JSON 可以是 records、列数组、`nodes`/`edges` 图谱或包含 `rows`、`schema`、`workspace` 的分析文档。
+
+文档库按需分段传输大文档。若 `read_document` 返回 `dataBytes`，代表完整数据的字节数。模型可用 `read_analysis` 分页读取源记录，用 `query_analysis` 查看聚合结果。
 
 JSON 能转换时优先显示分析表格，其他 JSON 显示可选择和复制的只读原文。普通 JSON 表格初次打开时收起配置面板，完整分析文档沿用保存的视图。打开或重新读取失败时显示文件名和收到的原因。JSON 原文预览也会提示语法、空文件、解码、转换和截断原因。
 

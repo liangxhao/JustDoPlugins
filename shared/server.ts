@@ -11,7 +11,8 @@ import {
 import { z } from 'zod';
 
 import { createAppUiResource } from './assets';
-import { type AppDocument, idSchema, type Kind, revisionSchema, titleSchema } from './contracts';
+import { type AppDocument, DOCUMENT_CHUNK_BYTES, idSchema, type Kind, MAX_DOCUMENT_BYTES, revisionSchema, titleSchema } from './contracts';
+import { DocumentUploads } from './document-uploads';
 import { DocumentStore } from './store';
 import { appIcons } from './icons';
 import { prepareAppDataDirectory } from './data-directory';
@@ -52,7 +53,6 @@ export async function startServer(
   domainTools: DomainTool[],
   options?: {
     instructions?: string;
-    readResource?: (uri: string) => unknown;
     validateDocument?: (data: Record<string, unknown>, signal?: AbortSignal) => Promise<void>;
     close?: () => void;
   },
@@ -70,7 +70,29 @@ export async function startServer(
     ui: { resourceUri: uri, ...(manual ? { visibility: ['app'] } : {}) },
     ...(manual ? { 'openai/ui': { entrypoints: [{ type: 'global' }] } } : {}),
   });
+  const uploads = new DocumentUploads();
+  const documentData = z.union([z.record(z.string(), z.unknown()), idSchema]);
+  const byteOffset = z.number().int().nonnegative().lt(MAX_DOCUMENT_BYTES);
   const tools: DomainTool[] = [
+    {
+      name: 'stage_document_chunk',
+      description: 'Upload the next Base64 document chunk in order. Pass the returned upload ID as data to import or save after the last chunk.',
+      appOnly: true,
+      schema: z.object({
+        uploadId: idSchema.optional(), offset: byteOffset,
+        size: z.number().int().positive().max(MAX_DOCUMENT_BYTES),
+        blob: z.string().max(DOCUMENT_CHUNK_BYTES / 3 * 4),
+      }),
+      run: input => uploads.stage(input.uploadId as string | undefined, Number(input.size), Number(input.offset), String(input.blob)),
+    },
+    {
+      name: 'read_document_chunk',
+      description: 'Read the next Base64 chunk of the saved document data at the specified revision and UTF-8 byte offset.',
+      appOnly: true,
+      readOnly: true,
+      schema: z.object({ id: idSchema, revision: revisionSchema, offset: byteOffset }),
+      run: input => store.readChunk(String(input.id), Number(input.revision), Number(input.offset), DOCUMENT_CHUNK_BYTES),
+    },
     {
       name: 'open_editor',
       description: `Open the ${label} library to browse saved documents or choose a file to import.`,
@@ -89,8 +111,8 @@ export async function startServer(
     {
       name: 'import_document',
       description: 'Import data from the selected file into the document library. Returns the saved document and revision.',
-      schema: z.object({ title: titleSchema, data: z.record(z.string(), z.unknown()) }),
-      run: (input, _store, { signal }) => store.create(String(input.title), input.data, signal),
+      schema: z.object({ title: titleSchema, data: documentData }),
+      run: (input, _store, { signal }) => store.create(String(input.title), uploads.consume(input.data), signal),
     },
     {
       name: 'list_documents',
@@ -112,14 +134,14 @@ export async function startServer(
       schema: z.object({ id: idSchema }),
       view: true,
       readOnly: true,
-      run: input => store.get(String(input.id)),
+      run: input => store.readForApp(String(input.id), 0),
     },
     {
       name: 'read_document',
-      description: 'Read the latest saved data, title and revision by document ID. Use the current editor snapshot to see unsaved work.',
+      description: 'Read the latest saved title and revision by document ID. Large documents return dataBytes in place of data. Use the range or analysis tools to query them. Use the editor snapshot for unsaved work.',
       schema: z.object({ id: idSchema }),
       readOnly: true,
-      run: input => store.get(String(input.id)),
+      run: input => store.readForApp(String(input.id), DOCUMENT_CHUNK_BYTES),
     },
     {
       name: 'save_document',
@@ -128,14 +150,14 @@ export async function startServer(
         id: idSchema,
         expectedRevision: revisionSchema,
         title: titleSchema,
-        data: z.record(z.string(), z.unknown()),
+        data: documentData,
       }),
       run: (input, _store, { signal }) =>
         store.save(
           String(input.id),
           Number(input.expectedRevision),
           String(input.title),
-          input.data,
+          uploads.consume(input.data),
           signal,
         ),
     },
@@ -197,8 +219,18 @@ export async function startServer(
             : reference,
         };
       }
+      if (tool.name === 'read_document_chunk')
+        return { content: [], structuredContent: result as Record<string, unknown> };
+      const text = JSON.stringify(result);
+      if ((tool.name === 'save_document' || tool.name === 'import_document') &&
+          Buffer.byteLength(text) > DOCUMENT_CHUNK_BYTES) {
+        const { data: _data, ...reference } = result as AppDocument;
+        const dataBytes = Buffer.byteLength(text) - Buffer.byteLength(JSON.stringify(reference)) - ',"data":'.length;
+        const summary = { ...reference, dataBytes };
+        return { content: [{ type: 'text', text: JSON.stringify(summary) }], structuredContent: summary };
+      }
       return {
-        content: [{ type: 'text', text: JSON.stringify(result) }],
+        content: [{ type: 'text', text }],
         structuredContent: result as Record<string, unknown>,
       };
     } catch (error) {
@@ -214,9 +246,6 @@ export async function startServer(
     resources: [{ ...assets.descriptor, name: label }],
   }));
   server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
-    const resource = options?.readResource?.(params.uri);
-    if (resource)
-      return resource as { contents: { uri: string; mimeType: string; blob: string }[] };
     if (params.uri !== uri) throw new Error('Unknown resource.');
     return assets.read();
   });
@@ -225,6 +254,7 @@ export async function startServer(
     if (closed) return;
     closed = true;
     void assets.close();
+    uploads.close();
     options?.close?.();
     store.close();
     void server.close();

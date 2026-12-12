@@ -18,7 +18,7 @@ export function base64FromBytes(bytes: Uint8Array): string {
   return chunks.join('');
 }
 
-export function bytesFromBinaryString(binary: string): Uint8Array {
+export function bytesFromBinaryString(binary: string): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;

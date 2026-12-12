@@ -18,6 +18,58 @@ async function connect(name, dir) {
   await client.connect(transport);
   return client;
 }
+test('large library transfers stay below 10 MiB and never mix document revisions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcp-document-transfer-'));
+  let client;
+  try {
+    await cp(resolve('plugins/extensions/perspective/dist'), join(dir, 'package'), { recursive: true });
+    client = await connect('perspective', dir);
+    const { tools } = await client.listTools();
+    for (const name of ['stage_document_chunk', 'read_document_chunk'])
+      assert.deepEqual(tools.find(tool => tool.name === name)._meta.ui.visibility, ['app']);
+    const call = async (name, args, error = false) => {
+      const request = { name, arguments: args };
+      assert.ok(Buffer.byteLength(JSON.stringify(request)) < 10 * 1024 * 1024);
+      const result = await client.callTool(request);
+      assert.ok(Buffer.byteLength(JSON.stringify(result)) < 10 * 1024 * 1024);
+      assert.equal(Boolean(result.isError), error, result.content[0]?.text?.slice(0, 250));
+      return result.structuredContent;
+    };
+    const rows = Array.from({ length: 115 }, (_, index) => ({ index, text: '文'.repeat(32000) }));
+    const bytes = Buffer.from(JSON.stringify({ rows }));
+    assert.ok(bytes.length > 10 * 1024 * 1024);
+    const step = 3 * 1024 * 1024;
+    let uploadId;
+    for (let offset = 0; offset < bytes.length; offset += step) {
+      const blob = bytes.subarray(offset, offset + step).toString('base64');
+      const args = { offset, size: bytes.length, blob, uploadId };
+      const part = await call('stage_document_chunk', args);
+      uploadId = part.uploadId;
+      if (!offset) {
+        await call('stage_document_chunk', { ...args, uploadId }, true);
+        await call('import_document', { title: 'Incomplete', data: uploadId }, true);
+      }
+    }
+    const input = { title: 'Large document', data: uploadId };
+    const { id, revision } = await call('import_document', input);
+    await call('import_document', input, true);
+    const saved = await call('read_document', { id });
+    assert.equal(saved.data, undefined);
+    const parts = [];
+    for (let offset = 0; offset < saved.dataBytes; offset += step) {
+      const part = await call('read_document_chunk', { id, revision, offset });
+      parts.push(Buffer.from(part.blob, 'base64'));
+    }
+    assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()).rows, rows);
+    await call('save_document', { id, expectedRevision: revision, title: 'Edited', data: { rows: rows.slice(0, 1) } });
+    await call('read_document_chunk', { id, revision, offset: step }, true);
+    assert.equal((await call('list_documents', {})).documents.length, 1);
+  } finally {
+    await client?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 for (const name of ['univer', 'perspective']) {
   test(`${name}: bundled dependencies include complete license notices`, async () => {
     const directory = resolve('plugins', 'extensions', name, 'dist');

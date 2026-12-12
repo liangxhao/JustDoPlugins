@@ -6,6 +6,8 @@ import {
 } from '../plugins/extensions/perspective/workspace';
 
 export const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024;
+// A 3 MiB chunk uses 4 MiB in Base64, leaving room for the MCP envelope.
+export const DOCUMENT_CHUNK_BYTES = 3 * 1024 * 1024;
 export const MAX_SPREADSHEET_BYTES = MAX_DOCUMENT_BYTES;
 export const UNIVER_WORKBOOK_APP_VERSION = '1.6.3';
 export const MAX_ROWS = 5000;

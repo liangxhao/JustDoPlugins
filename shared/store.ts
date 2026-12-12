@@ -70,6 +70,30 @@ export class DocumentStore {
     if (!row) throw new Error('Document not found.');
     return this.toDocument(row);
   }
+  readForApp(id: string, inlineLimit: number) {
+    this.assertOpen();
+    // octet_length reads SQLite's record header without loading a large TEXT value.
+    const row = this.db.prepare(
+      `SELECT id, kind, title, revision, updated_at AS updatedAt, octet_length(data) AS dataBytes,
+        CASE WHEN octet_length(data) <= ? THEN data END AS data
+        FROM documents WHERE id = ? AND kind = ?`,
+    ).get(inlineLimit, idSchema.parse(id), this.kind);
+    if (!row) throw new Error('Document not found.');
+    const { data, dataBytes, ...reference } = row;
+    if (!inlineLimit) return reference;
+    return data === null ? { ...reference, dataBytes } : { ...reference, data: JSON.parse(String(data)) };
+  }
+  readChunk(id: string, revision: number, offset: number, length: number) {
+    this.assertOpen();
+    // SQLite substr starts at one. BLOB slicing keeps offsets in UTF-8 bytes.
+    const row = this.db.prepare(
+      'SELECT substr(CAST(data AS BLOB), ?, ?) AS bytes FROM documents WHERE id = ? AND kind = ? AND revision = ?',
+    ).get(offset + 1, length, id, this.kind, revision);
+    if (!row) throw new Error('CONFLICT: Document changed. Reopen it to read the latest revision.');
+    if (!(row.bytes instanceof Uint8Array) || !row.bytes.length)
+      throw new Error('Invalid document offset.');
+    return { offset, blob: Buffer.from(row.bytes.buffer, row.bytes.byteOffset, row.bytes.byteLength).toString('base64') };
+  }
   private toDocument(row: Record<string, unknown>): AppDocument {
     return {
       id: String(row.id),
@@ -109,15 +133,19 @@ export class DocumentStore {
     this.assertOpen();
     signal?.throwIfAborted();
     const serialized = JSON.stringify(validated);
-    const row = this.db
+    const updatedAt = new Date().toISOString();
+    const result = this.db
       .prepare(
         `UPDATE documents SET title = ?, data = ?,
-      revision = revision + 1, updated_at = ? WHERE id = ? AND kind = ? AND revision = ? RETURNING *`,
+      revision = revision + 1, updated_at = ? WHERE id = ? AND kind = ? AND revision = ?`,
       )
-      .get(parsedTitle, serialized, new Date().toISOString(), parsedId, this.kind, parsedRevision);
-    if (!row)
+      .run(parsedTitle, serialized, updatedAt, parsedId, this.kind, parsedRevision);
+    if (!result.changes)
       throw new Error('CONFLICT: Document changed. Read the latest revision before saving.');
-    return this.toDocument(row);
+    return {
+      id: parsedId, kind: this.kind, title: parsedTitle, revision: parsedRevision + 1,
+      updatedAt, data: validated,
+    };
   }
   close() {
     if (this.closed) return;

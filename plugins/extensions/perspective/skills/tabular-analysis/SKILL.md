@@ -12,7 +12,7 @@ description: Analyze user-provided records or files with Perspective. Create piv
 | 任务 | 输入与下一步 | 返回内容 |
 | --- | --- | --- |
 | 用记录创建分析 | 用 `analyze_data` 提交标题、实际记录和可选视图配置。 | 已保存的分析文档引用。 |
-| 用文件创建分析 | 用 `import_analysis` 提交格式和文件内容。工作区文件由宿主经授权入口调用 `preview_file`。 | 导入返回分析文档引用。工作区入口打开可编辑的分析视图或 JSON 原文，保存分析时创建副本。 |
+| 用文件创建分析 | 用 `import_analysis` 提交格式和文件内容。工作区文件由宿主授权当前视图分段读取。 | 导入返回分析文档引用。工作区入口打开可编辑的分析视图或 JSON 原文，保存分析时创建副本。 |
 | 核对当前结果或继续编辑 | 在宿主已准入的 AppBridge 发现 `analysis_snapshot` 和 `analysis_query`，按情况检查样式、修改或保存。 | 当前目标、内容戳和所选面板的计算结果，包含未保存的变更。 |
 | 打开或查询已保存分析 | 从文档库取得目标 ID，用 `open_document` 打开，或用 `read_analysis` 和 `query_analysis` 核对数据。 | 已保存的源记录或面板结果。 |
 

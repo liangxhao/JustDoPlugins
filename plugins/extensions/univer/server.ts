@@ -150,7 +150,6 @@ startServer(
     },
   ],
   {
-    ...files,
     close: operations.close,
     instructions: [
       'Create and open a workbook from user-supplied headers and rows with create_spreadsheet.',

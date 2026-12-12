@@ -6,7 +6,7 @@
 
 - 有非空记录数组时，用 `analyze_data({title, rows, schema?, config?, workspace?})` 创建分析并取得文档引用。已有文档用 `open_document({id})` 打开，或用 `open_editor` 从文档库找到目标。
 - 有实际文件内容时，用 `import_analysis` 创建分析并取得文档引用。`format` 支持 `json`、`columns`、`ndjson`、`csv`、`tsv` 和 `arrow`。提供 `text` 或 base64 `blob`，Arrow IPC 使用 `blob`。JSON 支持记录、等长列数组、完整分析文档和包含 `nodes` 与 `edges` 的图谱。图谱会生成节点、边和可选的元数据面板。
-- 工作区文件由宿主通过 App-only `preview_file` 传入授权的 `openclaw-file://` 资源。源文件只读，分析可另存副本。JSON 可切换原文视图，查看原文时暂停分析编辑。
+- 宿主授权当前视图分段读取工作区文件。已保存的大文档可按 ID 用 `read_analysis` 分页读取。源文件只读，分析可另存副本。JSON 可切换原文视图，查看原文时暂停分析编辑。
 - 文件输入与规范化文档各限 64 MiB，最多 5000 行和 100 列。Arrow 预检的累计展开上限为 256 MiB。声明 `integer`、`date` 或 `datetime` 前先确认源值与类型匹配。`integer` 为有符号 32 位整数，日期用 `YYYY-MM-DD`，日期时间用带时区的 ISO 格式。
 
 ## 选择图表和计算

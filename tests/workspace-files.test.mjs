@@ -5,7 +5,11 @@ import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 
 const built = await build({
-  entryPoints: ['plugins/extensions/univer/workspace-files.ts'],
+  stdin: {
+    contents: `export { registerWorkspaceFiles } from './plugins/extensions/univer/workspace-files';
+      export { default as perspective } from './plugins/extensions/perspective/extension';`,
+    resolveDir: process.cwd(),
+  },
   bundle: true,
   write: false,
   platform: 'node',
@@ -32,27 +36,30 @@ const built = await build({
     },
   ],
 });
-const { registerWorkspaceFiles } = await import(
+const { registerWorkspaceFiles, perspective } = await import(
   `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text + '\n//# sourceURL=workspace-file-fixture.mjs').toString('base64')}`
 );
 
-function fixture() {
+function fixture(kind = 'univer') {
   const entry = {
     sessionId: 'incarnation',
-    lifecycleRevision: 7,
+    lifecycleRevision: 'life-7',
     spawnedCwd: resolve('workspace'),
     modelOverride: 'model-a',
   };
-  const pluginRoot = resolve('plugins/extensions/univer');
-  const pluginConfig = { dataDirectory: resolve('managed-data/univer-app') };
+  const pluginId = `${kind}-app`;
+  const pluginRoot = resolve('plugins/extensions', kind);
+  const pluginConfig = { dataDirectory: resolve('managed-data', pluginId) };
   const server = { command: 'node', args: [join(pluginRoot, 'dist', 'server.cjs')], cwd: pluginRoot, env: { PLUGIN_DATA: pluginConfig.dataDirectory } };
-  const config = { mcp: { apps: { enabled: true }, servers: { univer: server } }, plugins: { entries: { 'univer-app': { config: {} } } } };
+  const config = { mcp: { apps: { enabled: true }, servers: { [kind]: server } }, plugins: { entries: { [pluginId]: { config: {} } } } };
   const calls = [];
   const handlers = new Map(),
     backups = new Map();
   const sessionListeners = new Set();
   let response,
-    content = Buffer.from('spreadsheet');
+    content = Buffer.from('spreadsheet'),
+    sourceSize;
+  const access = { opened: 0, closed: 0, read: 0 };
   const writes = [];
   globalThis.fileSdk = {
     readRegularFileSync: () => ({ buffer: Buffer.from(content) }),
@@ -65,7 +72,17 @@ function fixture() {
             },
           }
         : {
-            read: async () => ({ buffer: Buffer.from(content) }),
+            open: async () => {
+              access.opened++;
+              return {
+                stat: { size: sourceSize ?? content.length },
+                handle: { close: async () => { access.closed++; } },
+              };
+            },
+            read: async () => {
+              access.read++;
+              return { buffer: Buffer.from(content) };
+            },
             write: async (name, bytes, options) => {
               options.assertBeforeMutation?.();
               writes.push(name);
@@ -74,7 +91,7 @@ function fixture() {
           },
     getSessionEntry: () => structuredClone(entry),
     getAgentWorkspaceAccess: () => undefined,
-    loadAgentHarnessMcpConfig: async () => ({ pluginIdsByServer: {}, requesterScopedServerNames: [], config: { mcpServers: { univer: config.mcp.servers.univer } } }),
+    loadAgentHarnessMcpConfig: async () => ({ pluginIdsByServer: {}, requesterScopedServerNames: [], config: { mcpServers: { [kind]: config.mcp.servers[kind] } } }),
     dispatchGatewayMethod: async (method, params) => {
       calls.push({ method, params });
       if (method === 'sessions.describe')
@@ -89,8 +106,9 @@ function fixture() {
       throw new Error(`Unexpected method: ${method}`);
     },
   };
-  registerWorkspaceFiles({
-    id: 'univer-app',
+  const register = kind === 'univer' ? registerWorkspaceFiles : perspective.register;
+  register({
+    id: pluginId,
     rootDir: pluginRoot,
     pluginConfig: {},
     runtime: {
@@ -107,7 +125,7 @@ function fixture() {
     },
   });
   // Simulate live host projection after registration, without a new native API.
-  config.plugins.entries['univer-app'].config = pluginConfig;
+  config.plugins.entries[pluginId].config = pluginConfig;
   return {
     entry,
     config,
@@ -115,6 +133,8 @@ function fixture() {
     calls,
     backups,
     writes,
+    access,
+    handlers,
     sessionListeners,
     notifySession() {
       for (const listener of sessionListeners)
@@ -125,6 +145,9 @@ function fixture() {
     },
     set content(value) {
       content = Buffer.from(value);
+    },
+    set sourceSize(value) {
+      sourceSize = value;
     },
     async resource(overrides = {}, authority = () => true) {
       const stage = calls.find(call => call.method === 'mcp.app.callTool');
@@ -146,13 +169,13 @@ function fixture() {
       return response;
     },
     async run(overrides = {}, authority = () => true) {
-      await handlers.get('mcp-app-files.open.univer')({
+      await handlers.get(`mcp-app-files.open.${kind}`)({
         params: {
           sessionKey: 'agent:main:test',
           sessionId: 'incarnation',
           agentId: 'main',
-          filePath: resolve('workspace/budget.xlsx'),
-          serverName: 'univer',
+          filePath: resolve('workspace', kind === 'univer' ? 'budget.xlsx' : 'records.ndjson'),
+          serverName: kind,
           toolName: 'preview_file',
           entrypointType: 'file',
           ...overrides,
@@ -167,17 +190,49 @@ function fixture() {
   };
 }
 
-test('file opener publishes only a fully staged native view', async () => {
+test('Univer authorizes the opened file and stages only its writeback descriptor', async () => {
   const f = fixture();
   const [ok, result] = await f.run();
   assert.equal(ok, true);
   assert.equal(result.viewId, 'mcp-app-file');
+  assert.deepEqual(result.openedFile, {
+    version: 1, maxBytes: 64 * 1024 * 1024, lifecycleRevision: 'life-7',
+    workspace: { sessionRoot: null, spawnedCwd: resolve('workspace'), spawnedWorkspaceDir: null, worktreeId: null, sandboxMode: null },
+  });
   const launch = f.calls.find(call => call.method === 'mcp.app.launch');
   const staged = f.calls.find(call => call.method === 'mcp.app.callTool');
   assert.equal(launch.params.entrypointType, 'global');
   assert.match(launch.params.deepLink, /^\/workspace-file\/[a-f0-9]{64}$/);
   assert.equal(staged.params.viewId, result.viewId);
-  assert.equal(staged.params.arguments.blob, Buffer.from('spreadsheet').toString('base64'));
+  assert.deepEqual(staged.params.arguments, { token: launch.params.deepLink.split('/').at(-1), name: 'budget.xlsx' });
+  assert.deepEqual(f.access, { opened: 1, closed: 1, read: 0 });
+});
+
+test('Perspective returns the authorized workspace identity without a staging or write method', async () => {
+  const f = fixture('perspective');
+  Object.assign(f.entry, { lifecycleRevision: undefined, sessionRoot: resolve('workspace'),
+    spawnedWorkspaceDir: resolve('workspace/copied'), worktree: { id: 'tree-2' }, sandboxMode: 'off' });
+  const [ok, result] = await f.run();
+  assert.equal(ok, true);
+  assert.deepEqual(result.openedFile, {
+    version: 1, maxBytes: 64 * 1024 * 1024, lifecycleRevision: null,
+    workspace: { sessionRoot: resolve('workspace'), spawnedCwd: resolve('workspace'),
+      spawnedWorkspaceDir: resolve('workspace/copied'), worktreeId: 'tree-2', sandboxMode: 'off' },
+  });
+  assert.deepEqual([...f.handlers.keys()], ['mcp-app-files.open.perspective']);
+  assert.equal(f.calls.some(call => call.method === 'mcp.app.callTool'), false);
+  assert.deepEqual(f.access, { opened: 1, closed: 1, read: 0 });
+});
+
+test('native open exposes a structured file size error before launching the view', async () => {
+  const f = fixture('perspective');
+  f.sourceSize = 64 * 1024 * 1024 + 1;
+  const [ok, , error] = await f.run();
+  assert.equal(ok, false);
+  assert.equal(error.code, 'INVALID_REQUEST');
+  assert.deepEqual(error.details, { type: 'mcp_app_file_too_large', maxBytes: 64 * 1024 * 1024 });
+  assert.equal(f.calls.some(call => call.method === 'mcp.app.launch'), false);
+  assert.deepEqual(f.access, { opened: 1, closed: 1, read: 0 });
 });
 
 test('file opener reports an empty file before launching a view', async () => {
@@ -192,7 +247,7 @@ test('file opener reports an empty file before launching a view', async () => {
 test('file opener explains a filesystem permission error without returning the absolute path', async () => {
   const f = fixture();
   globalThis.fileSdk.root = async () => ({
-    read: async () => {
+    open: async () => {
       throw Object.assign(new Error('Cannot open private/absolute/budget.xlsx'), { code: 'EACCES' });
     },
   });
@@ -229,12 +284,12 @@ test('file opener refuses stale identity, outside paths, remote workspaces and i
   }
 });
 
-test('file opener drops file bytes when the native lifecycle rotates during read', async () => {
+test('file opener drops admission when the native lifecycle rotates during file verification', async () => {
   const f = fixture();
   globalThis.fileSdk.root = async () => ({
-    read: async () => {
-      f.entry.lifecycleRevision++;
-      return { buffer: Buffer.from('private data') };
+    open: async () => {
+      f.entry.lifecycleRevision = 'life-8';
+      return { stat: { size: 1 }, handle: { close: async () => {} } };
     },
   });
   assert.equal((await f.run())[0], false);
@@ -263,6 +318,9 @@ test('source save uses native write approval, backs up original bytes and return
   f.entry.modelOverride = 'model-b';
   const [ok, read] = await f.resource();
   assert.equal(ok, true);
+  assert.equal(read.contents[0].blob, '');
+  assert.deepEqual(read.contents[0]._meta['openai/resource'], { writable: true });
+  assert.equal(f.access.read, 0);
   assert.equal(f.sessionListeners.size, 0);
   const root = globalThis.fileSdk.root;
   globalThis.fileSdk.root = async directory => {
@@ -279,7 +337,7 @@ test('source save uses native write approval, backs up original bytes and return
     }
     return boundary;
   };
-  const etag = read.contents[0]._meta['openai/resource'].etag;
+  const etag = digest(f.content);
   const [saved, result] = await f.resource({
     action: 'write',
     ifMatch: etag,
@@ -294,7 +352,7 @@ test('source save uses native write approval, backs up original bytes and return
   const approval = f.calls.find(call => call.params.toolName === 'authorize_workspace_file_save');
   assert.equal(approval.params.arguments.ifMatch, etag);
   assert.equal(approval.params.viewId, 'mcp-app-file');
-  assert.equal((await f.resource())[1].contents[0].blob, Buffer.from('edited').toString('base64'));
+  assert.equal((await f.resource())[1].contents[0].blob, '');
   assert.equal(f.sessionListeners.size, 0);
 });
 
@@ -393,7 +451,7 @@ test('a model change cannot turn an unauthorized source save into a recoverable 
     blob: Buffer.from('edited').toString('base64'),
   }, () => connected);
   assert.equal(ok, false);
-  assert.match(failure.message, /workspace access is unavailable/);
+  assert.match(failure.message, /workspace file access is unavailable/i);
   assert.equal(f.backups.size, 0);
   assert.equal(f.writes.length, 0);
   assert.equal(f.sessionListeners.size, 0);

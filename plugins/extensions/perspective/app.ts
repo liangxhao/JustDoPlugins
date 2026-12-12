@@ -14,7 +14,7 @@ import { iconMarkup, mountApp } from '../../../shared/ui';
 import { boundedQueryResult, MAX_DOCUMENT_BYTES, rowsSchema, type Scalar, validateData } from '../../../shared/contracts';
 import { analysisPlugins, analysisSchema, analysisValue, type AnalysisTypes } from '../../../shared/analysis';
 import { analysisApplySchema, analysisInspectSchema, analysisQuerySchema } from './app-protocol';
-import { parseAnalysisInput, serializeAnalysisDocument, type AnalysisInput } from './data-input';
+import { parseAnalysisInput, readArrowTable, serializeAnalysisDocument, type AnalysisInput } from './data-input';
 import { initializePerspective, startPerspectiveWorker } from './engine-worker';
 import { readJsonFile } from './json-file';
 import { createNativeEditGuard, type NativeEditTable } from './native-edit';
@@ -30,7 +30,10 @@ async function importAnalysisFile(file: File, signal: AbortSignal) {
   const buffer = await file.arrayBuffer();
   if (format !== 'arrow') return { data: await parseAnalysisInput({ format: format as AnalysisInput['format'], text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) }) };
   const worker = await startPerspectiveWorker(signal);
-  try { return { data: await parseAnalysisInput({ format: 'arrow', blob: base64FromBytes(new Uint8Array(buffer)) }, worker.table.bind(worker)) }; }
+  try {
+    const data = await readArrowTable(buffer, worker.table.bind(worker));
+    return { data: validateData('perspective', data) };
+  }
   finally { await worker.terminate(); }
 }
 

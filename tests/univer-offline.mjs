@@ -30,13 +30,23 @@ const report = {
   build: JSON.parse(await readFile('plugins/extensions/univer/dist/integrity.json', 'utf8')).sourceHash,
   cases: [],
 };
-let server, wrapper, initial, hostContext = {}, sourceBytes, sourceUri;
+let server, wrapper, initial, hostContext = {}, sourceBytes, openedSourceBytes, sourceUri;
 const sourceWrites = [];
 const etag = () => createHash('sha256').update(sourceBytes).digest('hex');
 async function call(name, input = {}) {
   const result = await client.callTool({ name, arguments: input });
   assert.ok(!result.isError, `${name}: ${JSON.stringify(result)}`);
   return result;
+}
+async function openSourceView(token, name) {
+  sourceUri = `app-file://${token}`;
+  openedSourceBytes = sourceBytes;
+  await call('stage_workspace_file', { token, name });
+  hostContext = {
+    'openai/deepLink': { url: `/workspace-file/${token}` },
+    openedFile: { name, byteLength: openedSourceBytes.length, maxChunkBytes: 2048 },
+  };
+  initial = await call('open_editor');
 }
 async function eventually(read, predicate, message, timeout = 15000) {
   const deadline = Date.now() + timeout;
@@ -71,16 +81,27 @@ try {
         response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(hostContext));
       } else if (request.url === '/initial') {
         response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(initial));
-      } else if (['/tool', '/resource', '/write'].includes(request.url) && request.method === 'POST') {
+      } else if (['/tool', '/resource', '/write', '/opened-file-chunk'].includes(request.url) && request.method === 'POST') {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
         const params = JSON.parse(Buffer.concat(chunks).toString());
+        if (request.url === '/opened-file-chunk') {
+          const { offset, length } = params;
+          if (openedSourceBytes && openedSourceBytes !== sourceBytes)
+            return response.writeHead(200, { 'Content-Type': 'application/json' })
+              .end(JSON.stringify({ error: 'reopen_required' }));
+          if (!openedSourceBytes || !Number.isSafeInteger(offset) ||
+              !Number.isSafeInteger(length) || offset < 0 || length < 1 || length > 2048 || offset + length > openedSourceBytes.length)
+            return response.writeHead(400).end();
+          return response.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+            .end(openedSourceBytes.subarray(offset, offset + length));
+        }
         response.setHeader('Content-Type', 'application/json');
         if (request.url === '/tool') response.end(JSON.stringify(await client.callTool(params)));
         else if (params.uri !== sourceUri || !sourceBytes) response.writeHead(404).end();
         else if (request.url === '/resource') response.end(JSON.stringify({ contents: [{
-          uri: sourceUri, blob: sourceBytes.toString('base64'), mimeType: 'application/octet-stream',
-          _meta: { 'openai/resource': { writable: true, etag: etag() } },
+          uri: sourceUri, blob: '', mimeType: 'application/octet-stream',
+          _meta: { 'openai/resource': { writable: true } },
         }] }));
         else {
           sourceWrites.push(params);
@@ -100,15 +121,13 @@ try {
   for (const mode of requested ? [requested] : modes) {
     const result = { mode, steps: [] }, errors = [], external = [];
     const delimited = mode === 'csv' || mode === 'tsv';
+    const sourceName = delimited ? `源数据.${mode}` : '原始预算.xlsx';
     let context, page;
     try {
       if (mode === 'source' || delimited) {
         const token = (mode === 'source' ? 'e' : mode === 'csv' ? 'c' : 'd').repeat(64);
-        sourceUri = `app-file://${token}`;
         sourceBytes = delimited ? Buffer.from(mode === 'tsv' ? '项目\t数量\t计算\r\n记录\t4\t\r\n' : '项目,数量,计算\r\n记录,4,\r\n') : await sourceWorkbookFixture();
-        await call('stage_workspace_file', { token, name: delimited ? `源数据.${mode}` : '原始预算.xlsx', blob: sourceBytes.toString('base64') });
-        hostContext = { 'openai/deepLink': { url: `/workspace-file/${token}` } };
-        initial = await call('open_editor');
+        await openSourceView(token, sourceName);
       } else {
         hostContext = {};
         initial = await call('create_spreadsheet', { title: '离线预算', columns: budgetColumns, rows: budgetRows });
@@ -190,7 +209,13 @@ try {
         await apply({ type: 'cells', sheetId: main, cells: [{ row: 1, column: 1, value: 7 }] });
         await save();
         assert.equal(sourceWrites.length, beforeWrites + 1);
-        await frame.locator('[data-action="reload"]').click(); await ready();
+        await frame.locator('[data-action="reload"]').click();
+        await frame.getByRole('alert').filter({ hasText: '请从工作区重新打开文件' }).waitFor();
+        await openSourceView(createHash('sha256').update(`reopened-${mode}`).digest('hex'), sourceName);
+        await page.reload();
+        await canvas.waitFor({ state: 'visible', timeout: 60000 }); await ready();
+        const reopenedDocumentId = (await snapshot()).documentId;
+        assert.notEqual(reopenedDocumentId, documentId);
         assert.equal((await query(main, 1, 1, 1, 1)).cells[0][0].value, '7');
         for (const operation of [
           { type: 'cells', sheetId: main, cells: [{ row: 1, column: 2, formula: '=1+2' }] },
@@ -210,7 +235,7 @@ try {
         }
         await frame.locator('[data-action="saveCopy"]').click(); await ready();
         const copy = await snapshot();
-        assert.notEqual(copy.documentId, documentId);
+        assert.notEqual(copy.documentId, reopenedDocumentId);
         result.steps.push('plain-values-save-reopen-and-lossless-source-save-guard');
       } else if (mode === 'source') {
         const originalBytes = sourceBytes, originalEtag = etag();

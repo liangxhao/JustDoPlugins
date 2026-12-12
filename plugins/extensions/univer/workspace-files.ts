@@ -1,71 +1,36 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { getAgentWorkspaceAccess } from 'openclaw/plugin-sdk/agent-workspace-runtime';
-import { loadAgentHarnessMcpConfig } from 'openclaw/plugin-sdk/agent-harness-runtime';
-import type { OpenClawConfig, OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
+import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { readRegularFileSync, root } from 'openclaw/plugin-sdk/file-access-runtime';
-import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
-import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import {
   AUTHORIZE_FILE_SAVE_TOOL,
-  FILE_DEEP_LINK_PREFIX,
   FILE_OPEN_METHOD_PREFIX,
   FILE_RESOURCE_METHOD_PREFIX,
   FILE_RESOURCE_PREFIX,
   MAX_FILE_BYTES,
   STAGE_FILE_TOOL,
 } from '../../../shared/file-contracts';
-import { resolveNativeAppDataDirectory } from '../../../shared/native-data-directory';
+import {
+  accessWorkspaceFile, openWorkspaceFile, readWorkspaceFileEntry, registerWorkspaceFileMethod,
+  workspaceFileScope, type WorkspaceFileEntry, type WorkspaceFileScope,
+} from '../../../shared/native-workspace-files';
+import { FILE_GRANT_TTL_MS, MAX_FILE_GRANTS } from './file-grants';
 
-const PLUGIN_ID = 'univer-app';
 const SERVER = 'univer';
-const TTL = 10 * 60 * 1000;
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 class SourceFileConflict extends Error {}
 class SourceFileSelectionChanged extends Error {}
-type Handler = Parameters<OpenClawPluginApi['registerGatewayMethod']>[1];
-type Request = Parameters<Handler>[0];
-type Entry = NonNullable<ReturnType<typeof getSessionEntry>>;
-interface Scope {
-  sessionKey: string;
-  sessionId: string;
-  agentId: string;
-}
 interface Grant {
-  scope: Scope;
-  entry: Entry;
+  scope: WorkspaceFileScope;
+  entry: WorkspaceFileEntry;
   directory: string;
   relative: string;
   name: string;
   token: string;
   viewId: string;
   expires: number;
-}
-
-function scopeOf(params: Record<string, unknown>): Scope {
-  const { sessionKey, sessionId, agentId } = params;
-  if (
-    typeof sessionKey !== 'string' ||
-    sessionKey.length > 512 ||
-    typeof sessionId !== 'string' ||
-    !sessionId ||
-    sessionId.length > 128 ||
-    typeof agentId !== 'string' ||
-    !/^[a-z0-9_-]{1,64}$/i.test(agentId) ||
-    !sessionKey.startsWith(`agent:${agentId}:`)
-  )
-    throw new Error('Invalid spreadsheet session.');
-  return { sessionKey, sessionId, agentId };
-}
-
-function readEntry(scope: Scope) {
-  return getSessionEntry({
-    sessionKey: scope.sessionKey,
-    agentId: scope.agentId,
-    readConsistency: 'latest',
-  });
 }
 
 function sourceWriteInput(params: Record<string, unknown>) {
@@ -81,9 +46,9 @@ function sourceWriteInput(params: Record<string, unknown>) {
   return { ifMatch, blob, bytes };
 }
 
-function watchSaveSelection(api: OpenClawPluginApi, scope: Scope) {
+function watchSaveSelection(api: OpenClawPluginApi, scope: WorkspaceFileScope) {
   const readSelection = () => {
-    const entry = readEntry(scope);
+    const entry = readWorkspaceFileEntry(scope);
     if (!entry || entry.sessionId !== scope.sessionId)
       throw new Error('Spreadsheet session changed.');
     return JSON.stringify([
@@ -121,191 +86,40 @@ function watchSaveSelection(api: OpenClawPluginApi, scope: Scope) {
   return { assertCurrent, unsubscribe };
 }
 
-async function access(api: OpenClawPluginApi, request: Request, scope: Scope, expected?: Entry) {
-  const initial = expected ?? readEntry(scope);
-  if (!initial || initial.sessionId !== scope.sessionId)
-    throw new Error('Spreadsheet session changed.');
-  const permissionState = () => {
-    const cfg = api.runtime.config.current();
-    return JSON.stringify({
-      server: cfg.mcp?.servers?.[SERVER],
-      plugins: cfg.plugins,
-      tools: cfg.tools,
-      agents: cfg.agents,
-    });
-  };
-  const initialPermissionState = permissionState();
-  const initialToolOverrides = JSON.stringify(initial.toolOverrides);
-  let boundDirectory: string | undefined;
-  const assertCurrent = () => {
-    const cfg = api.runtime.config.current(),
-      entry = readEntry(scope);
-    const override = cfg.mcp?.servers?.[SERVER];
-    if (
-      request.signal?.aborted ||
-      request.client?.connectionSignal?.aborted ||
-      request.hasCurrentClientAuthority?.() === false ||
-      (boundDirectory && getAgentWorkspaceAccess(boundDirectory)) ||
-      cfg.mcp?.apps?.enabled !== true ||
-      cfg.plugins?.enabled === false ||
-      cfg.plugins?.entries?.[PLUGIN_ID]?.enabled === false ||
-      override?.enabled === false ||
-      entry?.sessionId !== scope.sessionId ||
-      entry.lifecycleRevision !== initial.lifecycleRevision ||
-      entry.spawnedCwd !== initial.spawnedCwd ||
-      entry.sessionRoot !== initial.sessionRoot ||
-      entry.execNode ||
-      entry.repositoryWorkspaceId ||
-      entry.permissionMode !== initial.permissionMode ||
-      entry.sandboxMode !== initial.sandboxMode ||
-      JSON.stringify(entry.toolOverrides) !== initialToolOverrides ||
-      permissionState() !== initialPermissionState
-    )
-      throw new Error('Spreadsheet workspace access is unavailable or changed.');
-  };
-  const dispatch = async (method: string, input: Record<string, unknown>) => {
-    assertCurrent();
-    const result = await dispatchGatewayMethod(method, input);
-    assertCurrent();
-    if (!result.ok) throw new Error(result.error?.message || 'Spreadsheet operation failed.');
-    return result.payload as Record<string, unknown>;
-  };
-  const identity = await dispatch('sessions.describe', {
-    key: scope.sessionKey,
-    agentId: scope.agentId,
-  });
-  if ((identity.session as { sessionId?: string } | null)?.sessionId !== scope.sessionId)
-    throw new Error('Spreadsheet session is unavailable.');
-  const workspace = async () => {
-    const files = await dispatch('sessions.files.list', {
-      sessionKey: scope.sessionKey,
-      agentId: scope.agentId,
-      path: '.',
-    });
-    if (
-      typeof files.root !== 'string' ||
-      !path.isAbsolute(files.root) ||
-      getAgentWorkspaceAccess(files.root)
-    )
-      throw new Error('A local session workspace is required.');
-    return files.root;
-  };
-  const directory = await workspace();
-  boundDirectory = directory;
-  let dataDirectory: string | undefined;
-  const assertBinding = async () => {
-    const loaded = await loadAgentHarnessMcpConfig({
-      workspaceDir: directory,
-      cfg: structuredClone(api.runtime.config.current()) as OpenClawConfig,
-      toolOverrides: initial.toolOverrides,
-    });
-    assertCurrent();
-    const currentDataDirectory = resolveNativeAppDataDirectory(api, SERVER, loaded);
-    if (dataDirectory && currentDataDirectory !== dataDirectory)
-      throw new Error('Spreadsheet library binding changed.');
-    dataDirectory = currentDataDirectory;
-  };
-  await assertBinding();
-  const boundary = await root(directory, {
-    maxBytes: MAX_FILE_BYTES,
-    hardlinks: 'reject',
-    symlinks: 'reject',
-  });
-  return { initial, directory, boundary, dispatch, assertCurrent, assertBinding, workspace,
-    dataDirectory: dataDirectory! };
-}
-
 export function registerWorkspaceFiles(api: OpenClawPluginApi) {
   const grants = new Map<string, Grant>();
   // Serialize saves across views and aliases. Unknown writes are never replayed.
   let saving: Promise<unknown> = Promise.resolve();
-  const handle = (name: string, operation: (request: Request) => Promise<unknown>) =>
-    api.registerGatewayMethod(
-      name,
-      async request => {
-        try {
-          request.respond(true, await operation(request));
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException | undefined)?.code;
-          request.respond(false, undefined, {
-            code: 'UNAVAILABLE',
-            message: code === 'EACCES' || code === 'EPERM' ? 'Access to the spreadsheet or its workspace was denied.'
-              : error instanceof Error ? error.message : 'Spreadsheet operation failed.',
-          });
-        }
-      },
-      { scope: 'operator.admin' },
-    );
-
-  handle(`${FILE_OPEN_METHOD_PREFIX}${SERVER}`, async request => {
-    const { params } = request,
-      scope = scopeOf(params);
-    const filePath = params.filePath;
-    if (
-      typeof filePath !== 'string' ||
-      !filePath ||
-      filePath.length > 4096 ||
-      filePath.includes('\0') ||
-      !['.xlsx', '.csv', '.tsv'].includes(path.extname(filePath).toLowerCase()) ||
-      params.serverName !== SERVER ||
-      params.toolName !== 'preview_file' ||
-      params.entrypointType !== 'file'
-    )
-      throw new Error('Invalid spreadsheet file request.');
-    const ctx = await access(api, request, scope);
-    const relative = path.relative(ctx.directory, path.resolve(ctx.directory, filePath));
-    if (
-      !relative ||
-      path.isAbsolute(relative) ||
-      relative === '..' ||
-      relative.startsWith(`..${path.sep}`)
-    )
-      throw new Error('The spreadsheet must be inside the session workspace.');
-    const file = await ctx.boundary.read(relative);
-    ctx.assertCurrent();
-    if ((await ctx.workspace()) !== ctx.directory)
-      throw new Error('Spreadsheet workspace changed.');
-    if (!file.buffer.length) throw new Error('The spreadsheet file is empty.');
-    const token = randomBytes(32).toString('hex');
-    const launch = await ctx.dispatch('mcp.app.launch', {
-      sessionKey: scope.sessionKey,
-      agentId: scope.agentId,
-      serverName: SERVER,
-      toolName: 'open_editor',
-      entrypointType: 'global',
-      deepLink: `${FILE_DEEP_LINK_PREFIX}${token}`,
-    });
-    if (typeof launch.viewId !== 'string') throw new Error('Spreadsheet view is unavailable.');
-    await ctx.assertBinding();
+  registerWorkspaceFileMethod(api, `${FILE_OPEN_METHOD_PREFIX}${SERVER}`, async request => {
+    const { ctx, scope, relative, name, token, receipt } = await openWorkspaceFile(api, request, SERVER, ['.xlsx', '.csv', '.tsv']);
     const staged = await ctx.dispatch('mcp.app.callTool', {
       sessionKey: scope.sessionKey,
       agentId: scope.agentId,
-      viewId: launch.viewId,
+      viewId: receipt.viewId,
       toolName: STAGE_FILE_TOOL,
-      arguments: { token, name: path.basename(filePath), blob: file.buffer.toString('base64') },
+      arguments: { token, name },
     });
     if (staged.isError) throw new Error('Could not prepare the spreadsheet.');
-    if ((await ctx.workspace()) !== ctx.directory)
-      throw new Error('Spreadsheet workspace changed.');
+    await ctx.assertWorkspace();
     ctx.assertCurrent();
     for (const [id, grant] of grants) if (grant.expires <= Date.now()) grants.delete(id);
-    if (grants.size >= 64) grants.delete(grants.keys().next().value!);
-    grants.set(launch.viewId, {
+    if (grants.size >= MAX_FILE_GRANTS) grants.delete(grants.keys().next().value!);
+    grants.set(receipt.viewId, {
       scope,
       entry: structuredClone(ctx.initial),
       directory: ctx.directory,
       relative,
-      name: path.basename(filePath),
+      name,
       token,
-      viewId: launch.viewId,
-      expires: Date.now() + TTL,
+      viewId: receipt.viewId,
+      expires: Date.now() + FILE_GRANT_TTL_MS,
     });
-    return launch;
+    return receipt;
   });
 
-  handle(`${FILE_RESOURCE_METHOD_PREFIX}${SERVER}`, async request => {
+  registerWorkspaceFileMethod(api, `${FILE_RESOURCE_METHOD_PREFIX}${SERVER}`, async request => {
     const { params } = request,
-      scope = scopeOf(params);
+      scope = workspaceFileScope(params);
     const grant = typeof params.viewId === 'string' ? grants.get(params.viewId) : undefined;
     if (
       !grant ||
@@ -331,7 +145,7 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
     let assertRequestCurrent: (() => void) | undefined;
     let sourceWriteStarted = false;
     try {
-      const ctx = await access(api, request, scope, grant.entry);
+      const ctx = await accessWorkspaceFile(api, request, SERVER, scope, grant.entry);
       assertRequestCurrent = ctx.assertCurrent;
       save?.selection.assertCurrent();
       if (ctx.directory !== grant.directory) throw new Error('Spreadsheet workspace changed.');
@@ -343,16 +157,15 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
       });
       if (view.messageSupported !== true) throw new Error('Spreadsheet is no longer interactive.');
       if (!save) {
+        assertGrantCurrent();
         if (action === 'describe') return { uri, name: grant.name, writable: true };
-        const file = await ctx.boundary.read(grant.relative);
-        ctx.assertCurrent();
         return {
           contents: [
             {
               uri,
               mimeType: 'application/octet-stream',
-              blob: file.buffer.toString('base64'),
-              _meta: { 'openai/resource': { writable: true, etag: hash(file.buffer) } },
+              blob: '',
+              _meta: { 'openai/resource': { writable: true } },
             },
           ],
         };
@@ -393,8 +206,7 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
       const write = async () => {
         assertWritable();
         await ctx.assertBinding();
-        if ((await ctx.workspace()) !== grant.directory)
-          throw new Error('Spreadsheet workspace changed.');
+        await ctx.assertWorkspace();
         const before = await ctx.boundary.read(grant.relative);
         assertWritable();
         if (hash(before.buffer) !== ifMatch) return { outcome: 'conflict' };

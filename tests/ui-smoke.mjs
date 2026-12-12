@@ -72,6 +72,7 @@ try {
     const name = mode.startsWith('univer-') ? 'univer' : analysisFile ? 'perspective' : mode;
     const historyMode = mode === 'univer-history';
     const fileMode = mode === 'univer-file' || mode === 'univer-write';
+    const chunkedFile = fileMode || (analysisFile && !rawJsonFile);
     const writable = mode === 'univer-write';
     const fixture = fileMode
       ? await spreadsheetFixture(false, true)
@@ -86,14 +87,17 @@ try {
           : analysisFile
             ? Buffer.from('编号\t金额\n001\t120\n002\t240')
             : undefined;
-    const analysisFileName = graphFile ? 'graph.json' : rawJsonFile ? 'preview.json' : '分析.tsv';
+    const openedFileName = fileMode ? '预算.xlsx' : graphFile ? 'graph.json' : rawJsonFile ? 'preview.json' : '分析.tsv';
+    const maxChunkBytes = fileMode ? 64 * 1024 : 5;
+    const chunkReads = [];
+    const resourceReads = [];
     let sourceBytes = fixture;
     let missingFileContent = false;
     let writeUnknown = false;
     const sourceWrites = [];
     const etag = () => createHash('sha256').update(sourceBytes).digest('hex');
     const fileToken = 'b'.repeat(64);
-    const fileUri = analysisFile ? 'openclaw-file://analysis-fixture' : `app-file://${fileToken}`;
+    const fileUri = rawJsonFile ? 'openclaw-file://analysis-fixture' : `app-file://${fileToken}`;
     const dir = await mkdtemp(join(tmpdir(), 'mcp-app-ui-'));
     const client = new Client({ name: 'offline-ui-test', version: '1.0.0' });
     await client.connect(
@@ -110,16 +114,15 @@ try {
         name: 'stage_workspace_file',
         arguments: {
           token: fileToken,
-          name: '预算.xlsx',
-          blob: fixture.toString('base64'),
+          name: openedFileName,
         },
       });
       assert.ok(!staged.isError, JSON.stringify(staged));
     }
     const initial = await client.callTool(
-      analysisFile
-        ? { name: 'preview_file', arguments: { file: { name: analysisFileName, resourceUri: fileUri } } }
-        : fileMode
+      rawJsonFile
+        ? { name: 'preview_file', arguments: { file: { name: openedFileName, resourceUri: fileUri } } }
+        : chunkedFile
           ? { name: 'open_editor', arguments: {} }
           : name === 'univer'
             ? {
@@ -164,6 +167,19 @@ try {
     const wrapper = resource.contents[0].text;
     const errors = [],
       requests = [];
+    function assertChunkedRead(from = 0) {
+      const chunks = chunkReads.slice(from);
+      assert.ok(chunks.length > 1, 'The opened file must use more than one AppBridge chunk');
+      let offset = 0;
+      for (const chunk of chunks) {
+        assert.equal(chunk.offset, offset);
+        assert.ok(chunk.length <= maxChunkBytes);
+        offset += chunk.length;
+      }
+      assert.equal(offset, fixture.byteLength);
+      if (fileMode) assert.ok(resourceReads.every(read => read === fileUri), 'Univer may only look up write metadata');
+      else assert.deepEqual(resourceReads, [], 'Perspective must not request the file as a resource');
+    }
     const server = createServer(async (req, res) => {
       if (req.url === '/wrapper') {
         res.setHeader('Content-Type', 'text/html');
@@ -176,17 +192,33 @@ try {
         res.end(
           JSON.stringify(
             historyMode ? { 'ui/view-read-only': true }
-              : fileMode ? { 'openai/deepLink': { url: `/workspace-file/${fileToken}` } } : {},
+              : chunkedFile ? {
+                'openai/deepLink': { url: `/workspace-file/${fileToken}` },
+                openedFile: { name: openedFileName, byteLength: fixture.byteLength, maxChunkBytes },
+              } : {},
           ),
         );
       } else if (req.url === '/initial') {
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(initial));
+      } else if (req.url === '/opened-file-chunk' && req.method === 'POST') {
+        const buffers = [];
+        for await (const data of req) buffers.push(data);
+        const { offset, length } = JSON.parse(Buffer.concat(buffers).toString());
+        if (!chunkedFile || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
+            offset < 0 || length <= 0 || length > maxChunkBytes || offset + length > sourceBytes.byteLength) {
+          res.writeHead(400).end();
+          return;
+        }
+        chunkReads.push({ offset, length });
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.end(sourceBytes.subarray(offset, offset + length));
       } else if (req.url === '/resource') {
         const buffers = [];
         for await (const data of req) buffers.push(data);
         const params = JSON.parse(Buffer.concat(buffers).toString());
-        if ((!fileMode && !analysisFile) || params.uri !== fileUri) {
+        resourceReads.push(params.uri);
+        if ((!fileMode && !rawJsonFile) || params.uri !== fileUri) {
           res.writeHead(404).end();
           return;
         }
@@ -194,31 +226,25 @@ try {
         res.end(
           JSON.stringify(
             missingFileContent ? { contents: [] }
-            : analysisFile
+            : rawJsonFile
               ? {
                   contents: [
                     {
                       uri: fileUri,
                       text: sourceBytes.toString('utf8'),
-                      mimeType: graphFile || rawJsonFile ? 'application/json' : 'text/tab-separated-values',
+                      mimeType: 'application/json',
                       _meta: { 'openai/resource': { writable: true, etag: etag() } },
                     },
                   ],
                 }
-              : writable
-                ? {
-                    contents: [
-                      {
-                        uri: fileUri,
-                        blob: sourceBytes.toString('base64'),
-                        mimeType: 'application/octet-stream',
-                        _meta: {
-                          'openai/resource': { writable: true, etag: etag() },
-                        },
-                      },
-                    ],
-                  }
-                : await client.readResource({ uri: params.uri }),
+              : {
+                  contents: [{
+                    uri: fileUri,
+                    blob: '',
+                    mimeType: 'application/octet-stream',
+                    _meta: { 'openai/resource': { writable } },
+                  }],
+                },
           ),
         );
       } else if (req.url === '/write') {
@@ -331,6 +357,8 @@ try {
         };
         const noTarget = { prepared: true, status: 'no-target', snapshot: null };
         await assertPreview(fixture.toString('utf8'), '9007199254740993');
+        assert.deepEqual(resourceReads, [fileUri], 'The standard preview_file entry still reads its resource');
+        assert.deepEqual(chunkReads, [], 'The standard preview_file entry has no chunk capability');
         assert.equal(await action('sourceView').isVisible(), false);
         assert.equal(await preview.getAttribute('data-preview-appearance'), 'source');
         assert.equal(await preview.locator('.file-preview-icon svg[aria-hidden="true"]').count(), 1);
@@ -472,6 +500,7 @@ try {
         const tab = panel => viewer.locator(`perspective-viewer-tab[slot="tab-${panel}"]`);
         await grid('nodes').getByText('Graph Alpha', { exact: true }).waitFor();
         await grid('nodes').getByText('Graph Beta', { exact: true }).waitFor();
+        assertChunkedRead();
         await page.setViewportSize({ width: 420, height: 790 });
         const chartTools = editor.getByRole('toolbar', { name: '图表面板' });
         const addChart = chartTools.getByRole('button', { name: '新增图表', exact: true });
@@ -487,8 +516,7 @@ try {
         await grid('edges').getByText('Graph Link', { exact: true }).waitFor();
         await viewer.evaluate(element => { globalThis.graphFileViewer = element; });
         const tool = name => page.evaluate(name => globalThis.bridge.callTool({ name, arguments: {} }), name);
-        const resourceReads = () => requests.filter(url => new URL(url).pathname === '/resource').length;
-        const readsBefore = resourceReads();
+        const readsBefore = chunkReads.length;
         const callsBefore = await page.evaluate(() => globalThis.businessCalls);
         const toolbar = editor.locator('[data-app-toolbar]');
         const action = name => toolbar.locator(`[data-action="${name}"]`);
@@ -518,7 +546,8 @@ try {
         await grid('edges').getByText('Graph Link', { exact: true }).waitFor();
         assert.equal(await pre.isVisible(), false);
         assert.equal(await viewer.evaluate(element => element === globalThis.graphFileViewer), true);
-        assert.equal(resourceReads(), readsBefore);
+        assert.equal(chunkReads.length, readsBefore);
+        assert.deepEqual(resourceReads, []);
         assert.equal(await page.evaluate(() => globalThis.businessCalls), callsBefore);
         await page.evaluate(() => globalThis.bridge.setHostContext({ 'ui/shared-header': null }));
         await editor.locator('html:not([data-shared-header])').waitFor();
@@ -545,6 +574,7 @@ try {
           .filter({ hasText: '只读预览' })
           .waitFor({ timeout: 90000 });
         await editor.locator('.title:not(:disabled)').waitFor();
+        assertChunkedRead();
         await page.setViewportSize({ width: 420, height: 790 });
         assert.equal(
           await editor.locator('[data-app-toolbar] #status').isVisible(),
@@ -604,7 +634,7 @@ try {
         assert.deepEqual(errors, []);
         await writeFile(
           join(reports, 'perspective-file-proof.json'),
-          JSON.stringify({ sourceReadOnly: true, savedCopy: true, requests, errors }, null, 2),
+          JSON.stringify({ sourceReadOnly: true, savedCopy: true, chunks: chunkReads.length, requests, errors }, null, 2),
         );
         console.log(
           'perspective: TSV file preview, configuration and saved copy passed; source unchanged',
@@ -617,6 +647,8 @@ try {
           .filter({ hasText: '已保存' })
           .waitFor({ timeout: 90000 });
         await editor.locator('.title:not(:disabled)').waitFor();
+        assertChunkedRead();
+        assert.deepEqual(resourceReads, [fileUri], 'The writable preview fetches only its write permission metadata');
         assert.equal(
           await editor.getByRole('button', { name: '保存副本', exact: true }).isVisible(),
           true,
@@ -702,7 +734,8 @@ try {
               sourceConflictVisibleAt420px: true,
               uncertainWriteNotRetried: true,
               writeRequests: sourceWrites.length,
-              host: 'Isolated AppBridge source resource fixture; filesystem admission is covered separately',
+              chunks: chunkReads.length,
+              host: 'Isolated AppBridge chunk fixture; filesystem admission is covered separately',
               requests,
               errors,
             },
@@ -721,6 +754,7 @@ try {
           .filter({ hasText: '只读预览' })
           .waitFor({ timeout: 90000 });
         await editor.locator('.title:not(:disabled)').waitFor();
+        assertChunkedRead();
         assert.equal(await editor.locator('.title').getAttribute('readonly'), '');
         const modelContext = await page.evaluate(() => JSON.stringify(globalThis.context));
         assert.ok(
@@ -750,12 +784,20 @@ try {
         );
         assert.equal(exported.getWorksheet('部门预算').getCell('C5').formula, 'SUM(C3:C4)');
         assert.equal(exported.getWorksheet('部门预算').getCell('C5').result, 125000);
+        const initialChunks = chunkReads.length;
+        const lastReloadChunk = page.waitForResponse(response => {
+          if (new URL(response.url()).pathname !== '/opened-file-chunk' || !response.ok()) return false;
+          const { offset, length } = response.request().postDataJSON();
+          return offset + length === fixture.byteLength;
+        });
         await editor.getByRole('button', { name: '重新读取', exact: true }).click();
+        await lastReloadChunk;
         await editor
           .locator('[data-app-toolbar] #status')
           .filter({ hasText: '只读预览' })
           .waitFor();
         await editor.locator('.title:not(:disabled)').waitFor();
+        assertChunkedRead(initialChunks);
         await page.screenshot({
           path: join(reports, 'screenshots', 'univer-xlsx-preview.png'),
         });
@@ -807,7 +849,8 @@ try {
         const largeDocument = library.documents.find(item => item.title === '大工作簿');
         assert.ok(largeDocument);
         const savedLarge = (await client.callTool({ name: 'read_document', arguments: { id: largeDocument.id } })).structuredContent;
-        assert.equal(savedLarge.data.workbook.sheets.sheet1.cellData[499][0].v, cell);
+        assert.ok(savedLarge.dataBytes > 10 * 1024 * 1024);
+        assert.equal(savedLarge.data, undefined);
         await editor.getByRole('button', { name: '文档', exact: true }).click();
         await editor.locator('#library .document').getByText('大工作簿', { exact: true }).click();
         await editor.locator('#editor:not([hidden]) canvas[id^="univer-sheet-main-canvas"]').waitFor();
@@ -823,7 +866,8 @@ try {
             {
               readOnly: true,
               sourceBytes: fixture.length,
-              privateSnapshot: true,
+              chunks: initialChunks,
+              reloadChunks: chunkReads.length - initialChunks,
               sourceEditingRequiresNativeHost: true,
               xlsxImported: true,
               xlsxExported: true,

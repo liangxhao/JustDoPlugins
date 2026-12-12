@@ -14,6 +14,7 @@ view authorized by the host when several workbooks are open.
 - Read a saved workbook and its revision with `read_document`, or use `read_range`
   for a range of values and formulas. Pass the exact document ID, sheet ID and
   `expectedRevision` when updating cells with `update_cells`.
+  When only `dataBytes` is returned with the metadata, inspect sheets by ID and read ranges in pages.
 - Inspect supported operations, sheets, styles, ranges or resources with
   `inspect_spreadsheet`. Apply one operation per `edit_spreadsheet` call at the
   current revision. Use the engine's worksheet and row or column commands to

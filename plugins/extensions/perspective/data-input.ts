@@ -41,7 +41,7 @@ export type AnalysisTableFactory = (
   options?: { list_flatten?: 'stringify' },
 ) => Promise<InputTable>;
 
-export function bytesFromBase64(value: string): Uint8Array {
+export function bytesFromBase64(value: string): Uint8Array<ArrayBuffer> {
   if (!value.length || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     throw new Error('Input blob must be valid base64.');
   const bytes = bytesFromBinaryString(atob(value));
@@ -66,6 +66,39 @@ function columnRecords(value: unknown) {
   ));
 }
 
+export async function readArrowTable(buffer: ArrayBuffer, createTable: AnalysisTableFactory) {
+  const bytes = new Uint8Array(buffer);
+  inspectArrowInput(bytes);
+  let table: InputTable | undefined, view: InputView | undefined;
+  try {
+    table = await createTable(buffer, { list_flatten: 'stringify' });
+    const schema = await table.schema();
+    const size = await table.size();
+    if (Object.keys(schema).length > MAX_COLUMNS || size > MAX_ROWS)
+      throw new Error('Arrow input exceeds 5000 rows or 100 columns.');
+    view = await table.view();
+    const rows: unknown[] = [];
+    let jsonBytes = 0;
+    // A compact dictionary and repeated column names can expand substantially
+    // in JSON. Stop incrementally instead of materializing every row first.
+    for (let offset = 0; offset < size; offset += 64) {
+      const page = await view.to_json({ start_row: offset, end_row: Math.min(size, offset + 64) });
+      jsonBytes += new TextEncoder().encode(JSON.stringify(page)).byteLength;
+      if (jsonBytes > MAX_DOCUMENT_BYTES)
+        throw new Error(`Decoded Arrow records exceed ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB.`);
+      rows.push(...page);
+    }
+    // JSON numbers cannot carry arbitrary Arrow int64 values losslessly.
+    for (const row of rows as Record<string, unknown>[])
+      for (const [name, type] of Object.entries(schema))
+        if (type === 'integer' && row[name] != null && !Number.isSafeInteger(row[name]))
+          throw new Error(`Arrow integer column "${name}" exceeds exact JSON number precision.`);
+    return { rows, schema };
+  } finally {
+    try { await view?.delete(); } finally { await table?.delete(); }
+  }
+}
+
 /** Pure text parsing preserves strings such as identifiers with leading zeroes. */
 export async function parseAnalysisInput(
   untrusted: AnalysisInput,
@@ -78,36 +111,7 @@ export async function parseAnalysisInput(
   if (input.format === 'arrow') {
     if (input.blob === undefined || !createTable)
       throw new Error('Arrow input requires a binary blob and the local engine.');
-    const bytes = bytesFromBase64(input.blob);
-    inspectArrowInput(bytes);
-    let table: InputTable | undefined, view: InputView | undefined;
-    try {
-      table = await createTable(bytes.buffer as ArrayBuffer, { list_flatten: 'stringify' });
-      const schema = await table.schema();
-      const size = await table.size();
-      if (Object.keys(schema).length > MAX_COLUMNS || size > MAX_ROWS)
-        throw new Error('Arrow input exceeds 5000 rows or 100 columns.');
-      view = await table.view();
-      const rows: unknown[] = [];
-      let jsonBytes = 0;
-      // A compact dictionary and repeated column names can expand substantially
-      // in JSON. Stop incrementally instead of materializing every row first.
-      for (let offset = 0; offset < size; offset += 64) {
-        const page = await view.to_json({ start_row: offset, end_row: Math.min(size, offset + 64) });
-        jsonBytes += new TextEncoder().encode(JSON.stringify(page)).byteLength;
-        if (jsonBytes > MAX_DOCUMENT_BYTES)
-          throw new Error(`Decoded Arrow records exceed ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB.`);
-        rows.push(...page);
-      }
-      // JSON numbers cannot carry arbitrary Arrow int64 values losslessly.
-      for (const row of rows as Record<string, unknown>[])
-        for (const [name, type] of Object.entries(schema))
-          if (type === 'integer' && row[name] != null && !Number.isSafeInteger(row[name]))
-            throw new Error(`Arrow integer column "${name}" exceeds exact JSON number precision.`);
-      data = { rows, schema: { ...schema, ...input.schema } };
-    } finally {
-      try { await view?.delete(); } finally { await table?.delete(); }
-    }
+    data = await readArrowTable(bytesFromBase64(input.blob).buffer, createTable);
   } else {
     const text = input.text ?? new TextDecoder('utf-8', { fatal: true }).decode(bytesFromBase64(input.blob!));
     if (new TextEncoder().encode(text).byteLength > MAX_DOCUMENT_BYTES)
