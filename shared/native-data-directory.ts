@@ -30,9 +30,10 @@ export function resolveNativeAppDataDirectory(api: OpenClawPluginApi, kind: AppD
     throw new NativeAppDataBindingError('The extension MCP environment is invalid.');
   const values: Record<string, string> = {};
   for (const [key, value] of Object.entries(environment)) {
-    if (typeof value !== 'string' || !['MCP_APP_DATA_DIR', 'PLUGIN_ROOT', 'PLUGIN_DATA'].includes(process.platform === 'win32' ? key.toUpperCase() : key))
+    const name = process.platform === 'win32' ? key.toUpperCase() : key;
+    if (typeof value !== 'string' || !['MCP_APP_DATA_DIR', 'PLUGIN_ROOT', 'PLUGIN_DATA'].includes(name))
       throw new NativeAppDataBindingError('The extension MCP environment is not a supported local library binding.');
-    values[key] = value;
+    if (name === 'PLUGIN_DATA') values[key] = value;
   }
   // An MCP name or native plugin ID is not a substitute for the SDK directory binding.
   if (resolveAppDataDirectory(kind, values) !== directory)

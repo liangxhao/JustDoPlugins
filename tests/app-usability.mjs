@@ -50,7 +50,7 @@ try {
     const client = new Client({ name: 'Offline human and agent workflow verification', version: '1' });
     const transport = new StdioClientTransport({
       command: process.execPath, args: [resolve(`plugins/extensions/${kind}/dist/server.cjs`)],
-      env: { ...process.env, MCP_APP_DATA_DIR: directory }, stderr: 'pipe',
+      env: { PLUGIN_DATA: directory }, stderr: 'pipe',
     });
     let server, context, page;
     try {

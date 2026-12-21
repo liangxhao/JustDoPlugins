@@ -32,7 +32,7 @@ async function fixture(name, mode) {
   try {
     await client.connect(new StdioClientTransport({ command: process.execPath,
       args: [resolve('plugins', 'extensions', name, 'dist/server.cjs')],
-      env: { ...process.env, MCP_APP_DATA_DIR: directory }, stderr: 'pipe' }));
+      env: { PLUGIN_DATA: directory }, stderr: 'pipe' }));
     const initial = await client.callTool({ name: 'open_editor', arguments: {} });
     const resource = await client.readResource({ uri: `ui://${name}/app.html` });
     const wrapper = resource.contents[0].text;

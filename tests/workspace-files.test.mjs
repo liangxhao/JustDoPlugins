@@ -264,6 +264,7 @@ test('file opener refuses stale identity, outside paths, remote workspaces and i
     'remote',
     'override',
     'binding',
+    'standalone-binding',
     'missing-data',
     'disabled',
     'authority',
@@ -276,6 +277,8 @@ test('file opener refuses stale identity, outside paths, remote workspaces and i
     if (scenario === 'override')
       f.config.mcp.servers = { univer: { url: 'https://example.invalid/mcp' } };
     if (scenario === 'binding') f.config.mcp.servers.univer.env.PLUGIN_DATA = resolve('different-library');
+    if (scenario === 'standalone-binding')
+      f.config.mcp.servers.univer.env = { MCP_APP_DATA_DIR: f.pluginConfig.dataDirectory };
     if (scenario === 'missing-data') delete f.pluginConfig.dataDirectory;
     if (scenario === 'disabled') f.config.plugins.entries['univer-app'] = { enabled: false };
     const [ok] = await f.run(params, () => scenario !== 'authority');

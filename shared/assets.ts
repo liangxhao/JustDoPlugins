@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 
@@ -12,24 +12,14 @@ const LOOPBACK_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src dat
   "connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; " +
   "script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:";
 
-function readVerifiedAppHtml(directory: string) {
-  const html = readFileSync(join(directory, 'app.html'));
-  const integrity = JSON.parse(readFileSync(join(directory, 'integrity.json'), 'utf8')) as {
-    assets: Record<string, string>;
-  };
-  for (const file of ['server.cjs', 'app.html'])
-    if (!Object.hasOwn(integrity.assets, file))
-      throw new Error('Missing application asset fingerprint.');
-  for (const file of Object.keys(integrity.assets)) {
-    if (isAbsolute(file) || !resolve(directory, file).startsWith(resolve(directory) + sep))
-      throw new Error('Invalid application asset path.');
-    const hash = createHash('sha256')
-      .update(file === 'app.html' ? html : readFileSync(join(directory, file)))
-      .digest('hex');
-    if (hash !== integrity.assets[file])
-      throw new Error('Application asset integrity check failed. Reinstall the complete package.');
-  }
-  return html;
+async function readVerifiedAsset(directory: string, file: string, expectedHash: string) {
+  const assetPath = resolve(directory, file);
+  if (isAbsolute(file) || !assetPath.startsWith(resolve(directory) + sep))
+    throw new Error('Invalid application asset path.');
+  const bytes = await readFile(assetPath);
+  if (createHash('sha256').update(bytes).digest('hex') !== expectedHash)
+    throw new Error('Application asset integrity check failed. Reinstall the complete package.');
+  return bytes;
 }
 
 // WASM runs in this isolated loopback page, never by relaxing the host sandbox.
@@ -83,30 +73,49 @@ async function serveEditor(html: Uint8Array) {
   };
 }
 
-/** Serve the verified editor through a loopback-backed MCP resource. */
+/** Start the editor resource on the first UI read. Tool-only sessions need no listener. */
 export async function createAppUiResource(directory: string, uri: string) {
-  const editor = await serveEditor(readVerifiedAppHtml(directory));
-  let text: string | undefined = editor.wrapper;
-  let closed: Promise<void> | undefined;
+  const integrity = JSON.parse(await readFile(join(directory, 'integrity.json'), 'utf8')) as {
+    assets: Record<string, string>;
+  };
+  if (!Object.hasOwn(integrity.assets, 'server.cjs') || !Object.hasOwn(integrity.assets, 'app.html'))
+    throw new Error('Missing application asset fingerprint.');
+  const { 'app.html': htmlHash, ...serverAssets } = integrity.assets;
+  for (const [file, hash] of Object.entries(serverAssets))
+    await readVerifiedAsset(directory, file, hash);
   const descriptor = { uri, mimeType: UI_MIME };
+  let editor: ReturnType<typeof serveEditor> | undefined;
+  let closed = false;
+  let closing: Promise<void> | undefined;
   return {
     descriptor,
-    read(): ReadResourceResult {
-      if (text === undefined) throw new Error('Application UI resource is closed.');
+    async read(): Promise<ReadResourceResult> {
+      if (closed) throw new Error('Application UI resource is closed.');
+      editor ??= readVerifiedAsset(directory, 'app.html', htmlHash).then(html => {
+        if (closed) throw new Error('Application UI resource is closed.');
+        return serveEditor(html);
+      }).catch(error => {
+        editor = undefined;
+        throw error;
+      });
+      const { origin, wrapper } = await editor;
+      if (closed) throw new Error('Application UI resource is closed.');
       return {
         contents: [{
           ...descriptor,
-          text,
+          text: wrapper,
           _meta: { ui: {
-            csp: { connectDomains: [], resourceDomains: [], frameDomains: [editor.origin] },
+            csp: { connectDomains: [], resourceDomains: [], frameDomains: [origin] },
             prefersBorder: true,
           } },
         }],
       };
     },
     close() {
-      text = undefined;
-      return closed ??= editor.close();
+      closed = true;
+      closing ??= editor?.then(resource => resource.close(), () => {});
+      editor = undefined;
+      return closing;
     },
   };
 }

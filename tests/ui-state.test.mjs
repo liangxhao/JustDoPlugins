@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom';
 // Exercise the real shared App lifecycle with a small editor. Real Univer and
 // Perspective behavior is covered separately by the browser checks.
 const bundle = await build({
+  define: { __APP_VERSION__: '"0.1.0"' },
   stdin: {
     contents: `import {mountApp} from './shared/ui'; import {z} from 'zod';
 globalThis.startFixture = () => mountApp('Univer', async (container, changed) => {

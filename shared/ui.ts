@@ -19,6 +19,8 @@ import {
   OPEN_FILE_TOOL,
 } from './file-contracts';
 
+declare const __APP_VERSION__: string;
+
 export interface Editor extends LiveEditor {
   load(document: AppDocument, signal: AbortSignal): Promise<void>;
   hasSource?(): boolean;
@@ -242,7 +244,7 @@ export function mountApp(
   const profile = createLiveEditorProfile(options.kind === 'univer' ? 'spreadsheet' : 'analysis', {
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: true,
   });
-  const app = createApp({ name: label, version: '0.1.0' }, {
+  const app = createApp({ name: label, version: __APP_VERSION__ }, {
     tools: {}, experimental: { [LIVE_EDITOR_CAPABILITY]: profile },
   }, { autoResize: false });
   const readOnlyView = () => isReadOnlyAppView(app);

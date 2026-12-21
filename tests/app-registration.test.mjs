@@ -57,9 +57,12 @@ test('an unregistered UI or unsupported App contract cannot silently skip the ga
 test('stale sources and modified built assets cannot reuse an old App proof', () =>
   fixture(async root => {
     await plugin(root, 'sample', {
+      version: '0.1.0',
       mcpApp: { contractVersion: 1 },
       openclaw: { extensions: ['./dist/extension.cjs'] },
     });
+    const native = join(root, 'plugins/extensions/sample/openclaw.plugin.json');
+    await writeFile(native, JSON.stringify({ version: '0.1.0' }));
     const dist = join(root, 'plugins/extensions/sample/dist');
     await mkdir(dist);
     const sourceFiles = ['plugins/extensions/sample/app.ts'];
@@ -71,12 +74,16 @@ test('stale sources and modified built assets cannot reuse an old App proof', ()
     await writeFile(
       join(dist, 'integrity.json'),
       JSON.stringify({
+        version: '0.1.0',
         sourceFiles,
         sourceHash: await sourceFingerprint(sourceFiles, root),
         assets,
       }),
     );
     await assertFreshAppBuild('sample', root);
+    await writeFile(native, JSON.stringify({ version: '0.2.0' }));
+    await assert.rejects(() => assertFreshAppBuild('sample', root), /manifest version must match/);
+    await writeFile(native, JSON.stringify({ version: '0.1.0' }));
     await writeFile(join(root, sourceFiles[0]), 'export const changed = true;');
     await assert.rejects(() => assertFreshAppBuild('sample', root), /sources changed/);
     await writeFile(join(root, sourceFiles[0]), 'export {};');

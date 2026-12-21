@@ -68,7 +68,7 @@ async function decodeXlsx(bytes) {
 try {
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [resolve('plugins/extensions/univer/dist/server.cjs')],
-    env: { ...process.env, MCP_APP_DATA_DIR: directory }, stderr: 'pipe',
+    env: { PLUGIN_DATA: directory }, stderr: 'pipe',
   }));
   wrapper = (await client.readResource({ uri: 'ui://univer/app.html' })).contents[0].text;
   server = createServer(async (request, response) => {

@@ -17,7 +17,7 @@ OpenClaw 管理相对安装路径、服务启动与停止；卸载或停用扩�
 ## 数据与并发
 
 两个扩展在 MCP 清单中用 `env.PLUGIN_DATA: "${PLUGIN_DATA}"` 声明持久目录需求。接入方通过自己的插件数据 SDK 准备目录，使用公开配置把同一绝对目录提供给 MCP 子进程的 `PLUGIN_DATA` 和原生扩展的 `config.dataDirectory`。原生代码从公开实时接口 `api.runtime.config.current()` 的自身 `api.id` 条目 `plugins.entries[id].config.dataDirectory` 读取，不使用注册时的静态配置快照，也不猜测宿主目录。目录和配置可在线准备，不因准备目录停止或重启 Gateway；MCP 连接使用已展开配置，不把占位符原样交给子进程，无需运行时补丁。
-两个服务共用目录选择规则：显式 `MCP_APP_DATA_DIR` 优先，其次使用 `PLUGIN_DATA`。两者都缺少时明确拒绝启动；独立运行必须配置绝对数据目录。原生文件操作会校验当前有效 MCP 启动定义及其最终目录与 SDK 配置一致，不把 MCP 名字或插件归属元数据当作权限证明。Univer 和 Perspective 保存 `documents.sqlite`。Univer 源文件备份保存在自身目录的 `backups/`。这里保存应用文档，不保存聊天、模型凭据或原生执行状态。
+在使用 `plugin-data/<插件 ID>/` 布局的宿主中，Univer 和 Perspective 分别使用 `plugin-data/univer-app/` 和 `plugin-data/perspective-app/`。各自的 `documents.sqlite` 和 SQLite 辅助文件保存在同一个目录，Univer 源文件备份保存在 `backups/`。两个服务优先使用宿主注入的 `PLUGIN_DATA`。`MCP_APP_DATA_DIR` 仅在独立运行且缺少受管目录配置时生效。两项都缺少时明确拒绝启动。原生文件操作会校验当前有效 MCP 启动定义的受管目录与 SDK 配置一致。这里保存应用文档，不保存聊天、模型凭据或原生执行状态。
 文档库是当前用户的跨会话文件集合，并非当前对话的消息列表。
 
 本次按新的持久目录契约接入，不兼容旧默认目录，也不自动读取、复制或删除旧文件。接入方需要给当前 MCP 服务提供正确的插件专属数据根。
@@ -37,7 +37,7 @@ Univer 的 stdio 服务使用纯数据操作契约，真实表格引擎在浏览
 
 两个应用都通过标准 MCP Apps `ui://` 和 AppBridge 交互。各应用按实际能力声明文件、手动或工具结果入口。
 
-应用的 JS、CSS、WASM 和字体均随交付包提供。`shared/assets.ts` 核对完整性，再通过同一 `ui://` 资源接口返回页面。Univer 和 Perspective 的 WASM 界面由 MCP 进程中的受限回环服务提供。它监听随机端口，并检查 Host、请求方法和随机路径。资源声明只放行该本机 frame origin。
+应用的 JS、CSS、WASM 和字体均随交付包提供。MCP 服务在启动时核对服务端资源，在首次读取 `ui://` 时核对界面内容并启动受限回环服务。同一进程内的并发读取共用一次初始化。只发现或调用工具时无需加载界面资源或监听端口。回环服务检查 Host、请求方法和随机路径。资源声明只放行该本机 frame origin。
 该页面自己的 CSP 只允许内嵌脚本、Blob 模块/Worker 和 WASM，禁止网络连接和表单提交。
 外层桥只在确切的父窗口与该编辑 frame 之间转发 JSON-RPC，不改变 OpenClaw 的 CSP。
 原生 opaque 内容的后代 frame 同样具有 opaque origin，因此 App 内部 relay 允许该

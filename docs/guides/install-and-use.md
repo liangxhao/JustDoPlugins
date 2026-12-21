@@ -33,7 +33,7 @@
 
 两个扩展声明需要持久插件目录，宿主通过插件数据 SDK 准备目录，并把同一绝对路径提供给 MCP 的 `PLUGIN_DATA` 和扩展的 `config.dataDirectory`。插件通过 SDK 实时配置读取自身目录，不猜宿主路径，也不依赖注册时快照；目录和配置可在线准备，不因目录准备停止或重启 Gateway。缺少配置时明确拒绝运行；本次不兼容旧默认目录，不自动读取、复制或删除旧文件。停用或卸载父扩展时，接入方须撤下它生成的 MCP 配置及应用入口，按数据保留策略处理用户文档。
 
-备份文档库前先停用相关扩展并确认写入已结束，再复制整个 SDK 提供的数据目录，包括 SQLite WAL 和 Univer 的 `backups/`。独立调试 MCP 可用 `MCP_APP_DATA_DIR` 显式指定绝对目录；原生源文件操作仍须校验 SDK 提供目录与当前有效 MCP 服务目录一致，不以 MCP 名字或归属字段代替权限。
+备份文档库前先停用相关扩展并确认写入已结束，再复制整个 SDK 提供的数据目录，包括 SQLite WAL 和 Univer 的 `backups/`。原生源文件操作会核对 SDK 提供的目录与当前 MCP 服务的 `PLUGIN_DATA` 一致。
 
 ## 常见问题
 
@@ -50,13 +50,13 @@
 构建后，从仓库根目录为单个服务指定独立的绝对数据目录。以下是 PowerShell 示例。
 
 ```powershell
-$env:MCP_APP_DATA_DIR = Join-Path ([System.IO.Path]::GetTempPath()) ('univer-debug-' + [guid]::NewGuid())
+$env:PLUGIN_DATA = Join-Path ([System.IO.Path]::GetTempPath()) ('univer-debug-' + [guid]::NewGuid())
 node plugins/extensions/univer/dist/server.cjs
 
 # 在另一个终端启动 Perspective
-$env:MCP_APP_DATA_DIR = Join-Path ([System.IO.Path]::GetTempPath()) ('perspective-debug-' + [guid]::NewGuid())
+$env:PLUGIN_DATA = Join-Path ([System.IO.Path]::GetTempPath()) ('perspective-debug-' + [guid]::NewGuid())
 node plugins/extensions/perspective/dist/server.cjs
 ```
 
-手动配置 stdio 客户端时，将对应入口解析为本地实际路径后填入参数，并在进程环境中提供 `MCP_APP_DATA_DIR`。
+手动配置 stdio 客户端时，将对应入口解析为本地实际路径后填入参数，并在进程环境中提供指向隔离目录的 `PLUGIN_DATA`。
 独立 stdio 调试没有加载原生扩展的额外文件接口；完整接入与验证要求见[开发指南](../development/README.md)。

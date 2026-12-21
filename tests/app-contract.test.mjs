@@ -92,7 +92,7 @@ for (const name of apps) {
           new StdioClientTransport({
             command: process.execPath,
             args: [resolve('plugins', 'extensions', name, 'dist/server.cjs')],
-            env: { ...process.env, MCP_APP_DATA_DIR: directory },
+            env: { PLUGIN_DATA: directory },
             stderr: 'pipe',
           }),
         );

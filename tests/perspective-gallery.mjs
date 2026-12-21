@@ -86,7 +86,7 @@ try {
     new StdioClientTransport({
       command: process.execPath,
       args: [resolve('plugins/extensions/perspective/dist/server.cjs')],
-      env: { ...process.env, MCP_APP_DATA_DIR: dataDirectory },
+      env: { PLUGIN_DATA: dataDirectory },
       stderr: 'pipe',
     }),
   );

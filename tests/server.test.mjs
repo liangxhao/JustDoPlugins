@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, cp } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, cp, rename, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -7,12 +7,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-async function connect(name, dir) {
+async function connect(name, dir, pluginData) {
   const client = new Client({ name: 'apps-test', version: '1.0.0' });
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(dir, 'package/server.cjs')],
-    env: { ...process.env, MCP_APP_DATA_DIR: dir },
+    env: { PLUGIN_DATA: pluginData ?? dir, ...(pluginData ? { MCP_APP_DATA_DIR: dir } : {}) },
     stderr: 'pipe',
   });
   await client.connect(transport);
@@ -83,6 +83,9 @@ for (const name of ['univer', 'perspective']) {
         'nested table dependency is attributed',
       );
       assert.ok(identities.includes('regular-layout@0.8.1'), 'embedded viewer layout is attributed');
+      const worker = await readFile(join(directory, 'validation-worker.mjs'), 'utf8');
+      assert.match(worker, /^\/\/ perspective-schema-source:@perspective-dev\//m);
+      assert.doesNotMatch(worker, /^\/\/ perspective-schema-source:(?:[a-z]:)?[\\/]/im);
     }
     for (const pkg of notices) {
       assert.ok(pkg.notices.length > 0, `${pkg.name} must include attribution files`);
@@ -95,13 +98,19 @@ for (const name of ['univer', 'perspective']) {
 
   test(`${name}: actual MCP discovery, local UI, persistence and conflicting writes`, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mcp-app-test-'));
+    const dataDirectory = join(dir, 'state', 'plugin-data', `${name}-app`);
+    const html = join(dir, 'package', 'app.html');
     let client;
     try {
       await cp(resolve('plugins', 'extensions', name, 'dist'), join(dir, 'package'), {
         recursive: true,
       });
-      client = await connect(name, dir);
+      // Discovery must work while the UI asset is unavailable.
+      await rename(html, html + '.held');
+      client = await connect(name, dir, dataDirectory);
       const { tools } = await client.listTools();
+      const native = JSON.parse(await readFile(`plugins/extensions/${name}/openclaw.plugin.json`, 'utf8'));
+      assert.equal(client.getServerVersion()?.version, native.version);
       const entry = tools.find(tool => tool.name === 'open_editor');
       for (const tool of tools) {
         assert.deepEqual(
@@ -115,7 +124,14 @@ for (const name of ['univer', 'perspective']) {
       }
       assert.deepEqual(entry._meta['openai/ui'].entrypoints, [{ type: 'global' }]);
       assert.deepEqual(entry._meta.ui.visibility, ['app']);
-      const { contents } = await client.readResource({ uri: entry._meta.ui.resourceUri });
+      const resourceRequest = { uri: entry._meta.ui.resourceUri };
+      await assert.rejects(client.readResource(resourceRequest), /ENOENT/);
+      await rename(html + '.held', html);
+      const [{ contents }, concurrent] = await Promise.all([
+        client.readResource(resourceRequest),
+        client.readResource(resourceRequest),
+      ]);
+      assert.deepEqual(concurrent.contents, contents);
       const wrapper = contents[0];
       assert.equal(wrapper.mimeType, 'text/html;profile=mcp-app');
       const editorUrl = wrapper.text.match(/src="(http[^" ]+)"/)[1];
@@ -186,7 +202,9 @@ for (const name of ['univer', 'perspective']) {
       assert.equal(endOfLibrary.structuredContent.hasMore, false);
       const invalidWindow = await client.callTool({ name: 'list_documents', arguments: { offset: -1 } });
       assert.equal(invalidWindow.isError, true);
-      const database = new DatabaseSync(join(dir, 'documents.sqlite'));
+      await assert.rejects(stat(join(dir, 'documents.sqlite')), { code: 'ENOENT' });
+      await assert.rejects(stat(join(dir, 'package', 'documents.sqlite')), { code: 'ENOENT' });
+      const database = new DatabaseSync(join(dataDirectory, 'documents.sqlite'));
       const insert = database.prepare('INSERT INTO documents VALUES (?,?,?,?,?,?)');
       for (let index = 0; index < 101; index++) {
         insert.run(crypto.randomUUID(), name, `Archive ${index}`, 1,
@@ -202,7 +220,7 @@ for (const name of ['univer', 'perspective']) {
         document.data.workbook.styles = { currency: { n: { pattern: '¥#,##0.00' } } };
         document.data.workbook.sheets.sheet1.cellData[3] = { 1: { v: 0, s: 'currency' } };
       }
-      const otherClient = await connect(name, dir);
+      const otherClient = await connect(name, dir, dataDirectory);
       try {
         const update = await client.callTool({
           name: 'save_document',
@@ -277,7 +295,7 @@ for (const name of ['univer', 'perspective']) {
         );
       }
       await client.close();
-      client = await connect(name, dir);
+      client = await connect(name, dir, dataDirectory);
       const restored = await client.callTool({
         name: 'open_document',
         arguments: { id: document.id },

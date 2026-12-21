@@ -54,6 +54,7 @@ export function readWorkspaceFileEntry(scope: WorkspaceFileScope) {
     sessionKey: scope.sessionKey,
     agentId: scope.agentId,
     readConsistency: 'latest',
+    hydrateSkillPromptRefs: false,
   });
 }
 

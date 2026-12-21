@@ -17,6 +17,8 @@ import { DocumentStore } from './store';
 import { appIcons } from './icons';
 import { prepareAppDataDirectory } from './data-directory';
 
+declare const __APP_VERSION__: string;
+
 export interface DomainTool {
   name: string;
   description: string;
@@ -164,7 +166,7 @@ export async function startServer(
     ...domainTools,
   ];
   const server = new Server(
-    { name: `${kind}-app`, version: '0.1.0', icons },
+    { name: `${kind}-app`, version: __APP_VERSION__, icons },
     {
       capabilities: { tools: {}, resources: {} },
       instructions: options?.instructions ?? [

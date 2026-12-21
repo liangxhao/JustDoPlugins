@@ -16,7 +16,7 @@ test('Perspective rejects lossy filters, wrong legacy targets and invalid empty-
     await client.connect(new StdioClientTransport({
       command: process.execPath,
       args: [join(directory, 'package/server.cjs')],
-      env: { ...process.env, MCP_APP_DATA_DIR: join(directory, 'data') },
+      env: { PLUGIN_DATA: join(directory, 'data') },
       stderr: 'pipe',
     }));
     const call = (name, input) => client.callTool({ name, arguments: input });

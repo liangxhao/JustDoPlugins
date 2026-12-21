@@ -301,7 +301,7 @@ test('Perspective packaged service imports, inspects, queries and updates all lo
   try {
     await cp(resolve('plugins/extensions/perspective/dist'), join(directory, 'package'), { recursive: true });
     client = new Client({ name: 'Perspective data regression', version: '1' });
-    const transport = new StdioClientTransport({ command: process.execPath, args: [join(directory, 'package/server.cjs')], env: { ...process.env, MCP_APP_DATA_DIR: join(directory, 'data') }, stderr: 'pipe' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [join(directory, 'package/server.cjs')], env: { PLUGIN_DATA: join(directory, 'data') }, stderr: 'pipe' });
     await client.connect(transport);
     const call = async (name, input) => {
       const result = await client.callTool({ name, arguments: input });

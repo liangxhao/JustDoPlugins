@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { copyFile, readFile } from 'node:fs/promises';
 import { builtinModules, createRequire } from 'node:module';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { dirname, extname, join, posix, relative, resolve, sep } from 'node:path';
 import { Script } from 'node:vm';
 import { build } from 'esbuild';
 import { analysisPlugins } from '../../../shared/analysis.ts';
@@ -87,7 +87,10 @@ export async function buildAdditionalAssets(root, output) {
     sourceMaps.push(relative(root, file));
     for (const [index, source] of map.sources.entries()) {
       const path = resolve(dirname(file), source);
-      if (path.startsWith(join(directory, 'src') + sep)) sources.set(path, map.sourcesContent[index]);
+      if (path.startsWith(join(directory, 'src') + sep)) {
+        const id = `@perspective-dev/${name}/${relative(directory, path).replaceAll('\\', '/')}`;
+        sources.set(id, { path, contents: map.sourcesContent[index] });
+      }
     }
   }
   const extract = join(dirname(require.resolve('pro_self_extracting_wasm')), 'extract.mjs');
@@ -117,10 +120,10 @@ export async function buildAdditionalAssets(root, output) {
           // These public modules only compute style schemas. Lexical stubs keep
           // their unused DOM/renderer definitions out of Node without changing
           // global feature detection used by the real WASM query engine.
-          builder.onResolve({ filter: /^@perspective-dev\/viewer(-charts|-datagrid)?\/src\// }, args => {
-            const [name, ...path] = args.path.slice('@perspective-dev/'.length).split('/');
-            return { path: join(schemaPackages.get(name), ...path), namespace: schemaSource };
-          });
+          builder.onResolve({ filter: /^@perspective-dev\/viewer(-charts|-datagrid)?\/src\// }, args => ({
+            path: args.path,
+            namespace: schemaSource,
+          }));
           builder.onResolve({ filter: /^perspective-node-style-utils$/, namespace: schemaSource }, () => ({
             path: join(root, 'plugins/extensions/perspective/node-style-utils.mjs'),
           }));
@@ -140,13 +143,14 @@ export async function buildAdditionalAssets(root, output) {
             return { path: 'unused-datagrid-model', namespace: 'schema-only' };
           });
           builder.onResolve({ filter: /^\.{1,2}\//, namespace: schemaSource }, args => ({
-            path: resolve(dirname(args.importer), args.path),
+            path: posix.join(posix.dirname(args.importer), args.path),
             namespace: schemaSource,
           }));
           builder.onLoad({ filter: /.*/, namespace: schemaSource }, args => {
-            let contents = sources.get(args.path);
-            assert.equal(typeof contents, 'string', `Missing published Perspective schema source: ${args.path}`);
-            const path = args.path.replaceAll('\\', '/');
+            const source = sources.get(args.path);
+            assert.ok(typeof source?.contents === 'string', `Missing published Perspective schema source: ${args.path}`);
+            let { contents } = source;
+            const path = args.path;
             if (path.endsWith('/viewer-charts/src/ts/plugin/plugin.ts'))
               contents = 'const HTMLElement=class {}; const CSSStyleSheet=class { replaceSync() {} };\n' + contents;
             if (path.endsWith('/viewer-datagrid/src/ts/plugin/plugin_config_schema.ts'))
@@ -157,7 +161,7 @@ export async function buildAdditionalAssets(root, output) {
             const extensions = { '.css': 'text', '.json': 'json', '.ts': 'ts' };
             const loader = extensions[extname(args.path)];
             assert.ok(loader, `Unexpected Perspective schema file: ${args.path}`);
-            return { contents, loader, resolveDir: dirname(args.path) };
+            return { contents, loader, resolveDir: dirname(source.path) };
           });
           builder.onLoad({ filter: /^unused-datagrid-model$/, namespace: 'schema-only' }, () => ({
             contents: 'export const PRIVATE_PLUGIN_SYMBOL = Symbol();',

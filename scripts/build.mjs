@@ -17,6 +17,8 @@ const companions = await discoverDesktopCompanions(root);
 if (requested && !apps.includes(requested) && !companions.some(plugin => plugin.name === requested))
   throw new Error('Unknown registered app or desktop companion.');
 for (const name of apps.filter(name => !requested || requested === name)) {
+  const { version } = JSON.parse(await readFile(join(root, 'plugins', 'extensions', name, 'package.json'), 'utf8'));
+  const define = { __APP_VERSION__: JSON.stringify(version) };
   const output = join(root, 'plugins', 'extensions', name, 'dist');
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
@@ -42,7 +44,7 @@ for (const name of apps.filter(name => !requested || requested === name)) {
       '.svg': 'dataurl',
       '.png': 'dataurl',
     },
-    define: { 'process.env.NODE_ENV': '"production"' },
+    define: { ...define, 'process.env.NODE_ENV': '"production"' },
     metafile: true,
     plugins: pluginBuild?.browserPlugins?.() ?? [],
   });
@@ -65,6 +67,7 @@ for (const name of apps.filter(name => !requested || requested === name)) {
     format: 'cjs',
     platform: 'node',
     target: 'node24',
+    define,
     banner: { js: '#!/usr/bin/env node' },
     metafile: true,
   });
@@ -162,7 +165,7 @@ for (const name of apps.filter(name => !requested || requested === name)) {
     JSON.stringify(
       {
         app: name,
-        version: JSON.parse(await readFile(join(root, 'plugins', 'extensions', name, 'package.json'), 'utf8')).version,
+        version,
         sourceFiles,
         sourceHash: await sourceFingerprint(sourceFiles),
         assets: Object.fromEntries(

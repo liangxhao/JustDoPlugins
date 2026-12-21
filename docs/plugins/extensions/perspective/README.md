@@ -6,7 +6,7 @@
 
 在 OpenClaw 中导入并启用 `perspective-app`。可以使用完整的扩展目录或对应的 `.tgz` 包。仓库生成的导入目录为 `dist/plugins/extensions/perspective/`，压缩包位于 `dist/archives/extensions/`。运行使用宿主提供的 Node 24。
 
-启用后由 OpenClaw 管理 `perspective` MCP 服务，可从应用入口或模型工具打开。包内包含原生清单、扩展入口、Skill、表格与图表资源，以及随 [Perspective 5.12.0](https://github.com/perspective-dev/perspective/releases/tag/v5.12.0) 提供的查询引擎。浏览文档库时不会启动浏览器查询引擎，打开分析或读取 Arrow 时才初始化。停用或卸载扩展后，已保存的文档仍保留。
+启用后由 OpenClaw 管理 `perspective` MCP 服务，可从应用入口或模型工具打开。包内包含原生清单、扩展入口、Skill、表格与图表资源，以及随 [Perspective 5.12.0](https://github.com/perspective-dev/perspective/releases/tag/v5.12.0) 提供的查询引擎。浏览文档库时不会启动浏览器查询引擎，打开分析或读取 Arrow 时才初始化。停用和普通卸载保留已保存的文档。若宿主提供卸载时清理数据的选项，选中后会删除文档库。
 
 ## 从数据开始
 
@@ -204,7 +204,7 @@ JSON 能转换时优先显示分析表格，其他 JSON 显示可选择和复制
 
 清单通过 `env.PLUGIN_DATA: "${PLUGIN_DATA}"` 声明目录需求。宿主插件数据 SDK 准备持久目录，并通过公开配置把同一绝对路径提供给 MCP 子进程的 `PLUGIN_DATA` 和扩展的 `config.dataDirectory`。目录和配置可在线准备，无需为此停止或重启 Gateway，也无需运行时补丁；MCP 连接使用已展开配置，停用或卸载时宿主撤回它生成的 MCP 配置。分析文档保存在该目录的 `documents.sqlite`；当前原生入口不另建文件库。
 
-独立运行必须用 `MCP_APP_DATA_DIR` 显式配置绝对数据目录，该配置优先于 `PLUGIN_DATA`；两项都缺少时拒绝启动。本次不兼容旧默认目录，不自动读取、复制或删除旧文件。
+采用 `plugin-data` 布局的宿主把文档库放在状态目录的 `plugin-data/perspective-app/` 下。服务以宿主注入的 `PLUGIN_DATA` 为准。独立调试且没有 `PLUGIN_DATA` 时，可用 `MCP_APP_DATA_DIR` 指定绝对路径。两项都缺少时拒绝启动。旧目录中的数据不会自动迁移。
 保存的是实际源数据与视图配置，不保存聊天、模型凭据或原生执行状态；文档库跨会话使用。
 重启服务后可继续打开已保存的文档，其他窗口的修改需重新读取后显示。
 重复的同版本结果保持当前实例，新内容加载失败保留旧编辑器。已销毁实例的未保存配置不持久化。

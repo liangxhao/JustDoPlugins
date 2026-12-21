@@ -264,7 +264,7 @@ test('Univer packaged MCP applies atomic revisions, bounded inspection and cance
   try {
     await cp(resolve('plugins/extensions/univer/dist'), join(root, 'package'), { recursive: true });
     client = new Client({ name: 'Univer operations regression', version: '1' });
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'package/server.cjs')], env: { ...process.env, MCP_APP_DATA_DIR: join(root, 'data') }, stderr: 'pipe' }));
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'package/server.cjs')], env: { PLUGIN_DATA: join(root, 'data') }, stderr: 'pipe' }));
     const call = (name, input, options) => client.callTool({ name, arguments: input }, undefined, options);
     const ok = async (name, input) => { const result = await call(name, input); assert.ok(!result.isError, JSON.stringify(result)); return result.structuredContent; };
     const created = await ok('import_document', { title: 'Synthetic operations', data: fixture() });

@@ -24,15 +24,17 @@ test('all extension manifests declare the same managed directory interface', asy
   }
 });
 
-test('all extensions require an explicit persistent binding with standalone override priority', () => {
+test('the managed directory takes precedence over standalone test settings', () => {
   for (const kind of appDataKinds) {
     const managed = resolve('synthetic-managed', kind), custom = resolve('synthetic-custom', kind);
     assert.equal(resolveAppDataDirectory(kind, { PLUGIN_DATA: managed }), managed);
-    assert.equal(resolveAppDataDirectory(kind, { PLUGIN_DATA: managed, MCP_APP_DATA_DIR: custom }), custom);
+    assert.equal(resolveAppDataDirectory(kind, { PLUGIN_DATA: managed, MCP_APP_DATA_DIR: custom }), managed);
+    assert.equal(resolveAppDataDirectory(kind, { MCP_APP_DATA_DIR: custom }), custom);
     assert.throws(() => resolveAppDataDirectory(kind, {}), /requires PLUGIN_DATA/);
     assert.throws(() => resolveAppDataDirectory(kind, { PLUGIN_DATA: '' }), /requires PLUGIN_DATA/);
     assert.throws(() => resolveAppDataDirectory(kind, { PLUGIN_DATA: 'relative/path' }), /absolute/);
-    assert.throws(() => resolveAppDataDirectory(kind, { MCP_APP_DATA_DIR: 'relative/path', PLUGIN_DATA: managed }), /absolute/);
+    assert.throws(() => resolveAppDataDirectory(kind, { PLUGIN_DATA: 'relative/path', MCP_APP_DATA_DIR: custom }), /absolute/);
+    assert.equal(resolveAppDataDirectory(kind, { PLUGIN_DATA: managed, MCP_APP_DATA_DIR: 'relative/path' }), managed);
     assert.throws(() => resolveAppDataDirectory(kind, { PLUGIN_DATA: managed + '\0' }), /absolute/);
     if (process.platform === 'win32') assert.throws(() => resolveAppDataDirectory(kind, { PLUGIN_DATA: managed, plugin_data: custom }), /Conflicting/);
   }

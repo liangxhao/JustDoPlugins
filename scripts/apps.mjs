@@ -67,6 +67,11 @@ export async function assertFreshAppBuild(name, root = repositoryRoot) {
   const pkg = JSON.parse(
     await readFile(join(root, 'plugins/extensions', name, 'package.json'), 'utf8'),
   );
+  const native = JSON.parse(
+    await readFile(join(root, 'plugins/extensions', name, 'openclaw.plugin.json'), 'utf8'),
+  );
+  assert.equal(native.version, pkg.version, `${name}: extension manifest version must match package.json`);
+  assert.equal(manifest.version, pkg.version, `${name}: build version must match package.json`);
   const extensionFiles = (pkg.openclaw?.extensions ?? [])
     .filter(file => file.startsWith('./dist/'))
     .map(file => file.slice('./dist/'.length));

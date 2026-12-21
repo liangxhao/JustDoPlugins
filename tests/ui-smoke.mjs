@@ -104,7 +104,7 @@ try {
       new StdioClientTransport({
         command: process.execPath,
         args: [resolve('plugins', 'extensions', name, 'dist/server.cjs')],
-        env: { ...process.env, MCP_APP_DATA_DIR: dir },
+        env: { PLUGIN_DATA: dir },
         stderr: 'pipe',
       }),
     );

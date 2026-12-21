@@ -38,7 +38,7 @@ function canonicalDirectory(value: string): string {
 
 /** The extensions use the explicitly bound, durable MCP child environment. */
 export function resolveAppDataDirectory(kind: AppDataKind, environment: Environment = process.env): string {
-  const configured = environmentValue(environment, 'MCP_APP_DATA_DIR') ?? environmentValue(environment, 'PLUGIN_DATA');
+  const configured = environmentValue(environment, 'PLUGIN_DATA') ?? environmentValue(environment, 'MCP_APP_DATA_DIR');
   if (configured === undefined)
     throw new Error(`${kind} requires PLUGIN_DATA from the host, or an explicit absolute MCP_APP_DATA_DIR for standalone use.`);
   return canonicalDirectory(configured);
