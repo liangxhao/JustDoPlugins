@@ -63,14 +63,17 @@ try {
   const modes = [
     'univer', 'perspective', 'univer-file', 'univer-write', 'perspective-file',
     'perspective-graph-file', 'perspective-json-file', 'univer-history',
+    'univer-history-saved', 'perspective-history-saved',
   ];
   if (process.argv[2] && !modes.includes(process.argv[2])) throw new Error('Unknown UI test mode');
   for (const mode of process.argv[2] ? [process.argv[2]] : modes) {
     const graphFile = mode === 'perspective-graph-file';
     const rawJsonFile = mode === 'perspective-json-file';
     const analysisFile = mode === 'perspective-file' || graphFile || rawJsonFile;
-    const name = mode.startsWith('univer-') ? 'univer' : analysisFile ? 'perspective' : mode;
-    const historyMode = mode === 'univer-history';
+    const name = mode.startsWith('univer-') ? 'univer' : mode.startsWith('perspective-') ? 'perspective' : mode;
+    const historyMode = mode.includes('-history');
+    const savedHistory = mode.endsWith('-history-saved');
+    const changedHistory = savedHistory && name === 'perspective';
     const fileMode = mode === 'univer-file' || mode === 'univer-write';
     const chunkedFile = fileMode || (analysisFile && !rawJsonFile);
     const writable = mode === 'univer-write';
@@ -91,6 +94,7 @@ try {
     const maxChunkBytes = fileMode ? 64 * 1024 : 5;
     const chunkReads = [];
     const resourceReads = [];
+    const historyReads = [];
     let sourceBytes = fixture;
     let missingFileContent = false;
     let writeUnknown = false;
@@ -135,6 +139,8 @@ try {
                     ['市场', '客户活动', 45000, 42000],
                     ['研发', '测试设备', 20000, 18500],
                     ['运营', '培训', 12000, 9800],
+                    ...(savedHistory ? Array.from({ length: 96 }, (_, i) =>
+                      ['测试', `历史卡片 ${i} ${'表格数据'.repeat(30)}`, 100 + i, 90 + i]) : []),
                   ],
                 },
               }
@@ -147,11 +153,32 @@ try {
                     { 部门: '市场', 项目: '客户活动', 预算: 45000, 实际: 42000 },
                     { 部门: '研发', 项目: '测试设备', 预算: 20000, 实际: 18500 },
                     { 部门: '运营', 项目: '培训', 预算: 12000, 实际: 9800 },
+                    ...(savedHistory ? Array.from({ length: 96 }, (_, i) =>
+                      ({ 部门: '测试', 项目: `历史卡片 ${i} ${'分析数据'.repeat(30)}`, 预算: 100 + i, 实际: 90 + i })) : []),
                   ],
                 },
               },
     );
-    if (historyMode) {
+    let historyDocument, historyBytes;
+    if (savedHistory) {
+      assert.ok(!initial.isError && initial.structuredContent?.id);
+      assert.equal(initial.structuredContent.data, undefined, 'Large creation results carry only a saved reference');
+      const saved = await client.callTool({ name: 'read_document', arguments: { id: initial.structuredContent.id } });
+      let { data, ...document } = saved.structuredContent;
+      assert.ok(data);
+      if (changedHistory) {
+        data.rows[0].项目 = '仅在当前保存版本中出现';
+        const update = await client.callTool({
+          name: 'save_document',
+          arguments: { id: document.id, expectedRevision: document.revision, title: '部门预算分析已更新', data },
+        });
+        assert.equal(update.structuredContent.revision, document.revision + 1);
+        ({ data, ...document } = update.structuredContent);
+      }
+      historyBytes = Buffer.from(JSON.stringify(data));
+      historyDocument = { ...document, dataBytes: historyBytes.length };
+      assert.ok(historyBytes.length > 6 * 1024);
+    } else if (historyMode) {
       assert.ok(initial.structuredContent.data, 'The create result must contain the historical workbook');
       const { id, revision, title, data } = structuredClone(initial.structuredContent);
       data.workbook.sheets.sheet1.cellData[1][2].v = 81000;
@@ -191,7 +218,7 @@ try {
         res.setHeader('Content-Type', 'application/json');
         res.end(
           JSON.stringify(
-            historyMode ? { 'ui/view-read-only': true }
+            historyMode ? { 'ui/view-read-only': true, historyDocuments: savedHistory }
               : chunkedFile ? {
                 'openai/deepLink': { url: `/workspace-file/${fileToken}` },
                 openedFile: { name: openedFileName, byteLength: fixture.byteLength, maxChunkBytes },
@@ -201,6 +228,20 @@ try {
       } else if (req.url === '/initial') {
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(initial));
+      } else if (req.url === '/history-document' && req.method === 'POST' && savedHistory) {
+        const buffers = [];
+        for await (const data of req) buffers.push(data);
+        const params = JSON.parse(Buffer.concat(buffers).toString());
+        historyReads.push(params);
+        res.setHeader('Content-Type', 'application/json');
+        if (params.offset === undefined) {
+          res.end(JSON.stringify({ status: 'available', document: historyDocument }));
+        } else {
+          assert.equal(params.revision, historyDocument.revision);
+          const { offset } = params;
+          const blob = historyBytes.subarray(offset, offset + 3 * 1024 * 1024).toString('base64');
+          res.end(JSON.stringify({ offset, blob }));
+        }
       } else if (req.url === '/opened-file-chunk' && req.method === 'POST') {
         const buffers = [];
         for await (const data of req) buffers.push(data);
@@ -305,31 +346,39 @@ try {
       if (historyMode) {
         await editor.locator('#status').filter({ hasText: '只读预览' }).waitFor({ timeout: 90000 });
         await editor.locator('.title:not(:disabled)').waitFor();
-        assert.equal(await editor.locator('.title').inputValue(), '项目预算');
+        assert.equal(await editor.locator('.title').inputValue(), changedHistory ? '部门预算分析已更新' : '项目预算');
         assert.equal(await editor.locator('.title').getAttribute('readonly'), '');
         assert.ok(await editor.locator('[data-action="save"]').isDisabled());
-        assert.ok((await page.evaluate(() => globalThis.bridge.callTool({
-          name: 'spreadsheet_snapshot',
-          arguments: {},
-        }))).isError, 'History must not register an active edit target');
-        const nameBox = editor.locator('[data-u-comp="defined-name"] input');
-        await nameBox.fill('C2');
-        await nameBox.press('Enter');
-        await page.keyboard.type('99999', { delay: 40 });
-        await page.keyboard.press('Enter');
-        await editor.getByRole('button', { name: '导出 XLSX', exact: true }).click();
-        await page.waitForFunction(() => globalThis.download);
-        const download = await page.evaluate(() => globalThis.download);
-        const exported = new ExcelJS.Workbook();
-        await exported.xlsx.load(Buffer.from(download.contents[0].resource.blob, 'base64'));
-        assert.equal(exported.getWorksheet('项目预算').getCell('C2').value, 80000,
-          'The snapshot must preserve the creation value and reject keyboard edits');
+        const snapshotTool = name === 'univer' ? 'spreadsheet_snapshot' : 'analysis_snapshot';
+        assert.ok((await page.evaluate(tool => globalThis.bridge.callTool({ name: tool, arguments: {} }),
+          snapshotTool)).isError, 'History must not register an active edit target');
+        if (name === 'univer') {
+          const nameBox = editor.locator('[data-u-comp="defined-name"] input');
+          await nameBox.fill('C2');
+          await nameBox.press('Enter');
+          await page.keyboard.type('99999', { delay: 40 });
+          await page.keyboard.press('Enter');
+          await editor.getByRole('button', { name: '导出 XLSX', exact: true }).click();
+          await page.waitForFunction(() => globalThis.download);
+          const download = await page.evaluate(() => globalThis.download);
+          const exported = new ExcelJS.Workbook();
+          await exported.xlsx.load(Buffer.from(download.contents[0].resource.blob, 'base64'));
+          assert.equal(exported.getWorksheet('项目预算').getCell('C2').value, 80000,
+            'The restored result must preserve its data and reject keyboard edits');
+        } else {
+          await editor.getByText('正在查看当前保存版本。', { exact: true }).waitFor();
+          await editor.locator('perspective-viewer regular-table').getByText('仅在当前保存版本中出现', { exact: true }).waitFor();
+        }
+        assert.deepEqual(historyReads, savedHistory ? [
+          { mode: 'latest' },
+          { mode: 'latest', revision: historyDocument.revision, offset: 0 },
+        ] : []);
         assert.deepEqual(await page.evaluate(() => ({
           tools: globalThis.nativeToolAttempts,
           context: globalThis.modelContextAttempts,
         })), { tools: 0, context: 0 });
         assert.deepEqual(errors, []);
-        console.log('univer-history: creation snapshot rendered read-only with no live tool or context calls');
+        console.log(`${mode}: historical data rendered read-only with no live tool or context calls`);
         continue;
       }
       if (rawJsonFile) {
@@ -661,7 +710,7 @@ try {
         await editor
           .getByRole('button', { name: '保存', exact: true })
           .evaluate(button => button.click());
-        await editor.locator('#status.error').filter({ hasText: '未取得写回授权' }).waitFor();
+        await editor.locator('#status.error').filter({ hasText: '当前编辑已保留，可以再次保存' }).waitFor();
         await editor.locator('.title:not(:disabled)').waitFor();
         assert.equal(sourceWrites.length, 1);
         assert.deepEqual(sourceBytes, fixture);
@@ -986,13 +1035,13 @@ try {
       await editor.locator('#library .document').first().waitFor();
       await editor.locator('.title:not(:disabled)').waitFor();
       await editor.locator('#file').setInputFiles({
-        name: '导入验证.csv',
+        name: '.csv',
         mimeType: 'text/csv',
         buffer: Buffer.from('编号,金额\n001,120\n002,240'),
       });
       await editor.locator('[data-app-toolbar] #status').filter({ hasText: '已保存' }).waitFor();
       await editor.locator('.title:not(:disabled)').waitFor();
-      assert.equal(await editor.locator('.title').inputValue(), '导入验证');
+      assert.equal(await editor.locator('.title').inputValue(), '未命名');
       await page.setViewportSize({ width: 420, height: 790 });
       await editor.locator('#file').setInputFiles({
         name: '无效.csv',
@@ -1002,7 +1051,7 @@ try {
       const fileOpenError = editor.getByRole('alert').filter({ hasText: '无效.csv' });
       await fileOpenError.waitFor({ state: 'visible' });
       assert.match(await fileOpenError.textContent(), /Unclosed CSV quote/);
-      assert.equal(await editor.locator('.title').inputValue(), '导入验证');
+      assert.equal(await editor.locator('.title').inputValue(), '未命名');
       const headerFits = await editor
         .locator('body > header')
         .evaluate(element => element.scrollWidth <= element.clientWidth);
@@ -1037,7 +1086,7 @@ try {
         .click();
       await editor.getByRole('dialog').getByRole('textbox').fill('取消的重命名');
       await editor.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).click();
-      assert.equal(await editor.locator('.title').inputValue(), '导入验证');
+      assert.equal(await editor.locator('.title').inputValue(), '未命名');
       await editor
         .locator('[data-app-toolbar]')
         .getByRole('button', { name: '重命名', exact: true })

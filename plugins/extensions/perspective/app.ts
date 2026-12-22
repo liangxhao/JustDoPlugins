@@ -11,7 +11,7 @@ import { toCsv } from '../../../shared/csv';
 import { base64FromBytes, MAX_FILE_BYTES } from '../../../shared/file-contracts';
 import { isReadOnlyAppView } from '../../../shared/app-presentation';
 import { iconMarkup, mountApp } from '../../../shared/ui';
-import { boundedQueryResult, MAX_DOCUMENT_BYTES, rowsSchema, type Scalar, validateData } from '../../../shared/contracts';
+import { MAX_DOCUMENT_BYTES, rowsSchema, type Scalar, validateData } from '../../../shared/contracts';
 import { analysisPlugins, analysisSchema, analysisValue, type AnalysisTypes } from '../../../shared/analysis';
 import { analysisApplySchema, analysisInspectSchema, analysisQuerySchema } from './app-protocol';
 import { parseAnalysisInput, readArrowTable, serializeAnalysisDocument, type AnalysisInput } from './data-input';
@@ -65,7 +65,7 @@ function showPanelInLayout(layout: AnalysisLayout, panel: string): AnalysisLayou
 }
 const actionIcons = { add: 'chartAdd', duplicate: 'duplicate', close: 'close', master: 'link', 'clear-filters': 'filterClear' } as const;
 
-mountApp('Perspective', async (container, changed, app, _initialDocument, requestContext, runAction, signal) => {
+mountApp('Perspective', async (container, changed, app, _initialDocument, requestContext, runAction, signal, prepareDocumentData) => {
   await initializePerspective(signal, app.getHostContext()?.locale?.startsWith('zh') ?? true);
   signal.throwIfAborted();
   const readOnly = isReadOnlyAppView(app);
@@ -244,13 +244,16 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     const view: View = await element.getView({ panel, mode: 'clone' });
     try {
       const [totalRows, totalColumns, rows] = await Promise.all([view.num_rows(), view.num_columns(), view.to_json({ start_row: window.offset, end_row: window.offset + window.limit, start_col: window.columnOffset, end_col: window.columnOffset + window.columnLimit })]);
-      return boundedQueryResult({ panelId: panel, totalRows, totalColumns, ...window, rows, hasMoreRows: window.offset + rows.length < totalRows, hasMoreColumns: window.columnOffset + window.columnLimit < totalColumns });
+      return { panelId: panel, totalRows, totalColumns, ...window, rows, hasMoreRows: window.offset + rows.length < totalRows, hasMoreColumns: window.columnOffset + window.columnLimit < totalColumns };
     } finally { await view.delete(); }
   }
   async function preflight(data: AnalysisData) {
     // Both live changes and persistent writes use the same bounded local
     // engine/style validator. This operation never creates or saves a document.
-    const response = await app.callServerTool({ name: 'inspect_analysis', arguments: { data, section: 'configuration', limit: 1 } });
+    const draft = await prepareDocumentData(data);
+    const response = await app.callServerTool(
+      { name: 'inspect_analysis', arguments: { data: draft, section: 'configuration', limit: 1 } }, { signal },
+    );
     if (response.isError || !response.structuredContent) throw new Error(response.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'Invalid analysis.');
   }
   async function restoreWorkspace(current: AnalysisWorkspace) {
@@ -540,7 +543,15 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
       if (input.kind === 'workspace') return { workspace: data.workspace, activePanelId: data.workspace?.activePanel ?? null };
       if (input.kind === 'source') return { schema: sourceSchema, totalRows: source.length, offset: input.offset, rows: copy(source.slice(input.offset, input.offset + input.limit)), hasMoreRows: input.offset + input.limit < source.length };
       if (input.kind === 'selection') return { panelId: input.panelId ?? element.getActivePanel(), selection, window: table && element.getPanelNames().length ? await element.getSelection({ panel: input.panelId }) : null };
-      const response = await app.callServerTool({ name: input.kind === 'plugins' ? 'list_visualizations' : 'inspect_analysis', arguments: input.kind === 'plugins' ? {} : { data, section: input.section, limit: Math.min(20, input.limit), ...(input.search ? { search: input.search } : {}), ...(input.panelId ? { panelId: input.panelId } : {}), ...(input.plugin ? { plugin: input.plugin } : {}), ...(input.column ? { column: input.column } : {}) } });
+      const request = input.kind === 'plugins' ? { name: 'list_visualizations', arguments: {} } : {
+        name: 'inspect_analysis',
+        arguments: {
+          data: await prepareDocumentData(data), section: input.section, limit: Math.min(20, input.limit),
+          ...(input.search ? { search: input.search } : {}), ...(input.panelId ? { panelId: input.panelId } : {}),
+          ...(input.plugin ? { plugin: input.plugin } : {}), ...(input.column ? { column: input.column } : {}),
+        },
+      };
+      const response = await app.callServerTool(request, { signal });
       if (response.isError || !response.structuredContent) throw new Error(response.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'Inspection failed.');
       return response.structuredContent as Record<string, unknown>;
     },

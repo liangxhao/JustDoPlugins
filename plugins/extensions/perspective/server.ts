@@ -7,7 +7,7 @@ import {
   titleSchema,
   validateData,
 } from '../../../shared/contracts';
-import { startServer } from '../../../shared/server';
+import { documentDataSchema, startServer } from '../../../shared/server';
 import {
   analysisConfigSchema,
   analysisSchema,
@@ -101,14 +101,14 @@ startServer(
         'Preflight all panels and inspect available style controls or reference material for expressions, windows and configuration. Provide a saved id or a draft data object. Optionally select a panel, chart or column. Returns reference details without saving.',
       schema: analysisInspectSchema.extend({
         id: z.string().uuid().optional(),
-        data: z.record(z.string(), z.unknown()).optional(),
+        data: documentDataSchema.optional(),
       }),
       readOnly: true,
-      run: (input, store, { signal }) => {
+      run: (input, store, { signal, consumeDocumentData }) => {
         const { id, data, ...options } = input;
         if ((id === undefined) === (data === undefined))
           throw new Error('Provide exactly one of id or data.');
-        const source = id === undefined ? validateData('perspective', data) : store.get(String(id)).data;
+        const source = id === undefined ? validateData('perspective', consumeDocumentData(data)) : store.get(String(id)).data;
         return validator.inspect(source, analysisInspectSchema.parse(options), signal);
       },
     },

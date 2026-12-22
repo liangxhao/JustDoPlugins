@@ -4,6 +4,7 @@ export const FILE_TOKEN_PATTERN = /^[a-f0-9]{64}$/;
 export const FILE_RESOURCE_PREFIX = 'app-file://';
 export const FILE_DEEP_LINK_PREFIX = '/workspace-file/';
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+export const WORKSPACE_FILE_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
 export const STAGE_FILE_TOOL = 'stage_workspace_file';
 export const OPEN_FILE_TOOL = 'open_workspace_file';
 export const FILE_RESOURCE_METHOD_PREFIX = 'mcp-app-files.resource.';

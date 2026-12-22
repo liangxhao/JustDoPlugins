@@ -25,8 +25,13 @@ test('large library transfers stay below 10 MiB and never mix document revisions
     await cp(resolve('plugins/extensions/perspective/dist'), join(dir, 'package'), { recursive: true });
     client = await connect('perspective', dir);
     const { tools } = await client.listTools();
-    for (const name of ['stage_document_chunk', 'read_document_chunk'])
-      assert.deepEqual(tools.find(tool => tool.name === name)._meta.ui.visibility, ['app']);
+    for (const name of ['stage_document_chunk', 'read_document_chunk']) {
+      const tool = tools.find(tool => tool.name === name);
+      assert.deepEqual(tool._meta.ui.visibility, ['app']);
+      assert.equal(tool.annotations.readOnlyHint, true);
+    }
+    for (const name of ['import_document', 'save_document'])
+      assert.equal(tools.find(tool => tool.name === name).annotations.destructiveHint, true);
     const call = async (name, args, error = false) => {
       const request = { name, arguments: args };
       assert.ok(Buffer.byteLength(JSON.stringify(request)) < 10 * 1024 * 1024);

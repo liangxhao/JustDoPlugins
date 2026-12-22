@@ -7,7 +7,7 @@ import {
   matrixSchema,
   titleSchema,
 } from '../../../shared/contracts';
-import { startServer } from '../../../shared/server';
+import { documentDataSchema, startServer } from '../../../shared/server';
 import {
   cellEditsSchema,
   readRangeSchema,
@@ -103,11 +103,12 @@ startServer(
     {
       name: 'preview_spreadsheet_edit',
       description: 'Validate one proposed edit against the supplied workbook before applying it in the editor.',
-      schema: z.object({ data: z.record(z.string(), z.unknown()), operation: spreadsheetOperationSchema }),
+      schema: z.object({ data: documentDataSchema, operation: spreadsheetOperationSchema }),
       appOnly: true,
       readOnly: true,
-      run: async (input, _store, { signal }) => {
-        await operations.preflight(admitWorkbookInput(input.data as Record<string, unknown>), input.operation, signal);
+      run: async (input, _store, { signal, consumeDocumentData }) => {
+        const workbook = consumeDocumentData(input.data) as Record<string, unknown>;
+        await operations.preflight(admitWorkbookInput(workbook), input.operation, signal);
         return { validated: true };
       },
     },

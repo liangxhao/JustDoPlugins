@@ -9,7 +9,7 @@ import {
   STAGE_FILE_TOOL,
 } from '../../../shared/file-contracts';
 import type { DomainTool } from '../../../shared/server';
-import { FILE_GRANT_TTL_MS, MAX_FILE_GRANTS } from './file-grants';
+import { MAX_FILE_GRANTS } from './file-grants';
 
 const tokenSchema = z.string().regex(FILE_TOKEN_PATTERN);
 const MAX_BLOB_LENGTH = Math.ceil(MAX_FILE_BYTES / 3) * 4;
@@ -24,21 +24,17 @@ function decodeFileBlob(blob: string): Buffer {
   return bytes;
 }
 
-/** Short-lived writeback descriptors. The host supplies the original file bytes. */
-export function workspaceFileCache(now = Date.now) {
-  const files = new Map<string, { name: string; expires: number }>();
-  const sweep = () => {
-    for (const [token, file] of files) if (file.expires <= now()) files.delete(token);
-  };
+/** Bounded writeback descriptors. The host supplies the original file bytes. */
+export function workspaceFileCache() {
+  const files = new Map<string, string>();
   const get = (token: string) => {
-    sweep();
-    const file = files.get(token);
-    if (!file)
+    const name = files.get(token);
+    if (!name)
       throw new Error('Spreadsheet snapshot expired. Close this tab and open the file again.');
-    return file;
+    return name;
   };
   const describe = (token: string) => ({
-    file: { name: get(token).name, resourceUri: `${FILE_RESOURCE_PREFIX}${token}` },
+    file: { name: get(token), resourceUri: `${FILE_RESOURCE_PREFIX}${token}` },
   });
   const tools: DomainTool[] = [
     {
@@ -49,13 +45,20 @@ export function workspaceFileCache(now = Date.now) {
         token: tokenSchema,
         ifMatch: tokenSchema,
         name: z.string().min(1).max(255),
-        blob: z.string().max(MAX_BLOB_LENGTH),
+        blob: z.string().max(MAX_BLOB_LENGTH).optional(),
+        byteLength: z.number().int().positive().max(MAX_FILE_BYTES).optional(),
+        contentDigest: tokenSchema.optional(),
       }),
       appOnly: true,
       run: input => {
-        const original = get(String(input.token));
-        if (original.name !== input.name) throw new Error('Invalid spreadsheet save.');
-        decodeFileBlob(String(input.blob));
+        if (get(String(input.token)) !== input.name) throw new Error('Invalid spreadsheet save.');
+        if (input.blob !== undefined) {
+          if (input.byteLength !== undefined || input.contentDigest !== undefined)
+            throw new Error('Invalid spreadsheet save content.');
+          decodeFileBlob(String(input.blob));
+        } else if (input.byteLength === undefined || input.contentDigest === undefined) {
+          throw new Error('Invalid spreadsheet save content.');
+        }
         return { authorized: true };
       },
     },
@@ -73,11 +76,10 @@ export function workspaceFileCache(now = Date.now) {
       appOnly: true,
       readOnly: true,
       run: input => {
-        sweep();
         const token = String(input.token);
         if (files.has(token)) throw new Error('Spreadsheet descriptor already exists.');
         if (files.size >= MAX_FILE_GRANTS) files.delete(files.keys().next().value!);
-        files.set(token, { name: String(input.name), expires: now() + FILE_GRANT_TTL_MS });
+        files.set(token, String(input.name));
         return describe(token);
       },
     },

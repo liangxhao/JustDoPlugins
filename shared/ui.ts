@@ -7,6 +7,14 @@ import { z } from 'zod';
 import { type AppDocument, DOCUMENT_CHUNK_BYTES, type Kind, MAX_DOCUMENT_BYTES, validateData } from './contracts';
 import { applySharedHeader, createApp, isReadOnlyAppView } from './app-presentation';
 import { createAppContextPublisher } from './app-context';
+import {
+  HISTORY_DOCUMENT_METHOD,
+  historyDocumentChunkSchema,
+  historyDocumentDescriptionSchema,
+  historyDocumentIdentitySchema,
+  historyDocumentSizeSchema,
+  type HistoryDocumentReference,
+} from './history-document-contract';
 import { registerLiveTools, contextText, type LiveEditor, type LiveSaveMode, type LiveSaveResult } from './live-app';
 import { acceptsSnapshotPreparation, createLiveEditorProfile, LIVE_EDITOR_CAPABILITY } from './live-editor-contract';
 import {
@@ -51,6 +59,14 @@ export type ImportedFile =
 
 class ToolResultError extends Error {}
 
+type DocumentToolResult = AppDocument & {
+  dataBytes?: number;
+  documents: { id: string; title: string; updatedAt: string }[];
+  offset?: number;
+  hasMore?: boolean;
+  library?: boolean;
+};
+
 const strings = {
   zh: {
     library: '文档',
@@ -82,9 +98,16 @@ const strings = {
     fileEncodingInvalid: '宿主返回的文件数据编码无效。',
     fileContentInvalid: '宿主返回的资源没有文本或二进制文件内容。',
     fileSavedButOpenFailed: '文件已导入文档库，但编辑器未能打开它。',
-    historyUnavailable: '这张历史卡片没有可用的文档快照。已保存的文档可以从文档库打开。',
+    historyNoResult: '这张历史卡片没有可恢复的结果。',
+    historyFile: '此历史卡片未保留源文件。可以从工作区重新打开原文件。',
+    historyLibrary: '这是插件入口的历史卡片。可以重新打开插件查看文档库。',
+    historyHostUnavailable: '当前宿主无法从历史卡片读取保存版本。可以在文档库按标题查找。',
+    historyLoading: '正在读取保存的结果…',
+    historyNotFound: '找不到已保存的数据。',
+    historyReadFailed: '暂时无法读取保存的结果。',
+    historyShowingLatest: '正在查看当前保存版本。',
     conflict: '文件已被其他程序修改，请重新读取后再保存',
-    saveNotWritten: '未取得写回授权，本次未写入源文件。授权过期时，请先保存副本再重新打开原文件。',
+    saveNotWritten: '本次保存未写入源文件，当前编辑已保留，可以再次保存。',
     saveUnknown: '保存结果未确认，请核对文件后重新打开',
     importSpreadsheet: '导入表格',
     exportSpreadsheet: '导出 XLSX',
@@ -139,9 +162,16 @@ const strings = {
     fileEncodingInvalid: 'The host returned file data with invalid encoding.',
     fileContentInvalid: 'The host resource did not contain text or binary file data.',
     fileSavedButOpenFailed: 'The file was imported into the library, but the editor could not open it.',
-    historyUnavailable: 'This history card has no available snapshot. Open saved documents from the library.',
+    historyNoResult: 'This history card has no recoverable result.',
+    historyFile: 'This history card did not retain the source file. You can reopen it from the workspace.',
+    historyLibrary: 'This is a history card for the app launcher. Reopen the app to browse saved documents.',
+    historyHostUnavailable: 'This host cannot read the saved version from history. You can search for the title in the library.',
+    historyLoading: 'Reading the saved result…',
+    historyNotFound: 'The saved data could not be found.',
+    historyReadFailed: 'Could not read the saved result.',
+    historyShowingLatest: 'Viewing the current saved version.',
     conflict: 'The file changed outside this app. Reload before saving.',
-    saveNotWritten: 'Save approval was not obtained. This request did not write to the source file. If access expired, save a copy before reopening the original.',
+    saveNotWritten: 'The source file was not changed. Your edits are still open and you can save again.',
     saveUnknown: 'Save result is unknown. Check the file and reopen it.',
     importSpreadsheet: 'Import spreadsheet',
     exportSpreadsheet: 'Export XLSX',
@@ -202,6 +232,7 @@ export function mountApp(
     requestContext: () => void,
     runAction: (operation: () => Promise<void>) => Promise<void>,
     signal: AbortSignal,
+    prepareDocumentData: (data: unknown) => Promise<unknown>,
   ) => Promise<Editor>,
   options: {
     kind: Kind;
@@ -240,6 +271,11 @@ export function mountApp(
   let libraryHasMore = false;
   let libraryOffset = 0;
   let libraryLoaded = false;
+  type HistoryCardReference = Pick<HistoryDocumentReference, 'id' | 'kind'> & Partial<HistoryDocumentReference>;
+  let historyDisplay: {
+    message: keyof typeof strings.zh;
+    retry?: HistoryCardReference;
+  } | undefined;
   const events = new AbortController();
   const profile = createLiveEditorProfile(options.kind === 'univer' ? 'spreadsheet' : 'analysis', {
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: true,
@@ -256,7 +292,7 @@ export function mountApp(
   const analysisLibrary = options.kind === 'perspective';
   const allowEmptyDocument = options.allowEmptyDocument !== false;
   document.documentElement.dataset.appKind = options.kind;
-  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button>${allowEmptyDocument ? '<button data-action="new"></button>' : ''}<button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button data-action="sourceView" hidden></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><p class="file-open-error" role="alert" tabindex="0" hidden><strong></strong><span></span></p><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
+  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button>${allowEmptyDocument ? '<button data-action="new"></button>' : ''}<button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button data-action="sourceView" hidden></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><p class="file-open-error" role="alert" tabindex="0" hidden><strong></strong><span></span></p><div class="history-result" hidden><p role="status"></p><button type="button" hidden></button></div><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
   const container = document.querySelector<HTMLElement>('#editor')!;
   async function withInputLocked<T>(operation: () => Promise<T>) {
     const stages = Array.from(container.children, child => ({
@@ -276,6 +312,9 @@ export function mountApp(
   const fileError = document.querySelector<HTMLElement>('.file-open-error')!;
   const fileErrorHeading = fileError.querySelector('strong')!;
   const fileErrorDetail = fileError.querySelector('span')!;
+  const historyPanel = document.querySelector<HTMLElement>('.history-result')!;
+  const historyMessage = historyPanel.querySelector('p')!;
+  const historyAction = historyPanel.querySelector('button')!;
   const file = document.querySelector<HTMLInputElement>('#file')!;
   const toolbarActions = document.querySelector('.toolbar-actions')!;
   const toolbarSave = document.querySelector('.toolbar-save')!;
@@ -290,6 +329,14 @@ export function mountApp(
     (event.target as HTMLElement).scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
   file.accept = options.accept ?? file.accept;
+  function renderHistoryDisplay() {
+    historyPanel.hidden = !readOnlyView() || !historyDisplay;
+    if (historyPanel.hidden || !historyDisplay) return;
+    historyMessage.textContent = t(historyDisplay.message);
+    historyAction.hidden = !historyDisplay.retry;
+    historyAction.disabled = busy;
+    historyAction.textContent = t('reload');
+  }
   function actionStates() {
     const readOnly = readOnlyView();
     const exportUnavailable = Boolean(filePreview) || editor?.hasSource?.() === false;
@@ -306,6 +353,7 @@ export function mountApp(
     }
     if (exportFormat) exportFormat.disabled = busy || !current || exportUnavailable;
     library.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = busy || readOnly; });
+    renderHistoryDisplay();
   }
   function labels() {
     title.setAttribute('aria-label', t('documentTitle'));
@@ -481,6 +529,39 @@ export function mountApp(
       );
     return response.structuredContent as Record<string, unknown> | undefined;
   }
+  async function readDocumentChunks(
+    dataBytes: number,
+    read: (offset: number) => Promise<z.infer<typeof historyDocumentChunkSchema>>,
+  ): Promise<AppDocument['data']> {
+    const bytes = new Uint8Array(historyDocumentSizeSchema.parse(dataBytes));
+    for (let offset = 0; offset < bytes.length; offset += DOCUMENT_CHUNK_BYTES) {
+      const part = await read(offset);
+      if (part.offset !== offset) throw new Error(t('error'));
+      const decoded = bytesFromBinaryString(atob(part.blob));
+      if (decoded.length !== Math.min(bytes.length - offset, DOCUMENT_CHUNK_BYTES))
+        throw new Error(t('error'));
+      bytes.set(decoded, offset);
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  }
+  async function readSavedVersion<Version extends Pick<AppDocument, 'id' | 'revision' | 'updatedAt'>, Document>(
+    describe: () => Promise<Version | undefined>,
+    read: (version: Version) => Promise<Document>,
+  ): Promise<Document | undefined> {
+    const first = await describe();
+    if (!first) return;
+    try {
+      return await read(first);
+    } catch (error) {
+      // A concurrent save can replace the selected revision between chunks.
+      // Confirm the change and start the new version at byte zero.
+      const current = await describe();
+      if (!current) return;
+      if (current.id !== first.id ||
+        (current.revision === first.revision && current.updatedAt === first.updatedAt)) throw error;
+      return read(current);
+    }
+  }
   async function prepareDocumentData(data: unknown) {
     const json = JSON.stringify(data);
     // A UTF-16 code unit needs at most three UTF-8 bytes.
@@ -506,28 +587,86 @@ export function mountApp(
     if (name === 'import_document' || name === 'save_document') {
       args = { ...args, data: await prepareDocumentData(args.data) };
     }
-    const value = await requestTool(name, args) as unknown as AppDocument & {
-      dataBytes?: number;
-      documents: { id: string; title: string; updatedAt: string }[];
-      offset?: number;
-      hasMore?: boolean;
-      library?: boolean;
-    };
-    if (name === 'read_document' && value.dataBytes !== undefined) {
-      const size = z.number().int().positive().max(MAX_DOCUMENT_BYTES).parse(value.dataBytes);
-      const bytes = new Uint8Array(size);
-      for (let offset = 0; offset < size; offset += DOCUMENT_CHUNK_BYTES) {
-        const part = await requestTool('read_document_chunk', { id: value.id, revision: value.revision, offset });
-        if (part?.offset !== offset || typeof part.blob !== 'string') throw new Error(t('error'));
-        const decoded = bytesFromBinaryString(atob(part.blob));
-        if (decoded.length !== Math.min(size - offset, DOCUMENT_CHUNK_BYTES)) throw new Error(t('error'));
-        bytes.set(decoded, offset);
-      }
-      value.data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-      delete value.dataBytes;
-    }
+    const request = async () => await requestTool(name, args) as unknown as DocumentToolResult;
+    if (name !== 'read_document') return request();
+    const value = await readSavedVersion(request, async document => {
+      const { dataBytes, ...reference } = document;
+      if (dataBytes === undefined) return document;
+      const data = await readDocumentChunks(dataBytes, async offset => {
+        const part = historyDocumentChunkSchema.safeParse(
+          await requestTool('read_document_chunk', { id: document.id, revision: document.revision, offset }),
+        );
+        if (!part.success) throw new Error(t('error'));
+        return part.data;
+      });
+      return { ...reference, data };
+    });
+    if (!value) throw new Error(t('error'));
     return value;
   }
+  function showHistory(display: typeof historyDisplay) {
+    historyDisplay = display;
+    renderHistoryDisplay();
+  }
+  async function restoreHistory(reference: HistoryCardReference) {
+    if (!readOnlyView() || disposed) return;
+    if (!current && typeof reference.title === 'string') title.value = reference.title;
+    const capability = app.getHostCapabilities()?.experimental?.[HISTORY_DOCUMENT_METHOD];
+    if (!capability || !('version' in capability) || capability.version !== 1) {
+      showHistory({ message: 'historyHostUnavailable' });
+      return;
+    }
+    showHistory({ message: 'historyLoading' });
+    const { signal } = events;
+    const assertReadOnly = () => {
+      signal.throwIfAborted();
+      if (!readOnlyView()) throw new Error('History view changed.');
+    };
+    const describe = async () => {
+      assertReadOnly();
+      const description = await app.request(
+        { method: HISTORY_DOCUMENT_METHOD, params: { mode: 'latest' } },
+        historyDocumentDescriptionSchema,
+        { signal },
+      );
+      assertReadOnly();
+      if (description.status === 'unavailable') return;
+      if (description.status !== 'available') throw new Error('Invalid saved document description.');
+      const { document } = description;
+      if (document.id !== reference.id || document.kind !== reference.kind)
+        throw new Error('The saved document does not match this history card.');
+      return document;
+    };
+    try {
+      const document = await readSavedVersion(describe, async ({ dataBytes, ...metadata }) => {
+        const data = await readDocumentChunks(dataBytes, async offset => {
+          assertReadOnly();
+          return app.request(
+            { method: HISTORY_DOCUMENT_METHOD, params: { mode: 'latest', revision: metadata.revision, offset } },
+            historyDocumentChunkSchema,
+            { signal },
+          );
+        });
+        return { ...metadata, data };
+      });
+      assertReadOnly();
+      if (!document) {
+        showHistory({ message: 'historyNotFound' });
+        return;
+      }
+      await load(document);
+      const original = document.revision === reference.revision && document.updatedAt === reference.updatedAt;
+      if (!disposed && readOnlyView())
+        showHistory(original ? undefined : { message: 'historyShowingLatest' });
+    } catch {
+      if (!disposed && readOnlyView())
+        showHistory({ message: 'historyReadFailed', retry: reference });
+    }
+  }
+  historyAction.addEventListener('click', () => {
+    const reference = historyDisplay?.retry;
+    if (reference && readOnlyView()) void run(() => restoreHistory(reference));
+  }, { signal: events.signal });
   function inLibrary() {
     return libraryLoaded && !current && !editor && container.hidden && !library.hidden;
   }
@@ -584,7 +723,10 @@ export function mountApp(
     if (disposed) throw new Error('App is closed.');
     // View tools return small references. Resolve one current saved snapshot;
     // never replay the creation/open call to obtain the document data.
-    if (value.data === undefined) value = await call('read_document', { id: value.id });
+    if (value.data === undefined) {
+      if (readOnlyView()) throw new Error(t('historyNoResult'));
+      value = await call('read_document', { id: value.id });
+    }
     if (value.kind !== options.kind) throw new Error('Wrong document kind.');
     value.data = validateData(options.kind, value.data);
     const own = ++generation;
@@ -611,6 +753,7 @@ export function mountApp(
         },
         run,
         events.signal,
+        prepareDocumentData,
       );
       await next.load(value, events.signal);
       // Capture the source baseline before exposing the new canvas. Toggling
@@ -1230,8 +1373,9 @@ export function mountApp(
       }
       let saved: AppDocument;
       try {
+        const title = selected.name.replace(/\.[^.]+$/, '').trim().slice(0, 120) || t('title');
         saved = await call('import_document', {
-          title: selected.name.replace(/\.[^.]+$/, '').slice(0, 120), data: imported.data,
+          title, data: imported.data,
         });
       } catch (error) {
         if (!(error instanceof ToolResultError) || !imported.fallback || disposed) throw error;
@@ -1264,7 +1408,7 @@ export function mountApp(
       library?: boolean;
       file?: { name: string; resourceUri: string };
     };
-    if (!value) return;
+    if (!value && !readOnlyView()) return;
     // Notifications arriving during save/load are serialized rather than dropped.
     incoming = incoming
       .then(async () => {
@@ -1272,6 +1416,10 @@ export function mountApp(
         if (disposed) return;
         await exclusive(() =>
           withInputLocked(async () => {
+            if (!value) {
+              if (readOnlyView()) showHistory({ message: 'historyNoResult' });
+              return;
+            }
             if (value.file && (current?.sourceFile ?? filePreview?.source)?.resourceUri === value.file.resourceUri) return;
             if (
               current &&
@@ -1281,8 +1429,18 @@ export function mountApp(
             )
               return;
             if (readOnlyView()) {
-              if (value.id && value.data !== undefined) await load(value);
-              else notice(t('historyUnavailable'), true);
+              if (value.file || value.sourceFile) showHistory({ message: 'historyFile' });
+              else if (value.library) showHistory({ message: 'historyLibrary' });
+              else if (value.id && value.data !== undefined) {
+                await load(value);
+                showHistory(undefined);
+              } else {
+                const identity = historyDocumentIdentitySchema.safeParse(value);
+                if (identity.success && identity.data.kind === options.kind) {
+                  const { title, revision, updatedAt } = value;
+                  await restoreHistory({ ...identity.data, title, revision, updatedAt });
+                } else showHistory({ message: 'historyNoResult' });
+              }
               return;
             }
             if (!(await canLeave())) return;

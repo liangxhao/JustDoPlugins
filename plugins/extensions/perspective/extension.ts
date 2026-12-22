@@ -1,6 +1,7 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 
 import { FILE_OPEN_METHOD_PREFIX } from '../../../shared/file-contracts';
+import { registerHistoryDocument } from '../../../shared/native-history-document';
 import { openWorkspaceFile, registerWorkspaceFileMethod } from '../../../shared/native-workspace-files';
 
 const SERVER = 'perspective';
@@ -16,5 +17,6 @@ export default {
       ctx.assertCurrent();
       return receipt;
     });
+    registerHistoryDocument(api, SERVER);
   },
 };

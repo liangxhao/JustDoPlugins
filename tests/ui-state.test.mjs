@@ -86,7 +86,7 @@ const until = async predicate => {
   }
   throw new Error('Fixture did not reach the expected state.');
 };
-async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, contextEnabled = false, holdDescription = false, holdContextUpdate = false, hostProfile, contextDenied = false, screen = 'document' } = {}) {
+async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, contextEnabled = false, holdDescription = false, holdContextUpdate = false, hostProfile, contextDenied = false, screen = 'document', readOnly = false, historyReader } = {}) {
   const dom = new JSDOM('<!doctype html>', { url: 'http://127.0.0.1', runScripts: 'outside-only' });
   const w = dom.window;
   w.TextEncoder = TextEncoder;
@@ -147,14 +147,18 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
     getHostCapabilities() {
       return {
         ...(contextEnabled ? { updateModelContext: { text: {} } } : {}),
-        ...(w.hostProfile === undefined ? {} : { experimental: { 'workspace/live-editor': w.hostProfile } }),
+        experimental: {
+          ...(w.hostProfile === undefined ? {} : { 'workspace/live-editor': w.hostProfile }),
+          ...(historyReader ? { 'ui/read-history-document': { version: 1 } } : {}),
+        },
       };
     },
     getHostContext() {
-      return { locale: 'zh-CN' };
+      return { locale: 'zh-CN', 'ui/view-read-only': readOnly };
     },
     async connect() {},
     async sendSizeChanged() {},
+    request: historyReader,
     async updateModelContext(params) {
       w.contextAttempts++;
       if (w.contextDenied) throw new Error('Native context grant denied');
@@ -170,6 +174,7 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
       return w.downloadResult;
     },
     async callServerTool({ name, arguments: input }) {
+      if (readOnly) throw new Error(`Read-only fixture rejected live tool ${name}`);
       if (name === 'list_documents') {
         if (w.holdLibrary) await new Promise(resolve => { w.releaseLibrary = resolve; });
         if (w.failLibrary)
@@ -223,6 +228,7 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
     w,
     tools,
     second,
+    original,
     concurrent: () => concurrent,
     async close() {
       w.releaseSnapshot?.();
@@ -235,6 +241,111 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
     },
   };
 }
+
+test('history without a saved reference describes the actual source without requesting library data', async () => {
+  const f = await fixture({ screen: 'empty', readOnly: true, historyReader: () => assert.fail('No saved document reference') });
+  const { w } = f;
+  try {
+    for (const [result, expected] of [
+      [{ structuredContent: { library: true } }, '这是插件入口的历史卡片'],
+      [{ structuredContent: { file: { name: 'budget.csv', resourceUri: 'openclaw-file://fixture' } } }, '未保留源文件'],
+      [{ content: [{ type: 'text', text: 'An unverified saved document' }] }, '没有可恢复的结果'],
+    ]) {
+      w.fixtureApp.ontoolresult(result);
+      await until(() => w.document.querySelector('.history-result p').textContent.includes(expected));
+      assert.equal(w.document.querySelector('.history-result button').hidden, true);
+    }
+  } finally { await f.close(); }
+});
+
+test('closing while reading a historical result cancels the request before any document can open', async () => {
+  const requests = [];
+  let release;
+  let requestSignal;
+  const f = await fixture({
+    screen: 'empty', readOnly: true,
+    historyReader({ method, params }, _schema, { signal }) {
+      requests.push(params);
+      assert.equal(method, 'ui/read-history-document');
+      assert.equal(params.mode, 'latest');
+      requestSignal = signal;
+      return new Promise(resolve => { release = resolve; });
+    },
+  });
+  const { w } = f;
+  try {
+    const { data, ...reference } = f.original;
+    reference.updatedAt = new Date().toISOString();
+    w.fixtureApp.ontoolresult({ structuredContent: { id: reference.id, kind: reference.kind } });
+    await until(() => Boolean(release));
+    await w.fixtureApp.onteardown();
+    assert.equal(requestSignal.aborted, true);
+    release({ status: 'available', document: { ...reference, dataBytes: Buffer.byteLength(JSON.stringify(data)) } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.equal(w.document.querySelector('[data-editor]'), null);
+  } finally { await f.close(); }
+});
+
+test('a read failure is retryable and a missing saved document has its own message', async () => {
+  let reads = 0;
+  const f = await fixture({
+    screen: 'empty', readOnly: true,
+    async historyReader() {
+      if (++reads === 1) throw new Error('Could not open the library');
+      return { status: 'unavailable' };
+    },
+  });
+  const { w } = f;
+  try {
+    const { data: _data, ...reference } = f.original;
+    reference.updatedAt = new Date().toISOString();
+    w.fixtureApp.ontoolresult({ structuredContent: reference });
+    const message = w.document.querySelector('.history-result p');
+    const retry = w.document.querySelector('.history-result button');
+    await until(() => !retry.hidden && !retry.disabled);
+    assert.equal(message.textContent, '暂时无法读取保存的结果。');
+    retry.click();
+    await until(() => message.textContent === '找不到已保存的数据。');
+    assert.equal(retry.hidden, true);
+    assert.equal(w.document.querySelector('.title').value, reference.title);
+    assert.equal(w.document.querySelector('[data-editor]'), null);
+  } finally { await f.close(); }
+});
+
+test('a concurrent save restarts the historical read and renders the current data without a retry prompt', async () => {
+  const requests = [];
+  let version;
+  const f = await fixture({
+    screen: 'empty', readOnly: true,
+    async historyReader({ params }) {
+      requests.push(params);
+      if (params.offset === undefined) {
+        const { blob, ...document } = version;
+        return { status: 'available', document };
+      }
+      if (params.revision === 1) {
+        version = { ...version, title: 'New saved version', revision: 2 };
+        throw new Error('The version changed while reading.');
+      }
+      return { offset: params.offset, blob: version.blob };
+    },
+  });
+  const { w } = f;
+  try {
+    const { data, ...reference } = f.original;
+    const bytes = Buffer.from(JSON.stringify(data));
+    version = { ...reference, updatedAt: new Date().toISOString(), dataBytes: bytes.length, blob: bytes.toString('base64') };
+    w.fixtureApp.ontoolresult({ structuredContent: { ...reference, updatedAt: version.updatedAt } });
+    await until(() => w.document.querySelector('[data-editor]')?.value === 'before' &&
+      w.document.querySelector('.title').value === 'New saved version');
+    assert.deepEqual(requests.map(({ mode, offset, revision }) => [mode, offset, revision]), [
+      ['latest', undefined, undefined], ['latest', 0, 1], ['latest', undefined, undefined], ['latest', 0, 2],
+    ]);
+    assert.equal(w.document.querySelector('.history-result p').textContent, '正在查看当前保存版本。');
+    assert.equal(w.document.querySelector('.history-result button').hidden, true);
+  } finally { await f.close(); }
+});
 
 test('the shared UI advertises actual live editor roles and conservative native dependencies', async () => {
   const f = await fixture();

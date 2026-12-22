@@ -19,6 +19,8 @@ import { prepareAppDataDirectory } from './data-directory';
 
 declare const __APP_VERSION__: string;
 
+export const documentDataSchema = z.union([z.record(z.string(), z.unknown()), idSchema]);
+
 export interface DomainTool {
   name: string;
   description: string;
@@ -31,7 +33,7 @@ export interface DomainTool {
   run: (
     input: Record<string, unknown>,
     store: DocumentStore,
-    context: { signal: AbortSignal },
+    context: { signal: AbortSignal; consumeDocumentData(data: unknown): unknown },
   ) => unknown;
 }
 
@@ -73,13 +75,14 @@ export async function startServer(
     ...(manual ? { 'openai/ui': { entrypoints: [{ type: 'global' }] } } : {}),
   });
   const uploads = new DocumentUploads();
-  const documentData = z.union([z.record(z.string(), z.unknown()), idSchema]);
+  const consumeDocumentData = (data: unknown) => uploads.consume(data);
   const byteOffset = z.number().int().nonnegative().lt(MAX_DOCUMENT_BYTES);
   const tools: DomainTool[] = [
     {
       name: 'stage_document_chunk',
-      description: 'Upload the next Base64 document chunk in order. Pass the returned upload ID as data to import or save after the last chunk.',
+      description: 'Upload the next Base64 document chunk in order. Pass the returned upload ID as data after the last chunk.',
       appOnly: true,
+      readOnly: true,
       schema: z.object({
         uploadId: idSchema.optional(), offset: byteOffset,
         size: z.number().int().positive().max(MAX_DOCUMENT_BYTES),
@@ -113,8 +116,8 @@ export async function startServer(
     {
       name: 'import_document',
       description: 'Import data from the selected file into the document library. Returns the saved document and revision.',
-      schema: z.object({ title: titleSchema, data: documentData }),
-      run: (input, _store, { signal }) => store.create(String(input.title), uploads.consume(input.data), signal),
+      schema: z.object({ title: titleSchema, data: documentDataSchema }),
+      run: (input, _store, { signal }) => store.create(String(input.title), consumeDocumentData(input.data), signal),
     },
     {
       name: 'list_documents',
@@ -152,14 +155,14 @@ export async function startServer(
         id: idSchema,
         expectedRevision: revisionSchema,
         title: titleSchema,
-        data: documentData,
+        data: documentDataSchema,
       }),
       run: (input, _store, { signal }) =>
         store.save(
           String(input.id),
           Number(input.expectedRevision),
           String(input.title),
-          uploads.consume(input.data),
+          consumeDocumentData(input.data),
           signal,
         ),
     },
@@ -210,6 +213,7 @@ export async function startServer(
       signal.throwIfAborted();
       const result = await tool.run(tool.schema.strict().parse(params.arguments ?? {}), store, {
         signal,
+        consumeDocumentData,
       });
       if (tool.view && result && typeof result === 'object' && 'data' in result && 'id' in result) {
         const document = result as AppDocument;

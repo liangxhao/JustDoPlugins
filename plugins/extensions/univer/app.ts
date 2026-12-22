@@ -48,7 +48,7 @@ async function importSpreadsheetFile(file: File) {
 
 mountApp(
   'Univer',
-  async (container, changed, app, initialDocument, requestContext) => {
+  async (container, changed, app, initialDocument, requestContext, _runAction, signal, prepareDocumentData) => {
     const sheet = document.createElement('div');
     sheet.id = 'sheet';
     container.append(sheet);
@@ -197,7 +197,10 @@ mountApp(
         const operation = patch.operation ?? spreadsheetOperationSchema.parse({ type: 'cells', sheetId: patch.sheetId, cells: patch.cells });
         // Saved operations and live editing use the same bounded headless
         // engine. The preview has no persistence side effects.
-        const preview = await app.callServerTool({ name: 'preview_spreadsheet_edit', arguments: { data: { workbook: current }, operation } });
+        const data = await prepareDocumentData({ workbook: current });
+        const preview = await app.callServerTool(
+          { name: 'preview_spreadsheet_edit', arguments: { data, operation } }, { signal },
+        );
         const result = preview.structuredContent;
         if (preview.isError || !result || typeof result !== 'object' || !('validated' in result) || result.validated !== true)
           throw new Error(preview.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'Spreadsheet operation failed validation.');

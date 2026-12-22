@@ -30,6 +30,12 @@ const built = await build({
       export const dispatchGatewayMethod = (...a) => globalThis.fileSdk.dispatchGatewayMethod(...a);
       export const getAgentWorkspaceAccess = (...a) => globalThis.fileSdk.getAgentWorkspaceAccess(...a);
       export const loadAgentHarnessMcpConfig = (...a) => globalThis.fileSdk.loadAgentHarnessMcpConfig(...a);
+      export const resolveAgentDir = () => { throw new Error('Unexpected App history request'); };
+      export const getPluginToolMeta = resolveAgentDir;
+      export const materializeStaticMcpToolsForHarnessRun = resolveAgentDir;
+      export const captureSessionEntryCurrentCheckAsync = resolveAgentDir;
+      export const getSessionEntryAsync = resolveAgentDir;
+      export const readVisibleSessionTranscriptMessageEntries = resolveAgentDir;
     `,
         }));
       },
@@ -56,6 +62,8 @@ function fixture(kind = 'univer') {
   const handlers = new Map(),
     backups = new Map();
   const sessionListeners = new Set();
+  const connection = new AbortController();
+  const client = { connId: 'file-client', connectionSignal: connection.signal };
   let response,
     content = Buffer.from('spreadsheet'),
     sourceSize;
@@ -136,6 +144,7 @@ function fixture(kind = 'univer') {
     access,
     handlers,
     sessionListeners,
+    connection,
     notifySession() {
       for (const listener of sessionListeners)
         listener({ agentId: 'main', sessionKey: 'agent:main:test' });
@@ -149,8 +158,9 @@ function fixture(kind = 'univer') {
     set sourceSize(value) {
       sourceSize = value;
     },
-    async resource(overrides = {}, authority = () => true) {
+    async resource(overrides = {}, authority = () => true, caller = client) {
       const stage = calls.find(call => call.method === 'mcp.app.callTool');
+      let resourceResponse;
       await handlers.get('mcp-app-files.resource.univer')({
         params: {
           sessionKey: 'agent:main:test',
@@ -162,11 +172,12 @@ function fixture(kind = 'univer') {
           ...overrides,
         },
         respond: (...result) => {
-          response = result;
+          resourceResponse = result;
         },
+        client: caller,
         hasCurrentClientAuthority: authority,
       });
-      return response;
+      return resourceResponse;
     },
     async run(overrides = {}, authority = () => true) {
       await handlers.get(`mcp-app-files.open.${kind}`)({
@@ -219,7 +230,7 @@ test('Perspective returns the authorized workspace identity without a staging or
     workspace: { sessionRoot: resolve('workspace'), spawnedCwd: resolve('workspace'),
       spawnedWorkspaceDir: resolve('workspace/copied'), worktreeId: 'tree-2', sandboxMode: 'off' },
   });
-  assert.deepEqual([...f.handlers.keys()], ['mcp-app-files.open.perspective']);
+  assert.deepEqual([...f.handlers.keys()], ['mcp-app-files.open.perspective', 'mcp-app-history.read.perspective']);
   assert.equal(f.calls.some(call => call.method === 'mcp.app.callTool'), false);
   assert.deepEqual(f.access, { opened: 1, closed: 1, read: 0 });
 });
@@ -315,6 +326,84 @@ test('file opener never retries a tool with an unknown completion', async () => 
 });
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+test('staged source bytes are scoped to their connection and saved by one final approved request', async () => {
+  const f = fixture();
+  await f.run();
+  const [, description] = await f.resource({ action: 'describe' });
+  assert.equal(description.writeChunkBytes, 3 * 1024 * 1024);
+  const bytes = Buffer.alloc(description.writeChunkBytes + 7, 'x');
+  const ifMatch = digest(f.content);
+  const stage = { action: 'stage-write', ifMatch, size: bytes.length };
+  const [staged, first] = await f.resource({
+    ...stage, offset: 0, blob: bytes.subarray(0, description.writeChunkBytes).toString('base64'),
+  });
+  assert.equal(staged, true);
+  assert.equal(first.offset, description.writeChunkBytes);
+  const final = { action: 'write', ifMatch, uploadId: first.uploadId };
+  const chunk = { ...stage, uploadId: first.uploadId, offset: first.offset,
+    blob: bytes.subarray(first.offset).toString('base64') };
+  assert.deepEqual(await f.resource(final), [true, { outcome: 'not-written' }]);
+  assert.equal((await f.resource(chunk, () => true, { connId: 'other' }))[0], false);
+  assert.equal((await f.resource({ ...chunk, ifMatch: digest('other version') }))[0], false);
+  assert.deepEqual(await f.resource(chunk), [true, { uploadId: first.uploadId, offset: bytes.length }]);
+  assert.deepEqual(await f.resource(final, () => true, { connId: 'other' }), [true, { outcome: 'not-written' }]);
+  assert.equal(f.writes.length, 0);
+  assert.deepEqual(await f.resource(final), [true, { outcome: 'saved', etag: digest(bytes) }]);
+  assert.deepEqual(f.content, bytes);
+  assert.deepEqual(await f.resource(final), [true, { outcome: 'not-written' }]);
+  const approvals = f.calls.filter(call => call.params.toolName === 'authorize_workspace_file_save');
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].params.arguments.byteLength, bytes.length);
+  assert.equal(approvals[0].params.arguments.contentDigest, digest(bytes));
+  assert.equal(approvals[0].params.arguments.blob, undefined);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.sessionListeners.size, 0);
+});
+
+test('model selection changes and connection retirement discard pending source writes without approval', async () => {
+  const f = fixture();
+  await f.run();
+  const ifMatch = digest(f.content);
+  const stage = { action: 'stage-write', ifMatch, size: 6, offset: 0, blob: Buffer.from('edited').toString('base64') };
+  const [, old] = await f.resource(stage);
+  f.entry.modelOverride = 'model-b';
+  f.notifySession();
+  f.entry.modelOverride = 'model-a';
+  f.notifySession();
+  assert.deepEqual(await f.resource({ action: 'write', ifMatch, uploadId: old.uploadId }),
+    [true, { outcome: 'not-written' }]);
+  const [, next] = await f.resource(stage);
+  assert.equal(f.sessionListeners.size, 1);
+  f.connection.abort();
+  assert.equal(f.sessionListeners.size, 0);
+  assert.deepEqual(await f.resource({ action: 'write', ifMatch, uploadId: next.uploadId }, () => true, { connId: 'other' }),
+    [true, { outcome: 'not-written' }]);
+  assert.equal(f.calls.filter(call => call.params.toolName === 'authorize_workspace_file_save').length, 0);
+  assert.equal(f.writes.length, 0);
+});
+
+test('a live native view remains writable over time and retirement after approval prevents writes', async t => {
+  const f = fixture();
+  const openedAt = Date.now();
+  await f.run();
+  t.mock.method(Date, 'now', () => openedAt + 11 * 60 * 1000);
+  const write = { action: 'write', ifMatch: digest(f.content), blob: Buffer.from('edited').toString('base64') };
+  assert.deepEqual(await f.resource(write), [true, { outcome: 'saved', etag: digest('edited') }]);
+  const backups = f.backups.size;
+  let interactive = true;
+  const dispatch = globalThis.fileSdk.dispatchGatewayMethod;
+  globalThis.fileSdk.dispatchGatewayMethod = async (method, params) => {
+    if (method === 'mcp.app.view' && !interactive) return { ok: true, payload: { messageSupported: false } };
+    if (params.toolName === 'authorize_workspace_file_save') interactive = false;
+    return await dispatch(method, params);
+  };
+  const next = { action: 'write', ifMatch: digest(f.content), blob: Buffer.from('after retirement').toString('base64') };
+  assert.deepEqual(await f.resource(next), [true, { outcome: 'not-written' }]);
+  assert.equal(f.content.toString(), 'edited');
+  assert.equal(f.backups.size, backups);
+  assert.equal(f.writes.length, 1);
+});
+
 test('source save uses native write approval, backs up original bytes and returns a new revision', async () => {
   const f = fixture();
   await f.run();
@@ -354,6 +443,7 @@ test('source save uses native write approval, backs up original bytes and return
   assert.ok([...f.backups.keys()].every(value => value.startsWith('backups/')));
   const approval = f.calls.find(call => call.params.toolName === 'authorize_workspace_file_save');
   assert.equal(approval.params.arguments.ifMatch, etag);
+  assert.equal(approval.params.arguments.blob, Buffer.from('edited').toString('base64'));
   assert.equal(approval.params.viewId, 'mcp-app-file');
   assert.equal((await f.resource())[1].contents[0].blob, '');
   assert.equal(f.sessionListeners.size, 0);

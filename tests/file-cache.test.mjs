@@ -13,9 +13,8 @@ const { workspaceFileCache } = await import(
   `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`
 );
 
-test('spreadsheet writeback descriptors retain only names and opaque URIs and expire with the native grant', () => {
-  let time = 0;
-  const cache = workspaceFileCache(() => time);
+test('spreadsheet writeback descriptors retain only bounded names and opaque URIs', () => {
+  const cache = workspaceFileCache();
   const stageTool = cache.tools.find(tool => tool.name === 'stage_workspace_file');
   const stage = input => stageTool.run(stageTool.schema.parse(input));
   const open = token => cache.tools.find(tool => tool.name === 'open_workspace_file').run({ token });
@@ -37,7 +36,8 @@ test('spreadsheet writeback descriptors retain only names and opaque URIs and ex
   const write = { ...input, token: newToken(64), ifMatch: 'b'.repeat(64), blob: 'dGVzdA==' };
   assert.deepEqual(approve.run(approve.schema.parse(write)), { authorized: true });
   assert.throws(() => approve.run({ ...write, blob: 'not base64' }), /Invalid/);
-  time = 10 * 60 * 1000;
-  assert.throws(() => open(newToken(64)), /expired/);
-  assert.throws(() => approve.run(write), /expired/);
+  const staged = { ...write, blob: undefined, byteLength: 4, contentDigest: 'c'.repeat(64) };
+  assert.deepEqual(approve.run(approve.schema.parse(staged)), { authorized: true });
+  assert.throws(() => approve.run({ ...staged, contentDigest: undefined }), /Invalid/);
+  assert.throws(() => approve.run({ ...staged, blob: write.blob }), /Invalid/);
 });

@@ -30,6 +30,9 @@ npm run pack:apps
 单独排查时可运行 `node --test tests/xlsx-writeback.test.mjs`，或用 `npm run test:ui -- univer-write` 验证指定浏览器场景。
 浏览器模式还包括 `univer`、`perspective`、`univer-file`、`perspective-file`、`perspective-graph-file` 和 `perspective-json-file`。
 `univer-history` 验证无需实时工具权限即可显示创建时的工作簿和导出，且键盘输入无法更改历史单元格。
+`univer-history-saved` 和 `perspective-history-saved` 从工具实际保存的超预算结果开始，验证共用只读通道、
+自动打开当前保存版，以及显示不同版本时的标记。`node --test tests/history-document.test.mjs` 验证插件端原生历史
+核验、版本切换和分块读取，包括错会话、错工具、数据缺失与读取故障的区别，以及读取途中版本变化。
 
 `node --test tests/live-editor-contract.test.mjs` 对 Univer 和 Perspective 复用同一套真实
 AppBridge/Chrome 检查，普通未声明实时文档能力的其它 App 不被强制纳入该协议。

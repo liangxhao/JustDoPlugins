@@ -24,7 +24,7 @@ let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
 after(async () => { await browser?.close(); });
 
-async function fixture(name, mode) {
+async function fixture(name, mode, requestLimit) {
   await assertFreshAppBuild(name);
   const directory = await mkdtemp(join(tmpdir(), 'live-editor-contract-'));
   const client = new Client({ name: 'Live editor contract fixture', version: '1' });
@@ -36,7 +36,7 @@ async function fixture(name, mode) {
     const initial = await client.callTool({ name: 'open_editor', arguments: {} });
     const resource = await client.readResource({ uri: `ui://${name}/app.html` });
     const wrapper = resource.contents[0].text;
-    const errors = [], external = [];
+    const errors = [], external = [], toolRequests = [];
     server = createServer(async (request, response) => {
       const path = new URL(request.url, 'http://127.0.0.1').pathname;
       try {
@@ -50,7 +50,12 @@ async function fixture(name, mode) {
         } else if (path === '/tool' || path === '/resource') {
           const buffers = [];
           for await (const chunk of request) buffers.push(chunk);
-          const input = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+          const body = Buffer.concat(buffers);
+          const input = JSON.parse(body.toString('utf8'));
+          if (path === '/tool' && requestLimit) {
+            toolRequests.push({ name: input.name, bytes: body.length, documentDataType: typeof input.arguments?.data });
+            if (body.length > requestLimit) throw new Error('Tool request exceeds the fixture transport budget.');
+          }
           const value = path === '/tool' ? await client.callTool(input) : await client.readResource(input);
           response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value));
         } else if (path === '/') {
@@ -83,7 +88,7 @@ async function fixture(name, mode) {
     await page.waitForFunction(() => globalThis.appCapabilities, undefined, { timeout: 45000 });
     const frame = page.frameLocator('iframe').frameLocator('iframe');
     await frame.locator('#library .library-empty').waitFor({ timeout: 45000 });
-    return { page, frame, client, errors, external, close: async () => {
+    return { page, frame, client, errors, external, toolRequests, close: async () => {
       await context.close();
       await new Promise(resolve => server.close(resolve));
       await client.close();
@@ -98,10 +103,10 @@ async function fixture(name, mode) {
   }
 }
 
-async function openDocument(f, name, analysisRows = [{ 项目: 'baseline', 金额: 5 }, { 项目: 'next', 金额: 10 }]) {
+async function openDocument(f, name, analysisRows = [{ 项目: 'baseline', 金额: 5 }, { 项目: 'next', 金额: 10 }], sheetRows = [['baseline', 5], ['next', 10]]) {
   const document = await f.client.callTool(name === 'univer'
     ? { name: 'create_spreadsheet', arguments: { title: 'Live contract workbook',
-      columns: ['项目', '数量'], rows: [['baseline', 5], ['next', 10]] } }
+      columns: ['项目', '数量'], rows: sheetRows } }
     : { name: 'analyze_data', arguments: { title: 'Live contract analysis',
       rows: analysisRows } });
   assert.ok(!document.isError, JSON.stringify(document));
@@ -202,6 +207,48 @@ for (const name of apps) {
       assert.match(legacy.content[0].text, /does not support text context/);
       assert.equal(await f.page.evaluate(() => globalThis.modelContextAttempts), 0);
       assert.equal(await f.frame.locator('.title').inputValue(), 'No native context draft');
+      assert.deepEqual(f.errors, []);
+      assert.deepEqual(f.external, []);
+    } finally { await f.close(); }
+  });
+
+  test(`${name}: an opened large document stays usable through bounded live validation`, { timeout: 120000 }, async () => {
+    const requestLimit = 5 * 1024 * 1024;
+    const f = await fixture(name, 'snapshot', requestLimit);
+    try {
+      const text = '文'.repeat(32000);
+      const rows = Array.from({ length: 58 }, (_, index) => [text, index]);
+      assert.ok(Buffer.byteLength(JSON.stringify(rows)) > requestLimit);
+      await openDocument(f, name, rows.map(([项目, 金额]) => ({ 项目, 金额 })), rows);
+      const call = (tool, args = {}) => f.page.evaluate(input => globalThis.bridge.callTool(input), {
+        name: tool, arguments: args,
+      });
+      const prepared = await call('prepare_document');
+      assert.equal(prepared.structuredContent?.status, 'ready', JSON.stringify(prepared));
+      const { documentId, contentStamp } = prepared.structuredContent.snapshot;
+      const sheet = name === 'univer';
+      const changed = await call(sheet ? 'spreadsheet_apply' : 'analysis_apply', {
+        documentId, baseContentStamp: contentStamp, operationId: crypto.randomUUID(),
+        patch: sheet ? { sheetId: 'sheet1', cells: [{ row: 1, column: 1, value: 999 }] }
+          : { cells: [{ row: 0, column: '金额', value: 999 }] },
+      });
+      assert.equal(changed.structuredContent?.status, 'applied', JSON.stringify(changed));
+      const query = await call(sheet ? 'spreadsheet_query' : 'analysis_query', sheet
+        ? { sheetId: 'sheet1', startRow: 1, startColumn: 1, rowCount: 1, columnCount: 1 }
+        : { limit: 1, columnOffset: 1, columnLimit: 1 });
+      assert.equal(sheet ? query.structuredContent?.cells[0][0].value : query.structuredContent?.rows[0].金额,
+        999, JSON.stringify(query));
+
+      const nativeTool = sheet ? 'preview_spreadsheet_edit' : 'inspect_analysis';
+      if (!sheet) {
+        const inspected = await call('analysis_inspect', { kind: 'style', section: 'configuration', limit: 1 });
+        assert.ok(!inspected.isError, JSON.stringify(inspected));
+      }
+      const preflights = f.toolRequests.filter(request => request.name === nativeTool);
+      assert.equal(preflights.length, sheet ? 1 : 2);
+      assert.ok(preflights.every(request => request.documentDataType === 'string'));
+      assert.ok(f.toolRequests.filter(request => request.name === 'stage_document_chunk').length >= 2);
+      assert.ok(f.toolRequests.every(request => request.bytes <= requestLimit));
       assert.deepEqual(f.errors, []);
       assert.deepEqual(f.external, []);
     } finally { await f.close(); }

@@ -11,12 +11,14 @@ import {
   FILE_RESOURCE_PREFIX,
   MAX_FILE_BYTES,
   STAGE_FILE_TOOL,
+  WORKSPACE_FILE_WRITE_CHUNK_BYTES,
 } from '../../../shared/file-contracts';
 import {
   accessWorkspaceFile, openWorkspaceFile, readWorkspaceFileEntry, registerWorkspaceFileMethod,
   workspaceFileScope, type WorkspaceFileEntry, type WorkspaceFileScope,
 } from '../../../shared/native-workspace-files';
-import { FILE_GRANT_TTL_MS, MAX_FILE_GRANTS } from './file-grants';
+import { MAX_FILE_GRANTS } from './file-grants';
+import { isFileRevision, readWriteChunk, WorkspaceWriteUploads } from './workspace-write-uploads';
 
 const SERVER = 'univer';
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -30,12 +32,18 @@ interface Grant {
   name: string;
   token: string;
   viewId: string;
-  expires: number;
 }
+type SourceWrite = {
+  ifMatch: string;
+  bytes: Buffer;
+  blob?: string;
+  selection: ReturnType<typeof watchSaveSelection>;
+  release?: () => void;
+};
 
 function sourceWriteInput(params: Record<string, unknown>) {
   const { ifMatch, blob } = params;
-  if (typeof ifMatch !== 'string' || !/^[a-f0-9]{64}$/.test(ifMatch) || typeof blob !== 'string')
+  if (!isFileRevision(ifMatch) || typeof blob !== 'string')
     throw new Error('A matching file revision and file content are required.');
   const tooLarge = `Spreadsheet file exceeds ${MAX_FILE_BYTES / 1024 / 1024} MiB.`;
   if (blob.length > Math.ceil(MAX_FILE_BYTES / 3) * 4) throw new Error(tooLarge);
@@ -88,9 +96,19 @@ function watchSaveSelection(api: OpenClawPluginApi, scope: WorkspaceFileScope) {
 
 export function registerWorkspaceFiles(api: OpenClawPluginApi) {
   const grants = new Map<string, Grant>();
+  const uploads = new WorkspaceWriteUploads();
+  const retireGrant = (id: string) => {
+    grants.delete(id);
+    uploads.retire(id);
+  };
+  api.lifecycle?.signal?.addEventListener('abort', () => {
+    grants.clear();
+    uploads.close();
+  }, { once: true });
   // Serialize saves across views and aliases. Unknown writes are never replayed.
   let saving: Promise<unknown> = Promise.resolve();
   registerWorkspaceFileMethod(api, `${FILE_OPEN_METHOD_PREFIX}${SERVER}`, async request => {
+    api.lifecycle?.signal?.throwIfAborted();
     const { ctx, scope, relative, name, token, receipt } = await openWorkspaceFile(api, request, SERVER, ['.xlsx', '.csv', '.tsv']);
     const staged = await ctx.dispatch('mcp.app.callTool', {
       sessionKey: scope.sessionKey,
@@ -102,8 +120,8 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
     if (staged.isError) throw new Error('Could not prepare the spreadsheet.');
     await ctx.assertWorkspace();
     ctx.assertCurrent();
-    for (const [id, grant] of grants) if (grant.expires <= Date.now()) grants.delete(id);
-    if (grants.size >= MAX_FILE_GRANTS) grants.delete(grants.keys().next().value!);
+    api.lifecycle?.signal?.throwIfAborted();
+    if (grants.size >= MAX_FILE_GRANTS) retireGrant(grants.keys().next().value!);
     grants.set(receipt.viewId, {
       scope,
       entry: structuredClone(ctx.initial),
@@ -112,7 +130,6 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
       name,
       token,
       viewId: receipt.viewId,
-      expires: Date.now() + FILE_GRANT_TTL_MS,
     });
     return receipt;
   });
@@ -123,25 +140,30 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
     const grant = typeof params.viewId === 'string' ? grants.get(params.viewId) : undefined;
     if (
       !grant ||
-      grant.expires <= Date.now() ||
       JSON.stringify(grant.scope) !== JSON.stringify(scope)
     )
       throw new Error('Spreadsheet access expired. Close this tab and open the file again.');
     const uri = `${FILE_RESOURCE_PREFIX}${grant.token}`;
     const action = params.action;
     if (
-      (action !== 'describe' && action !== 'read' && action !== 'write') ||
+      (action !== 'describe' && action !== 'read' && action !== 'write' && action !== 'stage-write') ||
       (action !== 'describe' && params.uri !== uri)
     )
       throw new Error('Invalid spreadsheet resource.');
     const assertGrantCurrent = () => {
-      if (grants.get(grant.viewId) !== grant || grant.expires <= Date.now())
+      api.lifecycle?.signal?.throwIfAborted();
+      if (grants.get(grant.viewId) !== grant)
         throw new Error('Spreadsheet access expired.');
     };
-    const save =
-      action === 'write'
+    assertGrantCurrent();
+    const clientId = request.client?.connId;
+    const chunk = action === 'stage-write' ? readWriteChunk(params) : undefined;
+    const stagedWrite = action === 'write' && params.uploadId !== undefined;
+    let save: SourceWrite | undefined =
+      action === 'write' && !stagedWrite
         ? { ...sourceWriteInput(params), selection: watchSaveSelection(api, scope) }
         : undefined;
+    let firstChunkSelection = chunk && chunk.uploadId === undefined ? watchSaveSelection(api, scope) : undefined;
     let assertRequestCurrent: (() => void) | undefined;
     let sourceWriteStarted = false;
     try {
@@ -149,16 +171,32 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
       assertRequestCurrent = ctx.assertCurrent;
       save?.selection.assertCurrent();
       if (ctx.directory !== grant.directory) throw new Error('Spreadsheet workspace changed.');
-      // Native validates requester ownership and current interaction authority.
-      const view = await ctx.dispatch('mcp.app.view', {
-        sessionKey: scope.sessionKey,
-        agentId: scope.agentId,
-        viewId: grant.viewId,
-      });
-      if (view.messageSupported !== true) throw new Error('Spreadsheet is no longer interactive.');
+      const interactive = async () => {
+        // Native validates requester ownership and current interaction authority.
+        const view = await ctx.dispatch('mcp.app.view', {
+          sessionKey: scope.sessionKey,
+          agentId: scope.agentId,
+          viewId: grant.viewId,
+        });
+        return view.messageSupported === true;
+      };
+      if (!await interactive()) throw new Error('Spreadsheet is no longer interactive.');
+      assertGrantCurrent();
+      if (stagedWrite) {
+        if (params.blob !== undefined) return { outcome: 'not-written' };
+        save = uploads.take(grant.viewId, params.uploadId, clientId, params.ifMatch);
+        if (!save) return { outcome: 'not-written' };
+      }
       if (!save) {
-        assertGrantCurrent();
-        if (action === 'describe') return { uri, name: grant.name, writable: true };
+        if (chunk) {
+          if (!clientId) throw new Error('Spreadsheet transfer requires a current connection.');
+          const result = uploads.stage(grant.viewId, chunk,
+            { id: clientId, signal: request.client?.connectionSignal }, firstChunkSelection);
+          firstChunkSelection = undefined;
+          return result;
+        }
+        if (action === 'describe') return { uri, name: grant.name, writable: true,
+          writeChunkBytes: WORKSPACE_FILE_WRITE_CHUNK_BYTES };
         return {
           contents: [
             {
@@ -170,13 +208,14 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
           ],
         };
       }
-      const { selection, ifMatch, blob, bytes } = save;
+      const { selection, ifMatch, bytes, blob } = save;
       const assertWritable = () => {
         ctx.assertCurrent();
         selection.assertCurrent();
         assertGrantCurrent();
       };
       assertWritable();
+      const etag = hash(bytes);
       // A read grant alone cannot write: native MCP approval covers this exact intent.
       let authorized;
       try {
@@ -189,7 +228,7 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
             token: grant.token,
             name: grant.name,
             ifMatch,
-            blob,
+            ...(blob === undefined ? { byteLength: bytes.length, contentDigest: etag } : { blob }),
           },
         });
       } catch {
@@ -207,6 +246,12 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
         assertWritable();
         await ctx.assertBinding();
         await ctx.assertWorkspace();
+        try {
+          if (!await interactive()) return { outcome: 'not-written' };
+        } catch {
+          assertWritable();
+          return { outcome: 'not-written' };
+        }
         const before = await ctx.boundary.read(grant.relative);
         assertWritable();
         if (hash(before.buffer) !== ifMatch) return { outcome: 'conflict' };
@@ -248,20 +293,22 @@ export function registerWorkspaceFiles(api: OpenClawPluginApi) {
           assertWritable();
           return { outcome: 'conflict' };
         }
-        return { outcome: 'saved', etag: hash(bytes) };
+        return { outcome: 'saved', etag };
       };
       const pending = saving.then(write, write);
       saving = pending.catch(() => undefined);
       return await pending;
     } catch (error) {
-      if (sourceWriteStarted || !(error instanceof SourceFileSelectionChanged) || !assertRequestCurrent)
+      if (!save || sourceWriteStarted || !(error instanceof SourceFileSelectionChanged) || !assertRequestCurrent)
         throw error;
       assertRequestCurrent();
       assertGrantCurrent();
       // A new request must obtain approval under the current model and recheck the revision.
       return { outcome: 'not-written' };
     } finally {
-      save?.selection.unsubscribe();
+      firstChunkSelection?.unsubscribe();
+      if (save?.release) save.release();
+      else save?.selection.unsubscribe();
     }
   });
 }
