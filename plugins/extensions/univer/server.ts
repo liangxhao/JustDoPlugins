@@ -73,7 +73,7 @@ startServer(
     {
       name: 'read_range',
       description:
-        'Read values and formulas in a range of a saved workbook using zero-based indices. Use spreadsheet_query in the current editor to read unsaved changes.',
+        'Read values and formulas in a range of a saved workbook using zero-based indices. Read unsaved changes with spreadsheet_query when the host exposes it for the current editor and conversation.',
       schema: readRangeSchema.extend({ id: z.string().uuid() }),
       readOnly: true,
       run: async (input, store, { signal }) => {
@@ -90,14 +90,11 @@ startServer(
     {
       name: 'edit_spreadsheet',
       description:
-        'Apply one cell, formatting, layout, sort or filter operation to a saved workbook at its current revision. Use zero-based indices and inclusive range endpoints.',
-      schema: z.object({ id: z.string().uuid(), expectedRevision: z.number().int().positive(), operation: spreadsheetOperationSchema }),
-      view: true,
-      run: async (input, store, { signal }) => {
-        const document = store.get(String(input.id));
-        const { workbook } = await operations.preview(document.data, input.operation, signal);
-        signal.throwIfAborted();
-        return store.save(document.id, Number(input.expectedRevision), document.title, { workbook }, signal);
+        'Apply one cell, formatting, layout, sort or filter operation to a saved workbook at its current revision. Returns the saved document reference and new revision. Use zero-based indices and inclusive range endpoints.',
+      schema: z.object({ operation: spreadsheetOperationSchema }),
+      updateSavedDocument: async (input, currentData, { signal }) => {
+        const { workbook } = await operations.preview(currentData, input.operation, signal);
+        return { workbook };
       },
     },
     {
@@ -127,26 +124,15 @@ startServer(
     {
       name: 'update_cells',
       description:
-        'Update values or formulas in a saved worksheet. Read the document for its current revision and sheet ID first. Use zero-based row and column indices and begin formulas with =.',
+        'Update values or formulas in a saved worksheet. Returns the saved document reference and new revision. Read the current revision and sheet ID first. Use zero-based indices and begin formulas with =.',
       schema: z.object({
-        id: z.string().uuid(),
-        expectedRevision: z.number().int().positive(),
         sheetId: z.string().min(1),
         cells: cellEditsSchema,
       }),
-      view: true,
-      run: async (input, store, { signal }) => {
-        const document = store.get(String(input.id));
-        const { workbook } = await operations.preview(document.data,
+      updateSavedDocument: async (input, currentData, { signal }) => {
+        const { workbook } = await operations.preview(currentData,
           { type: 'cells', sheetId: input.sheetId, cells: input.cells }, signal);
-        signal.throwIfAborted();
-        return store.save(
-          document.id,
-          Number(input.expectedRevision),
-          document.title,
-          { workbook },
-          signal,
-        );
+        return { workbook };
       },
     },
   ],
@@ -155,8 +141,8 @@ startServer(
     instructions: [
       'Create and open a workbook from user-supplied headers and rows with create_spreadsheet.',
       'Read saved data with read_document or read_range. Use the current revision to edit a saved workbook.',
-      'Discover the AppBridge tools for the exact editor authorized by the host to read or change the current canvas, including unsaved edits.',
-      'Use a fresh content stamp and unique operation ID for each live edit or save. Use spreadsheet_save for the current library document or a requested local copy.',
+      'Saved edits return a document reference and revision. Use open_document when the user asks to open the saved workbook.',
+      'Standalone XLSX files are produced through the editor’s Export action.',
       'Write back to a workspace source file through the user-approved Save action in the editor. Verify the current state after an uncertain edit or save before making further changes.',
     ].join(' '),
   },

@@ -12,6 +12,8 @@ import {
   validateData,
 } from './contracts';
 
+export const DOCUMENT_SAVE_CONFLICT = 'CONFLICT: Document changed. Read the latest revision before saving.';
+
 export class DocumentStore {
   private readonly db: DatabaseSync;
   private closed = false;
@@ -140,8 +142,7 @@ export class DocumentStore {
       revision = revision + 1, updated_at = ? WHERE id = ? AND kind = ? AND revision = ?`,
       )
       .run(parsedTitle, serialized, updatedAt, parsedId, this.kind, parsedRevision);
-    if (!result.changes)
-      throw new Error('CONFLICT: Document changed. Read the latest revision before saving.');
+    if (!result.changes) throw new Error(DOCUMENT_SAVE_CONFLICT);
     return {
       id: parsedId, kind: this.kind, title: parsedTitle, revision: parsedRevision + 1,
       updatedAt, data: validated,

@@ -282,6 +282,10 @@ test('Univer packaged MCP applies atomic revisions, bounded inspection and cance
     assert.equal(results.filter(result => result.isError).length, 1, 'one concurrent CAS writer wins');
     const before = await ok('read_document', { id: created.id });
     assert.equal(before.revision, 2);
+    const { data: _workbookData, ...savedReference } = before;
+    const applied = results.find(result => !result.isError);
+    assert.deepEqual(applied.structuredContent, savedReference);
+    assert.deepEqual(applied.content, [{ type: 'text', text: JSON.stringify(savedReference) }]);
     const inspected = await ok('inspect_spreadsheet', { id: created.id, kind: 'range', sheetId: 'source', range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 } });
     assert.equal(inspected.cells[0][1].value, before.data.workbook.sheets.source.cellData[0][0].v * 2);
     assert.equal(inspected.styles[0][1].bl, 1);

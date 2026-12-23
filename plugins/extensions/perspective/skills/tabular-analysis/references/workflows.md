@@ -4,8 +4,8 @@
 
 ## 创建、导入或打开
 
-- 有非空记录数组时，用 `analyze_data({title, rows, schema?, config?, workspace?})` 创建分析并取得文档引用。已有文档用 `open_document({id})` 打开，或用 `open_editor` 从文档库找到目标。
-- 有实际文件内容时，用 `import_analysis` 创建分析并取得文档引用。`format` 支持 `json`、`columns`、`ndjson`、`csv`、`tsv` 和 `arrow`。提供 `text` 或 base64 `blob`，Arrow IPC 使用 `blob`。JSON 支持记录、等长列数组、完整分析文档和包含 `nodes` 与 `edges` 的图谱。图谱会生成节点、边和可选的元数据面板。
+- 有非空记录数组时，用 `analyze_data({title, rows, schema?, config?, workspace?})` 创建分析，取得保存引用和编辑器入口。已有文档可用 `list_documents` 查找 ID，需要打开时用 `open_document({id})`。
+- 有实际文件内容时，用 `import_analysis` 创建分析，取得保存引用和编辑器入口。提供 `title` 和 `format`，并在 `text` 和 base64 `blob` 中选一项。`format` 支持 `json`、`columns`、`ndjson`、`csv`、`tsv` 和 `arrow`，Arrow IPC 使用 `blob`。JSON 支持记录、等长列数组、完整分析文档和包含 `nodes` 与 `edges` 的图谱。省略初始配置和工作区时，图谱会自动生成节点、边和可选的元数据面板。
 - 宿主授权当前视图分段读取工作区文件。已保存的大文档可按 ID 用 `read_analysis` 分页读取。源文件只读，分析可另存副本。JSON 可切换原文视图，查看原文时暂停分析编辑。
 - 文件输入与规范化文档各限 64 MiB，最多 5000 行和 100 列。Arrow 预检的累计展开上限为 256 MiB。声明 `integer`、`date` 或 `datetime` 前先确认源值与类型匹配。`integer` 为有符号 32 位整数，日期用 `YYYY-MM-DD`，日期时间用带时区的 ISO 格式。
 
@@ -74,6 +74,6 @@
 
 ## 保存、准备与导出
 
-- `prepare_document({})` 提交活动分析中的输入并给出有界快照，在文档库或原文预览中返回 `status: no-target`。宿主支持文本同步时，`prepare_context({})` 会同步当前摘要，或在没有活动目标时清空旧摘要。在宿主确认清空后才返回 `status: no-target`。
-- `analysis_save` 接收 `documentId`、`baseContentStamp`、唯一 `operationId` 和 `mode`。保存期间出现的新编辑可能仍为未保存。副本的 ID 取自 `savedDocument.id`，当前视图可能仍停在源文件分析。同一次保存派发一次，结果丢失时读取状态和已保存文档核对。
-- 在界面使用导出菜单可下载当前面板结果或完整分析文档。CSV、JSON 等结果导出受当前面板配置影响，完整分析 JSON 包含源数据和工作区。按实际下载结果确认导出，使用 `analysis_save` 确认的是文档库中的保存状态。
+- 使用宿主为本轮和当前视图开放的 AppBridge 工具。`prepare_document({})` 提交活动分析中的输入并给出有界快照，在文档库或原文预览中返回 `status: no-target`。宿主支持文本同步时，`prepare_context({})` 会同步当前摘要，或在没有活动目标时清空旧摘要。在宿主确认清空后才返回 `status: no-target`。
+- 文档库创建和修改成功后，凭返回的文档引用和 revision 确认保存。保存当前编辑器中的修改时，使用已获准的 `analysis_save`，传入 `documentId`、新 `baseContentStamp`、唯一 `operationId` 和可选的 `mode`。保存期间出现的新编辑可能仍为未保存。副本 ID 取自 `savedDocument.id`，当前视图可能仍停在源文件分析。同一次保存派发一次，结果丢失时读取状态和已保存文档核对。
+- 用户可在编辑器的导出菜单下载当前面板结果或图表 PNG。要保留源数据和全部工作区配置，选择完整分析 JSON，可重新导入。按实际下载结果确认文件已导出。

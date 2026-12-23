@@ -40,6 +40,8 @@ stdio MCP 工具操作本地已保存文档。App 工具属于已加载的浏览
 
 文档库的创建、读取、导入和保存接口沿用各插件详细说明。当前 App 的动态工具 schema 从真实 `listTools` 响应取得；新增能力不能只在文本中声明。
 
+创建或修改文档库中的文档成功后，凭工具回执中的文档 ID 和 revision 确认保存。要保存当前编辑器中的修改，使用宿主为本轮对话和该实例授权的 AppBridge 保存工具。需要独立文件时，使用编辑器的导出入口并按实际下载结果确认文件。
+
 ### 快照与内容戳
 
 snapshot 无参数，返回 `structuredContent`：`kind`（`univer.snapshot.v1` 或 `perspective.snapshot.v1`）、`documentId`、`title`、`revision`、`dirty`、`contentStamp` 及有界的工作表/选区或 schema/分析配置/结果预览。文件预览的文档 ID 是当前临时业务 ID，与原生 viewId 分开。

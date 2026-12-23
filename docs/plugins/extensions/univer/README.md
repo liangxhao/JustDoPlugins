@@ -53,12 +53,14 @@ CSV 导入将以 `=` 开头的文本保持为文本。模型写公式必须显�
 | `list_documents`                   | 列出当前本地文档                                                                           |
 | `open_document`                    | 按文档 ID 打开已保存文档                                                                   |
 | `read_document`                    | 读取最新数据和版本，模型修改前应先调用                                                     |
-| `open_editor`                      | 打开手动入口与本地文档库                                                                   |
+| `open_editor`                      | App-only 手动入口，打开本地文档库                                                         |
 | `new_document`                     | 新建空白文档                                                                               |
 | `import_document`、`save_document` | App-only 文档导入与保存接口                                                                |
 | `preview_file`                     | App-only 工作区文件入口，声明 `.xlsx`、`.csv`、`.tsv`                                      |
 
 更新单元格时每项只能提供 `value` 或 `formula` 之一；公式必须以 `=` 开头。
+`create_spreadsheet` 和 `new_document` 创建文档库工作簿并提供编辑器入口。`update_cells` 和 `edit_spreadsheet` 直接保存库中的修改，回执包含同一文档的引用和新 revision。要打开已保存的工作簿，使用 `open_document`。
+已打开的编辑器可通过「重新读取」查看最新保存版，有未保存修改时先处理草稿。要直接修改当前编辑器，使用下节的 `spreadsheet_apply`。需要独立文件时，在编辑器的导出菜单选择所需格式。
 多个窗口或模型写入同一文档时，旧版本保存会被拒绝，不能覆盖较新数据。
 遇到冲突应先保留或导出当前修改，再重新读取；不自动合并或后台自动保存。
 `read_range` 的完整结构化结果最多 256 KiB（UTF-8）；长文本超出时缩小行列范围。
@@ -111,7 +113,7 @@ apply 参数为 `operationId`（本次唯一，1–128 字符）、`documentId`�
 
 `rowData` / `columnData` 的索引也必须位于声明的行列范围内；显式声明 5001 行的旧版带表头工作簿继续兼容。XLSX 导入将空白隐藏行及只有宽度/隐藏属性的列计入容量，导出和重新导入保留这些属性，不添加文本内容。
 
-样式示例：
+下面是 `spreadsheet_apply` 的 `patch` 参数示例，实际的 `sheetId` 从快照取得。
 
 ```json
 {
@@ -127,7 +129,7 @@ apply 参数为 `operationId`（本次唯一，1–128 字符）、`documentId`�
 
 成功结果为 `{ "operationId": "…", "status": "applied", "snapshot": { … } }`，说明当前界面已应用，仍须主动保存。错误目标、手改、过期戳、重复操作及已关闭实例返回 `isError: true`。结果未知时，先读取当前内容核对。每个编辑器记录当前实例已使用的操作 ID，内容与编辑状态一致时重复读取复用同一内容戳。重新打开文档后使用新戳。
 
-用户要求保存时，先读取新快照，再调用 `spreadsheet_save`，传入 `operationId`、`documentId`、`baseContentStamp` 和可选 `mode: document/copy`（默认 `document`）。它复用界面保存的 revision 比较和输入捕获；保存等待期间的新编辑保留为未保存。结果包含 `status: saved/copied`、准确的 `savedDocument: { id, title, revision }` 和当前 `snapshot`。副本保存后若有新增编辑，快照可能仍指向原文档，不能把两者混为一谈。持久化已确认但后续读取失败时返回 `snapshotUnavailable: true`，仍保留保存成功的事实，不能因此重复写入。
+需要保存当前编辑器的修改时，先确认宿主已为本轮和该编辑器开放 `spreadsheet_save`，并用 `AppBridge.listTools` 核对。工具不可用时，用户可在编辑器中保存。从新快照取得 `documentId` 和 `contentStamp`，以该戳作为 `baseContentStamp`，附上唯一 `operationId` 和可选的 `mode: document/copy`（默认 `document`）。工具从编辑器捕获完整内容，更新已有库文档时检查 revision。等待期间的新编辑保留为未保存。结果的 `savedDocument: { id, title, revision }` 确认保存目标，`snapshot` 描述当前编辑器。两者的 ID 在保存副本后可能不同。若保存后读取失败，`snapshotUnavailable: true` 表示快照取不到，仍可凭保存回执报告成功。
 
 源文件必须显式使用 `mode: copy` 保存本地副本；直接写回继续使用原有界面保存及原生审批、ETag 和备份流程。过期内容戳、重复操作或未知保存结果均不得自动重放。Agent 不应从有界预览拼出完整工作簿覆盖保存。
 
@@ -185,7 +187,7 @@ CSV/TSV 源文件的普通保存仅写入单元格值。添加公式、格式、
 扩展通过 `mcp-app-files.open.univer` 核对会话、工作区和服务归属。编辑器通过绑定当前视图的 `app-file://` 资源确认写权限，并以实际读取内容的 SHA-256 作为写回版本。写回先调用 App-only `authorize_workspace_file_save`，由原生 MCP 权限/审批核对准确保存意图，
 再由扩展按已保存的精确文件路径、当前原生身份和 ETag 提交一次，不接受 UI 传入文件路径。
 写回凭据随原生视图授权校验，扩展最多保留 64 份。视图仍获原生授权时，长时间编辑可以继续保存。
-视图失效后可先保存副本或导出，再从工作区重新打开。令牌不进入模型上下文，选区仅反馈文件名和有界数据。
+源文件写回许可失效时，若编辑器仍保留当前工作簿，可先保存副本或导出，再从工作区重新打开。令牌不进入模型上下文，选区仅反馈文件名和有界数据。
 
 编辑器偏好设置通过公开服务使用每视图内存，避免依赖 opaque frame 中不可用的 IndexedDB 或 localStorage。
 

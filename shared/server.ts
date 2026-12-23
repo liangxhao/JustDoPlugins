@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { createAppUiResource } from './assets';
 import { type AppDocument, DOCUMENT_CHUNK_BYTES, idSchema, type Kind, MAX_DOCUMENT_BYTES, revisionSchema, titleSchema } from './contracts';
 import { DocumentUploads } from './document-uploads';
-import { DocumentStore } from './store';
+import { DOCUMENT_SAVE_CONFLICT, DocumentStore } from './store';
 import { appIcons } from './icons';
 import { prepareAppDataDirectory } from './data-directory';
 
@@ -21,21 +21,49 @@ declare const __APP_VERSION__: string;
 
 export const documentDataSchema = z.union([z.record(z.string(), z.unknown()), idSchema]);
 
-export interface DomainTool {
+interface ToolDefinition {
   name: string;
   description: string;
   schema: z.ZodObject;
-  readOnly?: boolean;
-  view?: boolean;
-  includeViewDocument?: boolean;
-  fileExtensions?: string[];
   appOnly?: boolean;
+}
+
+interface ToolContext {
+  signal: AbortSignal;
+  consumeDocumentData(data: unknown): unknown;
+}
+
+type ToolDocumentAccess = Pick<DocumentStore, 'create' | 'get' | 'list' | 'readForApp' | 'readChunk'>;
+
+type StandardTool = {
+  readOnly?: boolean;
+  updateSavedDocument?: never;
   run: (
     input: Record<string, unknown>,
-    store: DocumentStore,
-    context: { signal: AbortSignal; consumeDocumentData(data: unknown): unknown },
+    store: ToolDocumentAccess,
+    context: ToolContext,
   ) => unknown;
+} & (
+  | { view: true; includeViewDocument?: boolean; fileExtensions?: string[] }
+  | { view?: never; includeViewDocument?: never; fileExtensions?: never }
+);
+
+interface SavedDocumentUpdateTool {
+  view?: never;
+  includeViewDocument?: never;
+  fileExtensions?: never;
+  readOnly?: never;
+  run?: never;
+  updateSavedDocument: (
+    input: Record<string, unknown>,
+    currentData: Readonly<AppDocument['data']>,
+    context: ToolContext,
+  ) => object | Promise<object>;
 }
+
+export type DomainTool = ToolDefinition & (StandardTool | SavedDocumentUpdateTool);
+
+const savedDocumentTargetSchema = z.object({ id: idSchema, expectedRevision: revisionSchema });
 
 function fitsViewSnapshot(document: AppDocument, reference: Omit<AppDocument, 'data'>) {
   if (Buffer.byteLength(JSON.stringify(document)) > 6 * 1024) return false;
@@ -50,6 +78,14 @@ function fitsViewSnapshot(document: AppDocument, reference: Omit<AppDocument, 'd
   return Buffer.byteLength(JSON.stringify(projected)) <= 24 * 1024;
 }
 
+function documentResult(document: AppDocument, includeViewDocument = false) {
+  const { data: _data, ...reference } = document;
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(reference) }],
+    structuredContent: includeViewDocument && fitsViewSnapshot(document, reference) ? document : reference,
+  };
+}
+
 export async function startServer(
   kind: Kind,
   label: string,
@@ -61,6 +97,11 @@ export async function startServer(
     close?: () => void;
   },
 ) {
+  for (const tool of domainTools) {
+    if (!tool.updateSavedDocument) continue;
+    const reserved = Object.keys(savedDocumentTargetSchema.shape).find(key => Object.hasOwn(tool.schema.shape, key));
+    if (reserved) throw new Error(`Saved document update tool ${tool.name} must not declare ${reserved} in its schema.`);
+  }
   const uri = `ui://${kind}/app.html`;
   const dataDir = await prepareAppDataDirectory(kind);
   const assets = await createAppUiResource(__dirname, uri);
@@ -172,11 +213,14 @@ export async function startServer(
     { name: `${kind}-app`, version: __APP_VERSION__, icons },
     {
       capabilities: { tools: {}, resources: {} },
-      instructions: options?.instructions ?? [
-        `Use ${label} to create a document from the user's data or open an existing one by library ID.`,
-        'For a saved document, read its latest revision before writing. For an editor opened by the host, use the AppBridge tools to read and modify unsaved work.',
-        'Get a fresh content stamp and supply a unique operation ID for each live change or save. Use the approved file-save action to write back to a source file.',
-        'If the result of a change or save is uncertain, read the current state before making another change.',
+      instructions: [
+        options?.instructions ?? [
+          `Use ${label} to create a document from the user's data or open an existing one by library ID.`,
+          'Read the latest revision before writing to a saved document. Use the approved file-save action to write back to a source file.',
+          'If a change or save has an uncertain result, read the current state before making another change.',
+        ].join(' '),
+        'Successful creation or update of a library document already saves it. Use the returned document reference and revision to confirm the save.',
+        'Use live-editor tools only when the host makes them available to this conversation for the authorized editor and the task involves that editor. Use a fresh content stamp and unique operation ID for each live change or save.',
       ].join(' '),
     },
   );
@@ -186,24 +230,27 @@ export async function startServer(
       icons,
       title: tool.name === 'open_editor' ? label : tool.name,
       description: tool.description,
-      inputSchema: z.toJSONSchema(tool.schema, { target: 'draft-7' }),
+      inputSchema: z.toJSONSchema(
+        tool.updateSavedDocument ? tool.schema.safeExtend(savedDocumentTargetSchema.shape).strict() : tool.schema,
+        { target: 'draft-7' },
+      ),
       annotations: {
         readOnlyHint: Boolean(tool.readOnly),
         destructiveHint: !tool.readOnly,
         openWorldHint: false,
       },
-      ...(tool.fileExtensions
-        ? {
-            _meta: {
-              ui: { resourceUri: uri, visibility: ['app'] },
-              'openai/ui': { entrypoints: [{ type: 'file', extensions: tool.fileExtensions }] },
-            },
-          }
-        : tool.view
-          ? { _meta: metadata(tool.name === 'open_editor') }
-          : tool.appOnly || tool.name === 'save_document' || tool.name === 'import_document'
-            ? { _meta: { ui: { visibility: ['app'] } } }
-            : {}),
+      ...(tool.view
+        ? tool.fileExtensions
+          ? {
+              _meta: {
+                ui: { resourceUri: uri, visibility: ['app'] },
+                'openai/ui': { entrypoints: [{ type: 'file', extensions: tool.fileExtensions }] },
+              },
+            }
+          : { _meta: metadata(tool.name === 'open_editor') }
+        : tool.appOnly || tool.name === 'save_document' || tool.name === 'import_document'
+          ? { _meta: { ui: { visibility: ['app'] } } }
+          : {}),
     })),
   }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
@@ -211,19 +258,20 @@ export async function startServer(
     if (!tool) throw new Error('Unknown tool.');
     try {
       signal.throwIfAborted();
-      const result = await tool.run(tool.schema.strict().parse(params.arguments ?? {}), store, {
-        signal,
-        consumeDocumentData,
-      });
+      const context = { signal, consumeDocumentData };
+      if (tool.updateSavedDocument) {
+        const { id, expectedRevision, ...changes } = params.arguments ?? {};
+        const target = savedDocumentTargetSchema.parse({ id, expectedRevision });
+        const input = tool.schema.strict().parse(changes);
+        const current = store.get(target.id);
+        if (current.revision !== target.expectedRevision) throw new Error(DOCUMENT_SAVE_CONFLICT);
+        const data = await tool.updateSavedDocument(input, current.data, context);
+        const saved = await store.save(current.id, target.expectedRevision, current.title, data, signal);
+        return documentResult(saved);
+      }
+      const result = await tool.run(tool.schema.strict().parse(params.arguments ?? {}), store, context);
       if (tool.view && result && typeof result === 'object' && 'data' in result && 'id' in result) {
-        const document = result as AppDocument;
-        const { data: _data, ...reference } = document;
-        return {
-          content: [{ type: 'text', text: JSON.stringify(reference) }],
-          structuredContent: tool.includeViewDocument && fitsViewSnapshot(document, reference)
-            ? document
-            : reference,
-        };
+        return documentResult(result as AppDocument, tool.includeViewDocument);
       }
       if (tool.name === 'read_document_chunk')
         return { content: [], structuredContent: result as Record<string, unknown> };

@@ -83,7 +83,7 @@ Arrow 支持 IPC stream/file、字典、多个批次及 LZ4/ZSTD 缓冲压缩。
 | 工具                               | 用途与调用约定                                                                                            |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `analyze_data`                     | 提供标题和非空 JSON 记录数组，可选 `schema`、`config` 或 `workspace` |
-| `import_analysis`                  | 选择 `json`、`columns`、`ndjson`、`csv`、`tsv` 或 `arrow`，提交 `text` 或 base64 `blob`；Arrow 使用 `blob` |
+| `import_analysis`                  | 提供 `title` 和 `format`，在 `text` 和 base64 `blob` 中选一项。`format` 支持 `json`、`columns`、`ndjson`、`csv`、`tsv`、`arrow`，Arrow 使用 `blob` |
 | `list_visualizations`              | 读取可用表格和图表的名称、分类及有序列角色 |
 | `inspect_analysis`                 | `id` 或临时 `data` 二选一；按 `panelId`、`plugin`、`column` 获取样式规范，或通过 `section` 查询本地表达式/窗口/配置参考；不保存 |
 | `query_analysis`                   | 按 `panelId` 查询已保存工作区的真实聚合结果，支持行列分页 |
@@ -95,11 +95,14 @@ Arrow 支持 IPC stream/file、字典、多个批次及 LZ4/ZSTD 缓冲压缩。
 | `list_documents`                   | 列出当前本地分析文档                                                                                      |
 | `open_document`                    | 按文档 ID 打开分析                                                                                        |
 | `read_document`                    | 读取最新数据和版本，模型修改前应先调用                                                                    |
-| `open_editor`                      | 打开手动入口与本地文档库                                                                                  |
+| `open_editor`                      | App-only 手动入口，打开本地文档库                                                                         |
 | `import_document`、`save_document` | App-only 文档导入与保存接口                                                                               |
 | `preview_file`                     | App-only 文件入口，支持上述本地格式，仅读取宿主签发的 `openclaw-file://` 资源 |
 
 遇到版本冲突时，先保留或导出当前内容，再读取最新版本。保存采用版本检查，写入需主动触发。
+
+`analyze_data` 和 `import_analysis` 创建文档库分析并提供编辑器入口。`replace_data`、`append_data`、`configure_analysis` 和 `configure_workspace` 直接保存库中的修改，回执包含同一文档的引用和新 revision。要打开已保存的分析，使用 `open_document`。
+已打开的分析可通过「重新读取」查看最新保存版，有未保存修改时先处理草稿。要直接修改当前编辑器，使用下节的 `analysis_apply`。需要独立文件时，在编辑器的导出菜单选择当前面板结果、图表 PNG 或完整分析 JSON。
 
 配置参数使用 Perspective 原生字段，例如 `group_by: ["部门"]`、`columns: ["金额"]`、`filter: [["金额", ">", 100]]`、`aggregates: { "金额": "sum" }`、`plugin: "Y Bar"`。数组替换对应设置；未知字段、未知列、未随包注册的图表及 `table` 重绑定会被拒绝。
 
@@ -125,7 +128,7 @@ Arrow 支持 IPC stream/file、字典、多个批次及 LZ4/ZSTD 缓冲压缩。
 
 例如，在新快照上以唯一操作 ID 提交 `patch: { "config": { "group_by": ["部门"], "columns": ["金额"], "aggregates": { "金额": "sum" } } }`。成功返回 `{ "operationId": "…", "status": "applied", "snapshot": { … } }`，说明界面确实应用，仍须主动保存。配置先在真实引擎中校验；更新失败尝试恢复原配置，不伪报成功。
 
-用户要求保存时，用新快照调用 `analysis_save({ operationId, documentId, baseContentStamp, mode })`；`mode` 默认为 `document`，只读来源须显式选 `copy`。结果返回 `status: saved/copied`、准确的 `savedDocument: { id, title, revision }` 和当前 `snapshot`。保存期间的新编辑继续保留为未保存；副本的 ID 可能与当前快照不同。已确认保存后读取失败会返回 `snapshotUnavailable: true`，不能把它当作写入失败重试。旧戳、重复操作和未知写入不重放，也不使用有界预览代替完整内容。
+需要保存当前编辑器的修改时，先确认宿主已为本轮和该编辑器开放 `analysis_save`，并用 `AppBridge.listTools` 核对。工具不可用时，用户可在编辑器中保存。从新快照取得 `documentId` 和 `contentStamp`，以该戳作为 `baseContentStamp`，附上唯一 `operationId`。`mode` 默认为 `document`，只读来源须显式选 `copy`。工具从编辑器捕获完整分析，等待期间的新编辑保留为未保存。结果的 `savedDocument: { id, title, revision }` 确认保存目标，`snapshot` 描述当前编辑器。两者的 ID 在保存副本后可能不同。若保存后读取失败，`snapshotUnavailable: true` 表示快照取不到，仍可凭保存回执报告成功。遇到旧戳、重复请求或未知写入结果时，先核对当前状态再发起新操作。
 
 处于已初始化的文档库或文件原文预览时，`prepare_context` 通过 `updateModelContext` 发送 `{ content: [] }`，等待宿主确认清空旧目标后返回 `status: no-target`。清空被拒绝或目标改变时准备失败。后台摘要与显式准备串行，防止旧描述及迟到回包覆盖新目标。
 
@@ -184,7 +187,7 @@ JSON 能转换时优先显示分析表格，其他 JSON 显示可选择和复制
 
 以分析视图打开 `.json` 文件后，可在工具栏点击「查看原文」图标，在同一显示预算内查看打开时读取的源文本。「返回分析」回到同一个编辑器，保留当前面板、筛选和未保存的修改。查看原文时暂停分析操作及上下文共享。原文仅保留在当前打开的视图，另存的分析副本和从文档库重新打开的分析只包含分析内容。若需要再次查看原文，可直接打开源文件。
 
-打开后可筛选、分组和修改图表，源文件保持只读；即使资源附带写能力也不会写回。点击“保存副本”将源数据和整个工作区创建为本地文档。“重新读取”需要确认放弃修改。数据导出针对当前面板；完整分析 JSON 包含源数据与工作区，可重新导入。静态 HTML 只含转义后的结果表格，不加载脚本或 CDN。HTML 沿用标准下载接口，宿主需允许 `text/html` 与 `.html` 配对并提供保存位置选择。
+在分析视图可筛选、分组和修改图表，源文件保持只读；即使资源附带写能力也不会写回。点击“保存副本”将源数据和整个工作区创建为本地文档。有未保存修改时，“重新读取”需要确认放弃修改。数据导出针对当前面板；完整分析 JSON 包含源数据与工作区，可重新导入。静态 HTML 只含转义后的结果表格，不加载脚本或 CDN。HTML 沿用标准下载接口，宿主需允许 `text/html` 与 `.html` 配对并提供保存位置选择。
 保存等待期间可以继续编辑；返回后若出现新修改，保留当前分析并提示副本已保存、新修改仍未保存，不切换到较旧副本。读取当前内容、应用配置和切换文档时暂时锁定编辑区，防止等待期间覆盖新输入。
 
 ## 容量与兼容限制

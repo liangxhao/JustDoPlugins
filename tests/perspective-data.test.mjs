@@ -364,11 +364,18 @@ test('Perspective packaged service imports, inspects, queries and updates all lo
     }) }, /time zone/i);
     await fail('configure_analysis', { id: document.id, expectedRevision: document.revision, panelId: 'missing', config: {} }, /Unknown analysis panel/);
     const replaced = await call('replace_data', { id: document.id, expectedRevision: document.revision, rows: [{ replacement: 7 }], workspace: { panels: { only: { columns: ['replacement'] } }, activePanel: 'only' } });
-    assert.deepEqual((await call('read_document', { id: document.id })).data.config.columns, ['replacement']);
+    const { data: replacedData, ...replacedReference } = await call('read_document', { id: document.id });
+    assert.deepEqual(replaced, replacedReference);
+    assert.deepEqual(replacedData.config.columns, ['replacement']);
     const patched = await call('replace_data', { id: document.id, expectedRevision: replaced.revision, rows: [{ next: 8 }], panelId: 'only', config: { columns: ['next'] } });
     assert.deepEqual((await call('read_document', { id: document.id })).data.workspace.panels.only.columns, ['next']);
-    await call('configure_workspace', { id: document.id, expectedRevision: patched.revision, workspace: { panels: {}, activePanel: null, masters: [], layout: null } });
-    assert.deepEqual((await call('read_document', { id: document.id })).data.config, {});
+    const configured = await call('configure_workspace', { id: document.id, expectedRevision: patched.revision, workspace: { panels: {}, activePanel: null, masters: [], layout: null } });
+    await fail('configure_analysis', {
+      id: document.id, expectedRevision: patched.revision, panelId: 'only', config: { columns: ['next'] },
+    }, /CONFLICT: Document changed/);
+    const { data: configuredData, ...configuredReference } = await call('read_document', { id: document.id });
+    assert.deepEqual(configured, configuredReference);
+    assert.deepEqual(configuredData.config, {});
     await fail('query_analysis', { id: document.id }, /Create a panel/);
     await call('inspect_analysis', { id: document.id });
     assert.equal((await call('list_documents', {})).documents.length, 1, 'inspection never persists documents');

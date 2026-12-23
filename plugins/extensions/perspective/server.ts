@@ -56,7 +56,7 @@ startServer(
     {
       name: 'analyze_data',
       description:
-        'Create an interactive analysis from a nonempty array of records with consistent types per column. Supply a title and optional column types or initial views. Returns a saved document reference for opening the analysis. Use up to 5000 rows and 100 columns.',
+        'Create and open an interactive analysis from a nonempty array of records with consistent types per column. Supply a title and optional column types or initial views. Returns the saved document reference. Use up to 5000 rows and 100 columns.',
       schema: z.object({
         title: titleSchema,
         rows: rowsSchema.min(1),
@@ -77,7 +77,7 @@ startServer(
     {
       name: 'import_analysis',
       description:
-        `Import a CSV, TSV, NDJSON, JSON or Arrow IPC payload. Supply a title, the format and either text or a base64 blob. Use a blob for Arrow. JSON supports records, column arrays, graphs and analysis documents. Returns a saved analysis reference. Input and normalized documents each have a ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB limit, with up to 5000 rows and 100 columns.`,
+        `Import a CSV, TSV, NDJSON, JSON or Arrow IPC payload and open the saved analysis. Supply a title, the format and either text or a base64 blob. Use a blob for Arrow. JSON supports records, column arrays, graphs and analysis documents. Returns the saved analysis reference. Input and normalized documents each have a ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB limit, with up to 5000 rows and 100 columns.`,
       schema: analysisInputSchema.extend({ title: titleSchema }),
       view: true,
       run: async (input, store, { signal }) => {
@@ -130,18 +130,14 @@ startServer(
       description:
         'Replace the source records of a saved analysis. Supply the document id, its latest revision and the new records. Keep the saved views or supply an updated view configuration if the columns change. Returns the updated document reference.',
       schema: z.object({
-        id: z.string().uuid(),
-        expectedRevision: z.number().int().positive(),
         rows: rowsSchema.min(1),
         schema: analysisTypesSchema.optional(),
         config: analysisConfigSchema.optional(),
         panelId: z.string().min(1).max(128).optional(),
         workspace: analysisWorkspaceSchema.optional(),
       }),
-      view: true,
-      run: (input, store, { signal }) => {
-        const document = store.get(String(input.id));
-        const previous = document.data.schema as Record<string, string> | undefined;
+      updateSavedDocument: (input, currentData) => {
+        const previous = currentData.schema as Record<string, string> | undefined;
         const columns = new Set(
           (input.rows as Record<string, unknown>[]).flatMap(row => Object.keys(row)),
         );
@@ -149,7 +145,7 @@ startServer(
           input.schema ??
           Object.fromEntries(Object.entries(previous ?? {}).filter(([name]) => columns.has(name)));
         let data: Record<string, unknown> = {
-          ...document.data,
+          ...currentData,
           rows: input.rows,
           schema,
           ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
@@ -158,19 +154,13 @@ startServer(
           analysisConfigSchema.parse(input.config), input.panelId as string | undefined) as unknown as Record<string, unknown>;
         else if (input.panelId !== undefined)
           throw new Error('panelId requires a configuration patch.');
-        return store.save(
-          document.id,
-          Number(input.expectedRevision),
-          document.title,
-          data,
-          signal,
-        );
+        return data;
       },
     },
     {
       name: 'read_analysis',
       description:
-        'Read saved source records and column types by document id. Set an offset and page size, or omit configuration with includeConfig=false to fit larger pages. Use query_analysis for the saved panel’s calculated results or AppBridge analysis_query for the current view.',
+        'Read saved source records and column types by document id. Set an offset and page size, or omit configuration with includeConfig=false to fit larger pages. Use query_analysis for saved panel results. Use analysis_query for the current view when the host exposes it for this editor and conversation.',
       schema: z.object({
         id: z.string().uuid(),
         offset: z.number().int().min(0).max(5000).default(0),
@@ -204,68 +194,44 @@ startServer(
       description:
         'Change grouping, filters, calculations, chart or other settings for one saved panel. Supply the document id, its latest revision and the configuration patch. Omit panelId to use the active panel. Arrays replace settings and omitted keys stay unchanged. Returns the updated document reference.',
       schema: z.object({
-        id: z.string().uuid(),
-        expectedRevision: z.number().int().positive(),
         config: analysisConfigSchema,
         panelId: z.string().min(1).max(128).optional(),
       }),
-      view: true,
-      run: (input, store, { signal }) => {
-        const doc = store.get(String(input.id));
-        return store.save(
-          doc.id,
-          Number(input.expectedRevision),
-          doc.title,
-          patchAnalysisConfig(doc.data as unknown as AnalysisData,
-            analysisConfigSchema.parse(input.config), input.panelId as string | undefined),
-          signal,
-        );
-      },
+      updateSavedDocument: (input, currentData) =>
+        patchAnalysisConfig(currentData as unknown as AnalysisData,
+          analysisConfigSchema.parse(input.config), input.panelId as string | undefined),
     },
     {
       name: 'configure_workspace',
       description:
         'Update the layout, linked views, active panel or shared settings of a saved workspace. Supply its id, latest revision and workspace patch. A supplied panels map replaces the full set of up to 8 panels. Use panel ids in layout and masters. Returns the updated document reference.',
       schema: z.object({
-        id: z.string().uuid(),
-        expectedRevision: z.number().int().positive(),
         workspace: analysisWorkspacePatchSchema,
       }),
-      view: true,
-      run: (input, store, { signal }) => {
-        const doc = store.get(String(input.id));
-        return store.save(doc.id, Number(input.expectedRevision), doc.title,
-          patchAnalysisWorkspace(doc.data as unknown as AnalysisData,
-            analysisWorkspacePatchSchema.parse(input.workspace)), signal);
-      },
+      updateSavedDocument: (input, currentData) =>
+        patchAnalysisWorkspace(currentData as unknown as AnalysisData,
+          analysisWorkspacePatchSchema.parse(input.workspace)),
     },
     {
       name: 'append_data',
       description:
         'Add source records to a saved analysis using its document id and latest revision. Keeps the saved views and column types. Returns the updated document reference. The full analysis can contain up to 5000 rows and 100 columns.',
       schema: z.object({
-        id: z.string().uuid(),
-        expectedRevision: z.number().int().positive(),
         rows: rowsSchema.min(1),
       }),
-      view: true,
-      run: (input, store, { signal }) => {
-        const doc = store.get(String(input.id));
-        return store.save(
-          doc.id,
-          Number(input.expectedRevision),
-          doc.title,
-          {
-            ...doc.data,
-            rows: [...(doc.data.rows as unknown[]), ...(input.rows as unknown[])],
-          },
-          signal,
-        );
-      },
+      updateSavedDocument: (input, currentData) => ({
+        ...currentData,
+        rows: [...(currentData.rows as unknown[]), ...(input.rows as unknown[])],
+      }),
     },
   ],
   {
-    instructions: 'Start from the user’s records with analyze_data or from supplied file contents with import_analysis. Use query_analysis to verify calculated results from a saved panel. For the current editor, discover the AppBridge tools on the authorized instance, then read its snapshot and query the relevant panel. Get the latest revision before changing a saved document. Keep authorized source files read-only and save an analysis copy to retain edits. If the outcome of a write is unknown, check the current state before attempting another change.',
+    instructions: [
+      'Start from the user’s records with analyze_data or from supplied file contents with import_analysis.',
+      'Use query_analysis to verify calculated results from a saved panel.',
+      'Get the latest revision before changing a saved document. Saved updates return a document reference and revision. Use open_document when the user asks to open the saved analysis.',
+      'Keep authorized source files read-only and save an analysis copy to retain edits. If the outcome of a write is unknown, check the current state before attempting another change.',
+    ].join(' '),
     validateDocument: validator.validate,
     close: validator.close,
   },

@@ -11,8 +11,8 @@ description: Analyze user-provided records or files with Perspective. Create piv
 
 | 任务 | 输入与下一步 | 返回内容 |
 | --- | --- | --- |
-| 用记录创建分析 | 用 `analyze_data` 提交标题、实际记录和可选视图配置。 | 已保存的分析文档引用。 |
-| 用文件创建分析 | 用 `import_analysis` 提交格式和文件内容。工作区文件由宿主授权当前视图分段读取。 | 导入返回分析文档引用。工作区入口打开可编辑的分析视图或 JSON 原文，保存分析时创建副本。 |
+| 用记录创建分析 | 用 `analyze_data` 提交标题、实际记录和可选视图配置。 | 已保存的分析文档引用和编辑器入口。 |
+| 用文件创建分析 | 用 `import_analysis` 提交 `title`、`format` 和文件内容。工作区文件由宿主授权当前视图分段读取。 | 导入返回文档引用和编辑器入口。工作区入口打开可编辑的分析视图或 JSON 原文，保存分析时创建副本。 |
 | 核对当前结果或继续编辑 | 在宿主已准入的 AppBridge 发现 `analysis_snapshot` 和 `analysis_query`，按情况检查样式、修改或保存。 | 当前目标、内容戳和所选面板的计算结果，包含未保存的变更。 |
 | 打开或查询已保存分析 | 从文档库取得目标 ID，用 `open_document` 打开，或用 `read_analysis` 和 `query_analysis` 核对数据。 | 已保存的源记录或面板结果。 |
 
@@ -27,8 +27,8 @@ description: Analyze user-provided records or files with Perspective. Create piv
 ## 继续编辑与保存
 
 - 修改当前视图时，从 `analysis_snapshot` 取得 `documentId` 与 `contentStamp`。用该内容戳作为 `baseContentStamp`，用唯一 `operationId` 调用 `analysis_apply`。凭 `status: applied` 确认已应用，再用返回的新快照继续。
-- 更新已保存的文档时，先取最新 revision，再用 `expectedRevision` 调用 `configure_analysis`、`configure_workspace`、`append_data` 或 `replace_data`。核对保存的文档和当前编辑器的实际状态。
-- 用户要求保存时，用新快照和唯一 `operationId` 调用 `analysis_save`。普通文档用 `mode: document`，只读源文件用 `mode: copy` 保存分析副本。按 `savedDocument` 报告保存目标，用快照核对未保存的更改及当前视图。
+- 更新已保存的文档时，先取最新 revision，再用 `expectedRevision` 调用 `configure_analysis`、`configure_workspace`、`append_data` 或 `replace_data`。创建或更新成功后，按返回的文档引用和 revision 报告库中保存的结果。用户明确要打开已保存的分析时，使用 `open_document`。
+- 保存当前编辑器中的修改时，确认本轮能调用宿主为该编辑器开放的 `analysis_save`。使用新快照里的 `documentId` 和 `contentStamp` 作为目标与 `baseContentStamp`，并附上唯一 `operationId`。普通文档使用 `mode: document`，只读源文件用 `mode: copy` 保存分析副本。按 `savedDocument` 报告保存目标，用快照核对当前视图和未保存更改。工具不可用时，用户可在界面保存。
 - 遇到冲突或 `isError` 时，先读取目标状态并保留用户的编辑。回包丢失时核对目标或保存回执，原操作只派发一次。确认保存后仍可能返回 `snapshotUnavailable`。
 
 按需阅读[工作流程与参数示例](references/workflows.md)，其中包含文件和 JSON 入口、图表选型、多面板补丁、查询、保存与导出。

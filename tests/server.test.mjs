@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, cp, rename, stat } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, readFile, cp, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { build } from 'esbuild';
 
 async function connect(name, dir, pluginData) {
   const client = new Client({ name: 'apps-test', version: '1.0.0' });
@@ -18,6 +20,39 @@ async function connect(name, dir, pluginData) {
   await client.connect(transport);
   return client;
 }
+
+test('saved update registration rejects use of the target fields as business inputs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcp-update-registration-'));
+  try {
+    const bundle = await build({
+      stdin: {
+        contents: `
+          import assert from 'node:assert/strict';
+          import { startServer } from './shared/server';
+          import { z } from 'zod';
+
+          async function checkRegistration() {
+            for (const field of ['id', 'expectedRevision']) {
+              await assert.rejects(startServer('univer', 'Test', undefined, [{
+                name: 'test_update', description: 'Test saved document update',
+                schema: z.object({ [field]: z.string() }), updateSavedDocument: () => ({}),
+              }]), new RegExp('test_update must not declare ' + field + ' in its schema'));
+            }
+          }
+          checkRegistration().catch(error => { console.error(error); process.exitCode = 1; });
+        `,
+        resolveDir: resolve('.'),
+      },
+      bundle: true, platform: 'node', format: 'cjs', write: false,
+    });
+    const entry = join(dir, 'registration.cjs');
+    await writeFile(entry, bundle.outputFiles[0].contents);
+    execFileSync(process.execPath, [entry], { cwd: dir, env: { PLUGIN_DATA: dir }, timeout: 10_000 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('large library transfers stay below 10 MiB and never mix document revisions', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'mcp-document-transfer-'));
   let client;
@@ -116,6 +151,10 @@ for (const name of ['univer', 'perspective']) {
       const { tools } = await client.listTools();
       const native = JSON.parse(await readFile(`plugins/extensions/${name}/openclaw.plugin.json`, 'utf8'));
       assert.equal(client.getServerVersion()?.version, native.version);
+      const instructions = client.getInstructions();
+      assert.match(instructions, /library document already saves it/);
+      assert.match(instructions, /only when the host makes them available to this conversation for the authorized editor/);
+      assert.doesNotMatch(instructions, /\b(?:spreadsheet|analysis)_save\b/);
       const entry = tools.find(tool => tool.name === 'open_editor');
       for (const tool of tools) {
         assert.deepEqual(
@@ -130,6 +169,21 @@ for (const name of ['univer', 'perspective']) {
       assert.deepEqual(entry._meta['openai/ui'].entrypoints, [{ type: 'global' }]);
       assert.deepEqual(entry._meta.ui.visibility, ['app']);
       const resourceRequest = { uri: entry._meta.ui.resourceUri };
+      const viewTools = tools.filter(tool => tool._meta?.ui?.resourceUri || tool._meta?.['ui/resourceUri']);
+      const expectedViews = ['open_document', 'open_editor', 'preview_file', ...(name === 'univer'
+        ? ['create_spreadsheet', 'new_document']
+        : ['analyze_data', 'import_analysis'])];
+      assert.deepEqual(viewTools.map(tool => tool.name).sort(), expectedViews.sort());
+      assert.ok(viewTools.every(tool => tool._meta?.ui?.resourceUri === resourceRequest.uri));
+      const updateTools = name === 'univer'
+        ? ['update_cells', 'edit_spreadsheet']
+        : ['replace_data', 'append_data', 'configure_analysis', 'configure_workspace'];
+      for (const toolName of updateTools) {
+        const tool = tools.find(tool => tool.name === toolName);
+        assert.ok(tool, toolName);
+        assert.ok(tool.inputSchema.required?.includes('id'), toolName);
+        assert.ok(tool.inputSchema.required?.includes('expectedRevision'), toolName);
+      }
       await assert.rejects(client.readResource(resourceRequest), /ENOENT/);
       await rename(html + '.held', html);
       const [{ contents }, concurrent] = await Promise.all([
@@ -293,6 +347,9 @@ for (const name of ['univer', 'perspective']) {
           name: 'read_document',
           arguments: { id: document.id },
         });
+        const { data: _updatedData, ...updatedReference } = updated.structuredContent;
+        assert.deepEqual(update.structuredContent, updatedReference);
+        assert.deepEqual(update.content, [{ type: 'text', text: JSON.stringify(updatedReference) }]);
         assert.equal(updated.structuredContent.data.workbook.sheets.sheet1.cellData[2][0].t, 1);
         assert.equal(
           updated.structuredContent.data.workbook.sheets.sheet1.cellData[3][1].s,
@@ -331,7 +388,6 @@ for (const name of ['univer', 'perspective']) {
             config: { group_by: ['部门'], columns: ['金额'], aggregates: { 金额: 'sum' } },
           },
         });
-        assert.equal(configured.structuredContent.revision, 3);
         const appended = await client.callTool({
           name: 'append_data',
           arguments: {
@@ -340,7 +396,13 @@ for (const name of ['univer', 'perspective']) {
             rows: [{ 部门: '研发', 金额: 400 }],
           },
         });
-        assert.equal(appended.structuredContent.revision, 4);
+        for (const [result, revision] of [[configured, 3], [appended, 4]]) {
+          assert.ok(!result.isError, JSON.stringify(result));
+          assert.equal(result.structuredContent.id, document.id);
+          assert.equal(result.structuredContent.revision, revision);
+          assert.equal(result.structuredContent.data, undefined);
+          assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify(result.structuredContent) }]);
+        }
         const read = await client.callTool({
           name: 'read_analysis',
           arguments: {
