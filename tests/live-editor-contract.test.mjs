@@ -130,6 +130,7 @@ for (const name of apps) {
       await openDocument(f, name, [1, 2, 3, 4, 5].map(value => ({ 'A "quoted"': value * 10, '金额\\总额': value })));
       if (name === 'perspective') {
         assert.ok(await wasmCompilations() > 0);
+        await f.frame.locator('[data-analysis-action="create"]').click();
         await f.frame.locator('[data-analysis-chart]').selectOption('Box');
         await f.frame.locator('[data-analysis-action="add"]').click();
         const option = f.frame.locator('[data-analysis-panel] option').nth(1);
@@ -156,9 +157,12 @@ for (const name of apps) {
       assert.ok((await f.page.evaluate(() => globalThis.context)).content.length);
       if (name === 'perspective') {
         const close = f.frame.locator('[data-analysis-action="close"]');
+        const more = f.frame.locator('[data-analysis-action="more"]');
         const options = f.frame.locator('[data-analysis-panel] option');
+        await more.click();
         await close.click();
         await options.nth(1).waitFor({ state: 'detached' });
+        await more.click();
         await close.click();
         await options.first().waitFor({ state: 'detached' });
         const empty = await f.page.evaluate(() =>

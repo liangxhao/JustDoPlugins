@@ -2,7 +2,9 @@ import { z } from 'zod';
 
 import {
   analysisConfigSchema,
+  analysisSchema,
   validateAnalysisConfig,
+  validateAnalysisConfigColumns,
   type AnalysisTypes,
 } from '../../../shared/analysis';
 import type { Scalar } from '../../../shared/contracts';
@@ -58,8 +60,10 @@ export function normalizeAnalysisWorkspace(value: unknown, rows: Record<string, 
   const parsed = analysisWorkspaceSchema.parse(value);
   const ids = Object.keys(parsed.panels);
   const known = new Set(ids);
+  let types: AnalysisTypes | undefined;
+  const sourceTypes = () => types ??= analysisSchema(rows, schema);
   parsed.panels = Object.fromEntries(Object.entries(parsed.panels).map(([id, config]) => {
-    const { theme: _theme, settings: _settings, ...next } = validateAnalysisConfig(config, rows, schema);
+    const { theme: _theme, settings: _settings, ...next } = validateAnalysisConfigColumns(config, sourceTypes());
     return [id, next];
   }));
   if (parsed.activePanel != null && !known.has(parsed.activePanel)) throw new Error('Unknown active panel.');
@@ -91,7 +95,7 @@ export function normalizeAnalysisWorkspace(value: unknown, rows: Record<string, 
   if (!ids.length && parsed.layout) throw new Error('An empty workspace cannot have a layout.');
   if (parsed.global_filters) {
     // Global filters must exist in every panel's common source, not in a private expression.
-    parsed.global_filters = validateAnalysisConfig({ filter: parsed.global_filters }, rows, schema).filter;
+    parsed.global_filters = validateAnalysisConfigColumns({ filter: parsed.global_filters }, sourceTypes()).filter;
   }
   for (const [key, item] of Object.entries(parsed.palette ?? {}))
     validateStyleFields({ value: item }, { fields: [{ key: 'value', kind: key.startsWith('--psp-user--color-') ? 'Color' : key.startsWith('--psp-user--palette-') ? 'Palette' : 'GradientStops' }] }, true);

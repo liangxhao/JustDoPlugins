@@ -12,12 +12,13 @@ import { base64FromBytes, MAX_FILE_BYTES } from '../../../shared/file-contracts'
 import { isReadOnlyAppView } from '../../../shared/app-presentation';
 import { iconMarkup, mountApp } from '../../../shared/ui';
 import { MAX_DOCUMENT_BYTES, rowsSchema, type Scalar, validateData } from '../../../shared/contracts';
-import { analysisPlugins, analysisSchema, analysisValue, type AnalysisTypes } from '../../../shared/analysis';
+import { analysisSchema, analysisValue, type AnalysisTypes } from '../../../shared/analysis';
 import { analysisApplySchema, analysisInspectSchema, analysisQuerySchema } from './app-protocol';
 import { parseAnalysisInput, readArrowTable, serializeAnalysisDocument, type AnalysisInput } from './data-input';
 import { initializePerspective, startPerspectiveWorker } from './engine-worker';
 import { readJsonFile } from './json-file';
 import { createNativeEditGuard, type NativeEditTable } from './native-edit';
+import { chartLabels, createChartChooser } from './chart-chooser';
 import { activeAnalysisConfig, normalizeAnalysisWorkspace, patchAnalysisConfig, patchAnalysisWorkspace, type AnalysisConfig, type AnalysisData, type AnalysisLayout, type AnalysisWorkspace } from './workspace';
 
 async function importAnalysisFile(file: File, signal: AbortSignal) {
@@ -28,11 +29,11 @@ async function importAnalysisFile(file: File, signal: AbortSignal) {
   if (file.size > MAX_DOCUMENT_BYTES)
     throw new Error(`Analysis input exceeds ${MAX_DOCUMENT_BYTES / (1024 * 1024)} MiB.`);
   const buffer = await file.arrayBuffer();
-  if (format !== 'arrow') return { data: await parseAnalysisInput({ format: format as AnalysisInput['format'], text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) }) };
+  if (format !== 'arrow') return { data: await parseAnalysisInput({ format: format as AnalysisInput['format'], text: new TextDecoder('utf-8', { fatal: true }).decode(buffer), config: { settings: false } }) };
   const worker = await startPerspectiveWorker(signal);
   try {
     const data = await readArrowTable(buffer, worker.table.bind(worker));
-    return { data: validateData('perspective', data) };
+    return { data: validateData('perspective', { ...data, config: { settings: false } }) };
   }
   finally { await worker.terminate(); }
 }
@@ -63,9 +64,7 @@ function showPanelInLayout(layout: AnalysisLayout, panel: string): AnalysisLayou
   const children = layout.children.map(child => showPanelInLayout(child, panel));
   return children.some((child, index) => child !== layout.children[index]) ? { ...layout, children } : layout;
 }
-const actionIcons = { add: 'chartAdd', duplicate: 'duplicate', close: 'close', master: 'link', 'clear-filters': 'filterClear' } as const;
-
-mountApp('Perspective', async (container, changed, app, _initialDocument, requestContext, runAction, signal, prepareDocumentData) => {
+mountApp('Perspective', async (container, changed, app, _initialDocument, requestContext, runAction, signal, prepareDocumentData, openImport) => {
   await initializePerspective(signal, app.getHostContext()?.locale?.startsWith('zh') ?? true);
   signal.throwIfAborted();
   const readOnly = isReadOnlyAppView(app);
@@ -73,56 +72,109 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   container.toggleAttribute('data-read-only', readOnly);
   const zh = () => app.getHostContext()?.locale?.startsWith('zh') ?? true;
   const text = (cn: string, en: string) => zh() ? cn : en;
+  const events = new AbortController();
+  function button(name: string, label: string, icon?: string) {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.dataset.analysisAction = name;
+    if (icon) control.innerHTML = iconMarkup(icon);
+    control.append(label);
+    return control;
+  }
   const controls = document.createElement('div');
   controls.className = 'analysis-controls';
   controls.hidden = true;
-  controls.setAttribute('role', 'toolbar');
-  controls.setAttribute('aria-label', text('图表面板', 'Chart panels'));
+  const viewBar = document.createElement('div');
+  viewBar.className = 'analysis-view-bar';
+  const currentView = document.createElement('label');
+  currentView.className = 'analysis-current';
+  const currentLabel = document.createElement('span');
+  currentLabel.className = 'analysis-caption';
+  currentLabel.textContent = text('当前视图', 'Current view');
   const panels = document.createElement('select');
   panels.dataset.analysisPanel = '';
-  panels.setAttribute('aria-label', text('当前面板', 'Current panel'));
-  const charts = document.createElement('select');
-  charts.dataset.analysisChart = '';
-  charts.setAttribute('aria-label', text('新图表类型', 'New chart type'));
-  charts.append(...analysisPlugins.map(name => new Option(name, name)));
+  currentView.append(currentLabel, panels);
+  const actions = document.createElement('div');
+  actions.className = 'analysis-actions';
+  actions.hidden = readOnly;
+  const chooser = readOnly ? undefined : createChartChooser(text, () => sourceSchema, events.signal);
+  const create = button('create', text('新增图表', 'Add chart'), 'chartAdd');
+  create.className = 'analysis-primary';
+  if (chooser) create.popoverTargetElement = chooser.popover;
+  const settings = button('settings', text('分析设置', 'Analysis settings'));
+  settings.setAttribute('aria-expanded', 'false');
+  const more = button('more', text('更多', 'More'));
+  const menu = document.createElement('div');
+  menu.className = 'analysis-popover analysis-view-menu';
+  menu.popover = 'auto';
+  more.popoverTargetElement = menu;
+  const layoutField = document.createElement('label');
+  layoutField.className = 'analysis-field';
   const layouts = document.createElement('select');
   layouts.dataset.analysisLayout = '';
-  layouts.setAttribute('aria-label', text('面板布局', 'Panel layout'));
   layouts.append(new Option(text('左右排列', 'Side by side'), 'horizontal'), new Option(text('上下排列', 'Stacked'), 'vertical'), new Option(text('标签页', 'Tabs'), 'tabs'));
+  layoutField.append(text('多视图布局', 'View layout'), layouts);
+  const linked = document.createElement('div');
+  linked.className = 'analysis-linked';
+  linked.hidden = true;
+  const linkedLabel = document.createElement('strong');
+  linkedLabel.textContent = text('联动筛选', 'Linked filters');
+  const linkedFilters = document.createElement('ul');
+  const resetFilters = button('clear-filters', text('清除联动', 'Clear linked filters'), 'filterClear');
+  resetFilters.hidden = readOnly;
+  linked.append(linkedLabel, linkedFilters, resetFilters);
+  const sourceSummary = document.createElement('span');
+  sourceSummary.className = 'analysis-source-summary';
   const feedback = document.createElement('span');
   feedback.className = 'analysis-feedback';
   feedback.setAttribute('role', 'status');
   const element = document.createElement('perspective-viewer');
   element.hidden = true;
-  function picker(select: HTMLSelectElement, icon: string) {
-    const label = document.createElement('label');
-    label.className = 'analysis-picker';
-    label.title = select.getAttribute('aria-label')!;
-    label.innerHTML = iconMarkup(icon);
-    label.append(select);
-    return label;
+  actions.append(create, settings, more, menu);
+  if (chooser) actions.append(chooser.popover);
+  viewBar.append(currentView, sourceSummary, actions);
+  controls.append(viewBar, linked);
+  function emptyState(title: string, description: string) {
+    const empty = document.createElement('section');
+    empty.className = 'analysis-empty';
+    empty.hidden = true;
+    const icon = document.createElement('span');
+    icon.className = 'analysis-empty-icon';
+    icon.innerHTML = iconMarkup('analysis');
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    const detail = document.createElement('p');
+    detail.textContent = description;
+    empty.append(icon, heading, detail);
+    return empty;
   }
-  const chartPicker = picker(charts, 'analysis');
-  const layoutPicker = picker(layouts, 'layout');
-  const actions = document.createElement('div');
-  actions.className = 'analysis-actions';
-  chartPicker.hidden = layoutPicker.hidden = actions.hidden = readOnly;
-  controls.append(picker(panels, 'library'), chartPicker, actions, layoutPicker);
-  const empty = document.createElement('section');
-  empty.className = 'analysis-empty';
+  const empty = emptyState(text('此分析暂无数据', 'This analysis has no data'), readOnly
+    ? text('保存时没有可预览的数据。', 'No data was saved in this analysis.')
+    : text('导入表格文件后即可查看数据并创建图表。', 'Import a tabular file to preview data and create charts.'));
   empty.dataset.analysisEmpty = '';
-  empty.hidden = true;
-  const emptyIcon = document.createElement('span');
-  emptyIcon.className = 'analysis-empty-icon';
-  emptyIcon.innerHTML = iconMarkup('analysis');
-  empty.append(emptyIcon, text('此分析暂无数据', 'This analysis has no data'));
-  container.append(controls, element, feedback, empty);
+  if (!readOnly) {
+    const importButton = button('import', text('导入数据', 'Import data'), 'import');
+    importButton.className = 'analysis-primary';
+    importButton.dataset.analysisImport = '';
+    importButton.addEventListener('click', openImport, { signal: events.signal });
+    empty.append(importButton);
+  }
+  const noViews = emptyState(text('此分析还没有视图', 'This analysis has no views'), readOnly
+    ? text('保存时没有保留表格或图表。', 'No table or chart was saved in this analysis.')
+    : text('源数据仍保留。选择「新增图表」即可重新开始。', 'Your source data is still available. Choose Add chart to start again.'));
+  const canvas = document.createElement('div');
+  canvas.className = 'analysis-canvas';
+  canvas.append(element, empty, noViews);
+  container.append(controls, canvas, feedback);
   let worker: Client | undefined, table: Table | undefined, sourceView: View | undefined;
   let source: Record<string, Scalar>[] = [], sourceSchema: AnalysisTypes = {};
   let tableId = '', loading = false, applyingTheme = 0, disposed = false;
   let masterPanels = new Set<string>();
   let selection: unknown;
-  const events = new AbortController();
+  let controlFrame: number | undefined;
+  let controlsPending = false;
+  let controlUpdate: Promise<void> | undefined;
+  const numberFormat = new Intl.NumberFormat(zh() ? 'zh' : 'en');
   let nativeEditFeedback = '';
   const guardNativeEdit = createNativeEditGuard({
     schema: () => sourceSchema,
@@ -174,10 +226,24 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     const current = await workspace();
     return { rows: copy(source), schema: copy(sourceSchema), config: activeAnalysisConfig({ rows: source, workspace: current }), workspace: current };
   }
-  async function updateControls() {
-    if (disposed || loading || !table) return;
+  function updateControls(): Promise<void> {
+    if (controlFrame !== undefined) {
+      cancelAnimationFrame(controlFrame);
+      controlFrame = undefined;
+    }
+    if (disposed || loading || !table) return Promise.resolve();
+    controlsPending = true;
+    controlUpdate ??= (async () => {
+      while (controlsPending && !disposed && !loading) {
+        controlsPending = false;
+        await renderControls();
+      }
+    })().finally(() => { controlUpdate = undefined; });
+    return controlUpdate;
+  }
+  async function renderControls() {
     const saved = await element.saveWorkspace();
-    if (disposed) return;
+    if (disposed || loading || controlsPending) return;
     // Datagrid plugins are viewer-owned light DOM children. Each exposes its
     // regular-table in an open shadow root; getMeta is its public cell API.
     // Attach inside that root because cell-to-cell focus events stay inside it.
@@ -186,19 +252,63 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
       if (table) guardNativeEdit(table);
     }
     masterPanels = new Set(saved.masters ?? []);
-    panels.replaceChildren(...Object.entries(saved.panels).map(([id, config]) => new Option(config?.title || `${config?.plugin ?? 'Datagrid'} · ${id}`, id)));
-    panels.value = element.getActivePanel() ?? '';
-    panels.disabled = !panels.options.length;
+    const views = Object.entries(saved.panels);
+    const names = views.map(([, config]) => {
+      const [cn, en] = chartLabels[config?.plugin as keyof typeof chartLabels] ?? chartLabels.Datagrid;
+      return config?.title || text(cn, en);
+    });
+    const labels = names.map((name, index) => names.indexOf(name) !== names.lastIndexOf(name) ? `${name} · ${index + 1}` : name);
+    if (panels.length !== views.length || views.some(([id], index) =>
+      panels.options[index].value !== id || panels.options[index].text !== labels[index])) {
+      panels.replaceChildren(...views.map(([id], index) => new Option(labels[index], id)));
+    }
+    const active = element.getActivePanel() ?? '';
+    if (panels.value !== active) panels.value = active;
+    const hasViews = views.length > 0;
+    currentView.hidden = settings.hidden = more.hidden = !hasViews;
+    panels.disabled = !hasViews;
+    noViews.hidden = hasViews;
+    element.hidden = !hasViews;
+    settings.setAttribute('aria-expanded', String(saved.active !== undefined));
+    create.disabled = duplicate.disabled = views.length >= 8;
+    create.title = create.disabled ? text('最多可添加 8 个视图', 'You can add up to 8 views') : '';
+    layoutField.hidden = views.length < 2;
+    master.hidden = views.length < 2 && !masterPanels.has(panels.value);
     if (saved.layout?.type === 'split-layout') layouts.value = saved.layout.orientation;
     else if (saved.layout?.type === 'tab-layout' && saved.layout.tabs.length > 1) layouts.value = 'tabs';
-    for (const name of ['duplicate', 'close', 'master']) controls.querySelector<HTMLButtonElement>(`[data-analysis-action="${name}"]`)!.disabled = !panels.options.length;
-    const master = controls.querySelector<HTMLButtonElement>('[data-analysis-action="master"]')!;
-    master.setAttribute('aria-pressed', String(saved.masters?.includes(panels.value) ?? false));
+    master.setAttribute('aria-pressed', String(masterPanels.has(panels.value)));
+    const filterItems = saved.global_filters ?? [];
+    linked.hidden = filterItems.length === 0;
+    const filterText = (value: unknown) => (value == null ? text('空值', 'Empty') : String(value)).slice(0, 72);
+    const filterLabels = filterItems.slice(0, 3).map(([key, operator, value]) => {
+      const summary = Array.isArray(value)
+        ? value.slice(0, 3).map(filterText).join(', ') + (value.length > 3 ? '…' : '')
+        : filterText(value);
+      return `${key} ${operator} ${summary}`;
+    });
+    if (filterItems.length > 3) filterLabels.push(text(`另有 ${filterItems.length - 3} 项`, `+${filterItems.length - 3} more`));
+    if (filterLabels.length !== linkedFilters.children.length ||
+      filterLabels.some((label, index) => linkedFilters.children[index].textContent !== label)) {
+      linkedFilters.replaceChildren(...filterLabels.map(label => {
+        const item = document.createElement('li');
+        item.textContent = item.title = label;
+        return item;
+      }));
+    }
+    const rows = numberFormat.format(source.length), columns = numberFormat.format(Object.keys(sourceSchema).length);
+    const summary = text(`${rows} 行 · ${columns} 列`, `${rows} ${source.length === 1 ? 'row' : 'rows'} · ${columns} ${columns === '1' ? 'column' : 'columns'}`);
+    if (sourceSummary.textContent !== summary) sourceSummary.textContent = summary;
   }
   function onChange() {
-    if (!disposed && !loading && !applyingTheme) { changed(); void updateControls().catch(() => undefined); }
+    if (disposed || loading || applyingTheme) return;
+    changed();
+    if (controlFrame !== undefined) return;
+    controlFrame = requestAnimationFrame(() => {
+      controlFrame = undefined;
+      void updateControls().catch(() => undefined);
+    });
   }
-  for (const name of ['perspective-config-update', 'perspective-layout-update', 'perspective-active-panel-update', 'perspective-global-filter-update']) element.addEventListener(name, onChange, { signal: events.signal });
+  for (const name of ['perspective-config-update', 'perspective-layout-update', 'perspective-active-panel-update', 'perspective-global-filter-update', 'perspective-toggle-settings']) element.addEventListener(name, onChange, { signal: events.signal });
   element.addEventListener('perspective-select', event => { if (!disposed) { selection = (event as CustomEvent).detail; requestContext?.(); } }, { signal: events.signal });
   element.addEventListener('perspective-click', event => { if (!disposed) { selection = (event as CustomEvent).detail; requestContext?.(); } }, { signal: events.signal });
   const guardLinkedFilter = (event: Event) => {
@@ -272,15 +382,14 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     if (!table || !worker) throw new Error(text('此分析暂无数据。', 'This analysis has no data.'));
     const patch = analysisApplySchema.parse(raw);
     const before = await snapshot();
-    let next = copy(before);
     const changingData = patch.rows !== undefined || patch.cells !== undefined || patch.append !== undefined;
-    if (patch.rows) next.rows = copy(patch.rows);
+    let next = { ...before, rows: patch.rows ?? (changingData ? copy(before.rows) : before.rows) };
     for (const cell of patch.cells ?? []) {
       if (cell.row >= next.rows.length || !Object.hasOwn(sourceSchema, cell.column)) throw new Error('Cell is outside the source table.');
       next.rows[cell.row][cell.column] = cell.value;
     }
-    if (patch.append) next.rows.push(...copy(patch.append));
-    if (next.rows.some(row => Object.keys(row).some(name => !Object.hasOwn(sourceSchema, name)))) throw new Error('Live source edits must use existing columns. Import a document to change the schema.');
+    if (patch.append) next.rows.push(...patch.append);
+    if ((patch.rows || patch.append) && next.rows.some(row => Object.keys(row).some(name => !Object.hasOwn(sourceSchema, name)))) throw new Error('Live source edits must use existing columns. Import a document to change the schema.');
     if (patch.workspace) next = patchAnalysisWorkspace(next, patch.workspace);
     if (patch.config) next = patchAnalysisConfig(next, patch.config, patch.panelId);
     next = validateData('perspective', next) as typeof next;
@@ -327,28 +436,34 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
       await restoreWorkspace(before.workspace!);
       throw error;
     } finally { loading = false; }
-    await refreshSource();
+    if (changingData) await refreshSource();
     await updateControls();
   }
-  function action(name: keyof typeof actionIcons, cn: string, en: string, operation: () => Promise<void>) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.analysisAction = name;
-    button.title = text(cn, en);
-    button.setAttribute('aria-label', button.title);
-    button.innerHTML = iconMarkup(actionIcons[name]);
-    button.addEventListener('click', () => void manual(operation));
-    actions.append(button);
+  function menuAction(name: string, label: string, icon: string, operation: () => Promise<void>) {
+    const control = button(name, label, icon);
+    control.addEventListener('click', () => void manual(operation, menu, more), { signal: events.signal });
+    menu.append(control);
+    return control;
   }
-  async function manual(operation: () => Promise<void>) {
+  async function manual(operation: () => Promise<void>, popup?: HTMLElement, trigger?: HTMLButtonElement) {
     if (readOnly || !runAction || !table || !worker) return;
+    const origin = document.activeElement;
+    let completed = false;
     await runAction(async () => {
       assertOpen();
       feedback.textContent = '';
       await operation();
       changed();
-      await updateControls();
+      completed = true;
     });
+    if (disposed) return;
+    const open = popup?.matches(':popover-open');
+    if (completed && open) popup!.hidePopover();
+    if (document.activeElement !== document.body) return;
+    const previous = completed && open ? trigger : origin;
+    const reachable = (control: Element | undefined | null): control is HTMLElement =>
+      control instanceof HTMLElement && control.getClientRects().length > 0 && !control.matches(':disabled');
+    [previous, settings, create, panels].find(reachable)?.focus();
   }
   function defaultConfig(plugin: string): AnalysisConfig {
     const numeric = Object.keys(sourceSchema).filter(name => ['float', 'integer'].includes(sourceSchema[name]));
@@ -390,32 +505,48 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     const columns = plugin === 'Datagrid' ? Object.keys(sourceSchema) : ['X/Y Scatter', 'X/Y Line', 'Density'].includes(plugin) ? numeric.slice(0, 2) : ['Candlestick', 'OHLC'].includes(plugin) ? numeric.slice(0, 4) : numeric.slice(0, 1);
     return { plugin: plugin as AnalysisConfig['plugin'], columns, ...(category && !['Datagrid', 'X/Y Scatter', 'X/Y Line', 'Density'].includes(plugin) ? { group_by: [category] } : {}) };
   }
-  action('add', '新增图表', 'Add chart', async () => {
-    const data = await snapshot(), id = `panel-${crypto.randomUUID()}`;
-    const nextPanels = { ...data.workspace!.panels, [id]: defaultConfig(charts.value) };
+  chooser?.submit.addEventListener('click', () => {
+    const { plugin, metric, group, aggregate } = chooser.value();
+    void manual(async () => {
+      const current = await workspace(), id = `panel-${crypto.randomUUID()}`;
+      const config = metric ? {
+        plugin, columns: [metric], group_by: group ? [group] : [],
+        ...(group ? { aggregates: { [metric]: aggregate } } : {}),
+      } : defaultConfig(plugin);
+      const nextPanels = { ...current.panels, [id]: config };
+      await apply({ workspace: { panels: nextPanels, activePanel: id, layout: layoutFor(Object.keys(nextPanels), layouts.value, id) } }, () => !disposed, true);
+    }, chooser.popover, create);
+  }, { signal: events.signal });
+  settings.addEventListener('click', () => void manual(async () => {
+    await element.toggleConfig();
+    await element.flush();
+    await updateControls();
+  }), { signal: events.signal });
+  const duplicate = menuAction('duplicate', text('复制当前视图', 'Duplicate view'), 'duplicate', async () => {
+    const current = await workspace(), id = `panel-${crypto.randomUUID()}`;
+    if (!current.activePanel) return;
+    const nextPanels = { ...current.panels, [id]: current.panels[current.activePanel] };
     await apply({ workspace: { panels: nextPanels, activePanel: id, layout: layoutFor(Object.keys(nextPanels), layouts.value, id) } }, () => !disposed, true);
   });
-  action('duplicate', '复制图表', 'Duplicate chart', async () => {
-    const data = await snapshot(), id = `panel-${crypto.randomUUID()}`;
-    const nextPanels = { ...data.workspace!.panels, [id]: copy(activeAnalysisConfig(data)) };
-    await apply({ workspace: { panels: nextPanels, activePanel: id, layout: layoutFor(Object.keys(nextPanels), layouts.value, id) } }, () => !disposed, true);
-  });
-  action('close', '关闭图表', 'Close chart', async () => {
-    const data = await snapshot(), id = data.workspace!.activePanel!;
-    const nextPanels = { ...data.workspace!.panels };
+  menuAction('close', text('关闭当前视图', 'Close view'), 'close', async () => {
+    const current = await workspace(), id = current.activePanel;
+    if (!id) return;
+    const nextPanels = { ...current.panels };
     delete nextPanels[id];
-    const role = data.workspace!.masters?.includes(id)
-      ? { masters: data.workspace!.masters.filter(master => master !== id), global_filters: [] }
+    const role = current.masters?.includes(id)
+      ? { masters: current.masters.filter(master => master !== id), global_filters: [] }
       : {};
     await apply({ workspace: { panels: nextPanels, activePanel: Object.keys(nextPanels)[0] ?? null, ...role, layout: layoutFor(Object.keys(nextPanels), layouts.value) ?? null } }, () => !disposed, true);
   });
-  action('master', '点击联动', 'Link clicks', async () => {
-    const data = await snapshot(), id = data.workspace!.activePanel!;
-    const masters = new Set(data.workspace!.masters ?? []);
+  const master = menuAction('master', text('点击以筛选其他视图', 'Filter other views on click'), 'link', async () => {
+    const current = await workspace(), id = current.activePanel;
+    if (!id) return;
+    const masters = new Set(current.masters ?? []);
     if (masters.has(id)) masters.delete(id); else masters.add(id);
     await apply({ workspace: { masters: [...masters], global_filters: [] } }, () => !disposed);
   });
-  action('clear-filters', '清除联动', 'Clear linked filters', () => apply({ workspace: { global_filters: [] } }, () => !disposed));
+  menu.append(layoutField);
+  resetFilters.addEventListener('click', () => void manual(() => apply({ workspace: { global_filters: [] } }, () => !disposed)), { signal: events.signal });
   panels.addEventListener('change', () => {
     const activePanel = panels.value;
     const activate = async () => {
@@ -426,6 +557,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
       if (readOnly) {
         if (selected && selected !== layout) await element.restoreWorkspace({ layout: selected });
         await element.setActivePanel(activePanel);
+        await updateControls();
       } else {
         await apply({ workspace: { activePanel, ...(selected && selected !== layout ? { layout: selected } : {}) } }, () => !disposed);
       }
@@ -433,7 +565,10 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     if (readOnly) void runAction?.(activate);
     else void manual(activate);
   });
-  layouts.addEventListener('change', () => void manual(async () => { const ids = element.getPanelNames() as string[]; if (ids.length) await apply({ workspace: { layout: layoutFor(ids, layouts.value, element.getActivePanel() ?? undefined) } }, () => !disposed); }));
+  layouts.addEventListener('change', () => void manual(async () => {
+    const ids = element.getPanelNames() as string[];
+    if (ids.length) await apply({ workspace: { layout: layoutFor(ids, layouts.value, element.getActivePanel() ?? undefined) } }, () => !disposed);
+  }, menu, more), { signal: events.signal });
 
   async function exportFile(format = 'csv') {
     const data = await snapshot();
@@ -522,17 +657,17 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     },
     async describe(captured?: Record<string, unknown>) {
       if (!table) return { rowCount: 0, schema: sourceSchema, config: {}, activePanelId: null, panels: [], preview: { rows: [] } };
-      const data = captured ? captured as unknown as AnalysisData : await snapshot();
-      const workspace = data.workspace!;
+      const data = captured as unknown as AnalysisData | undefined;
+      const current = data?.workspace ?? await workspace();
       return {
-        rowCount: data.rows.length,
-        schema: data.schema,
+        rowCount: data?.rows.length ?? await table.size(),
+        schema: data?.schema ?? sourceSchema,
         selection,
-        config: data.config,
-        workspace,
-        activePanelId: workspace.activePanel,
-        panels: Object.entries(workspace.panels).map(([id, config]) => ({
-          id, title: config.title, plugin: config.plugin, master: workspace.masters?.includes(id) ?? false,
+        config: activeAnalysisConfig({ rows: source, workspace: current }),
+        workspace: current,
+        activePanelId: current.activePanel,
+        panels: Object.entries(current.panels).map(([id, config]) => ({
+          id, title: config.title, plugin: config.plugin, master: current.masters?.includes(id) ?? false,
         })),
         preview: await query({ limit: 10, columnLimit: 10 }),
       };
@@ -560,6 +695,7 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
     async dispose() {
       if (disposed) return;
       disposed = true;
+      if (controlFrame !== undefined) cancelAnimationFrame(controlFrame);
       events.abort();
       theme.disconnect();
       try { await element.delete(); } finally {
@@ -573,6 +709,22 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   kind: 'perspective', importFile: importAnalysisFile, allowEmptyDocument: false,
   applySchema: analysisApplySchema, querySchema: analysisQuerySchema, inspectSchema: analysisInspectSchema,
   accept: '.csv,.tsv,.json,.ndjson,.jsonl,.arrow,.feather',
+  sample(locale) {
+    const zh = locale === 'zh';
+    const [month, region, revenue] = zh ? ['月份', '地区', '销售额'] : ['Month', 'Region', 'Sales'];
+    const regions = zh ? ['华东', '华北', '华南'] : ['East', 'North', 'South'];
+    return {
+      title: zh ? '示例 · 区域销售' : 'Sample · Regional sales',
+      data: {
+        rows: [840, 630, 760, 940, 820, 880, 1180, 920, 1050].map((sales, index) => ({
+          [month]: `2026-${10 + Math.floor(index / regions.length)}`,
+          [region]: regions[index % regions.length],
+          [revenue]: sales,
+        })),
+        config: { settings: false, plugin: 'Datagrid' },
+      },
+    };
+  },
   exportFormats: [
     { value: 'csv', zh: 'CSV 数据', en: 'CSV data' },
     { value: 'png', zh: 'PNG 图表', en: 'PNG chart' },

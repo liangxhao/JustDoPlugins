@@ -128,8 +128,18 @@ const strings = {
     documentTitle: '文档标题',
     welcome: '从你的数据开始',
     welcomeSpreadsheet: '导入 XLSX、CSV、TSV 或完整工作簿 JSON。',
-    analysisTitle: '开始分析',
-    welcomeAnalysis: '导入表格数据，创建可以筛选和联动的图表。',
+    analysisTitle: '探索你的数据',
+    welcomeAnalysis: '导入表格查看数据，再创建图表来比较类别或查看趋势。',
+    analysisSample: '创建示例分析',
+    analysisSampleOpenFailed: '示例已保存，可以从分析库重新打开。',
+    analysisRecent: '已保存的分析',
+    analysisSearch: '搜索分析',
+    analysisSearchLoaded: '搜索已加载的分析',
+    analysisEmpty: '还没有已保存的分析',
+    analysisNoMatches: '没有找到匹配的分析',
+    analysisChangeSearch: '试试其他标题关键词。',
+    analysisExport: '导出',
+    analysisExportFormat: '文件格式',
     welcomeModel: '新建脚本模型，或打开 Sculta-Pipe 脚本和网格文件。',
     importModel: '打开文件',
     agentHelp: '也可以让 Agent 用你的数据创建内容，再一起修改当前文档。',
@@ -195,8 +205,18 @@ const strings = {
     documentTitle: 'Document title',
     welcome: 'Start with your data',
     welcomeSpreadsheet: 'Import XLSX, CSV, TSV or full workbook JSON.',
-    analysisTitle: 'Start an analysis',
-    welcomeAnalysis: 'Import tabular data to build charts you can filter and link.',
+    analysisTitle: 'Explore your data',
+    welcomeAnalysis: 'Import a table to inspect your data, then create a chart to compare categories or see trends.',
+    analysisSample: 'Create sample analysis',
+    analysisSampleOpenFailed: 'The sample was saved. You can reopen it from the library.',
+    analysisRecent: 'Saved analyses',
+    analysisSearch: 'Search analyses',
+    analysisSearchLoaded: 'Search loaded analyses',
+    analysisEmpty: 'No saved analyses yet',
+    analysisNoMatches: 'No matching analyses',
+    analysisChangeSearch: 'Try a different title or keyword.',
+    analysisExport: 'Export',
+    analysisExportFormat: 'File format',
     welcomeModel: 'Start a scripted model or open a Sculta-Pipe script or mesh file.',
     importModel: 'Open file',
     agentHelp: 'You can also ask your agent to create content from your data and refine the current document with you.',
@@ -248,6 +268,7 @@ export function mountApp(
     runAction: (operation: () => Promise<void>) => Promise<void>,
     signal: AbortSignal,
     prepareDocumentData: (data: unknown) => Promise<unknown>,
+    openImport: () => void,
   ) => Promise<Editor>,
   options: {
     kind: Kind;
@@ -260,6 +281,7 @@ export function mountApp(
     accept?: string;
     maxFileBytes?: number | ((name: string) => number);
     spreadsheet?: boolean;
+    sample?: (locale: Language) => { title: string; data: Record<string, unknown> };
   },
 ) {
   let locale: Language = 'zh';
@@ -342,9 +364,28 @@ export function mountApp(
   const sourceToggle = toolbarSave.querySelector<HTMLButtonElement>('[data-action="sourceView"]')!;
   const saveCopy = toolbarActions.querySelector<HTMLButtonElement>('[data-action="saveCopy"]')!;
   const exportFormat = options.exportFormats ? document.createElement('select') : undefined;
+  const exportTrigger = analysisLibrary && exportFormat ? document.createElement('button') : undefined;
+  const exportPopover = exportTrigger ? document.createElement('div') : undefined;
+  const exportLabel = exportPopover ? document.createElement('span') : undefined;
   if (exportFormat) {
     exportFormat.dataset.exportFormat = '';
-    document.querySelector('[data-action="export"]')!.before(exportFormat);
+    const exportButton = toolbarActions.querySelector<HTMLButtonElement>('[data-action="export"]')!;
+    if (exportTrigger && exportPopover && exportLabel) {
+      exportTrigger.type = 'button';
+      exportTrigger.dataset.exportMenu = '';
+      exportPopover.id = 'analysis-export-options';
+      exportPopover.dataset.exportPopover = '';
+      exportPopover.popover = 'auto';
+      exportPopover.setAttribute('role', 'group');
+      exportTrigger.setAttribute('popovertarget', exportPopover.id);
+      const field = document.createElement('label');
+      exportPopover.addEventListener('toggle', () => {
+        if (exportPopover.matches(':popover-open')) exportFormat.focus({ preventScroll: true });
+      });
+      field.append(exportLabel, exportFormat);
+      exportButton.before(exportTrigger, exportPopover);
+      exportPopover.append(field, exportButton);
+    } else exportButton.before(exportFormat);
   }
   toolbarActions.addEventListener('focusin', event => {
     (event.target as HTMLElement).scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -373,8 +414,19 @@ export function mountApp(
         (action === 'reload' && !current && !filePreview?.source);
     }
     if (exportFormat) exportFormat.disabled = busy || !current || exportUnavailable;
+    if (exportTrigger) {
+      exportTrigger.hidden = !current || exportUnavailable;
+      exportTrigger.disabled = busy || exportTrigger.hidden;
+      if (exportTrigger.hidden && exportPopover?.matches(':popover-open')) exportPopover.hidePopover();
+    }
     library.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = busy || readOnly; });
     renderHistoryDisplay();
+  }
+  function appendHeaderCaption(button: HTMLButtonElement, caption: string) {
+    const label = document.createElement('span');
+    label.className = 'analysis-header-caption';
+    label.textContent = caption;
+    button.append(label);
   }
   function labels() {
     title.setAttribute('aria-label', t('documentTitle'));
@@ -386,9 +438,18 @@ export function mountApp(
     if (exportFormat) {
       exportFormat.hidden = exportUnavailable;
       const previous = exportFormat.value;
-      exportFormat.setAttribute('aria-label', locale === 'zh' ? '导出格式' : 'Export format');
+      exportFormat.setAttribute('aria-label', exportTrigger ? t('analysisExportFormat') : locale === 'zh' ? '导出格式' : 'Export format');
       exportFormat.replaceChildren(...options.exportFormats!.map(format => new Option(format[locale], format.value)));
       if (previous) exportFormat.value = previous;
+    }
+    if (exportTrigger && exportPopover && exportLabel) {
+      const caption = t('analysisExport');
+      exportTrigger.title = caption;
+      exportTrigger.setAttribute('aria-label', caption);
+      exportTrigger.innerHTML = iconMarkup('export');
+      appendHeaderCaption(exportTrigger, caption);
+      exportPopover.setAttribute('aria-label', caption);
+      exportLabel.textContent = t('analysisExportFormat');
     }
     for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-action]')) {
       const action = button.dataset.action as keyof typeof strings.zh;
@@ -412,6 +473,7 @@ export function mountApp(
       const saveAction = action === 'save' || action === 'saveCopy';
       if (icons[action] && (analysisLibrary || !saveAction)) button.innerHTML = iconMarkup(action);
       else button.textContent = caption;
+      if (analysisLibrary && (saveAction || (action === 'export' && exportTrigger))) appendHeaderCaption(button, caption);
     }
     const showingSource = Boolean(filePreview && editorSource);
     sourceToggle.hidden = !editorSource || readOnlyView();
@@ -419,6 +481,7 @@ export function mountApp(
     sourceToggle.setAttribute('aria-label', sourceToggle.title);
     sourceToggle.toggleAttribute('data-active', showingSource);
     sourceToggle.innerHTML = iconMarkup(showingSource ? 'analysis' : 'fileCode');
+    if (analysisLibrary) appendHeaderCaption(sourceToggle, sourceToggle.title);
     actionStates();
   }
   exportFormat?.addEventListener('change', labels);
@@ -781,6 +844,7 @@ export function mountApp(
         run,
         events.signal,
         prepareDocumentData,
+        () => dispatchAction('import'),
       );
       await next.load(value, events.signal);
       // Capture the source baseline before exposing the new canvas. Toggling
@@ -1054,6 +1118,25 @@ export function mountApp(
     importButton.append(importLabel());
     importButton.addEventListener('click', () => dispatchAction('import'));
     actions.append(importButton);
+    const sample = analysisLibrary ? options.sample : undefined;
+    if (sample) {
+      const sampleButton = document.createElement('button');
+      sampleButton.type = 'button';
+      sampleButton.dataset.libraryAction = 'sample';
+      sampleButton.innerHTML = iconMarkup('analysis');
+      sampleButton.append(t('analysisSample'));
+      sampleButton.addEventListener('click', () => void run(async () => {
+        if (readOnlyView() || !inLibrary()) return;
+        const saved = await call('import_document', sample(locale));
+        if (disposed || readOnlyView()) return;
+        try {
+          await load(saved);
+        } catch (error) {
+          if (!disposed) throw new Error([t('analysisSampleOpenFailed'), errorDetail(error)].filter(Boolean).join(' '));
+        }
+      }));
+      actions.append(sampleButton);
+    }
     if (modelLibrary && allowEmptyDocument) {
       const newButton = document.createElement('button');
       newButton.dataset.libraryAction = 'new';
@@ -1075,12 +1158,15 @@ export function mountApp(
     const section = document.createElement('section');
     section.className = 'library-documents';
     const caption = document.createElement('h2');
-    caption.textContent = t('recentDocuments');
+    caption.textContent = t(analysisLibrary ? 'analysisRecent' : 'recentDocuments');
     const search = document.createElement('input');
     search.type = 'search';
     search.dataset.documentSearch = '';
-    search.setAttribute('aria-label', t(libraryHasMore ? 'searchLoaded' : 'searchDocuments'));
-    search.placeholder = t(libraryHasMore ? 'searchLoaded' : 'searchDocuments');
+    const searchCaption = analysisLibrary
+      ? t(libraryHasMore ? 'analysisSearchLoaded' : 'analysisSearch')
+      : t(libraryHasMore ? 'searchLoaded' : 'searchDocuments');
+    search.setAttribute('aria-label', searchCaption);
+    search.placeholder = searchCaption;
     search.value = libraryQuery;
     const grid = document.createElement('div');
     const populate = () => {
@@ -1109,7 +1195,22 @@ export function mountApp(
       }
       if (!matches.length) {
         grid.className = 'library-empty';
-        grid.textContent = t(libraryDocuments.length ? 'noMatches' : 'noDocuments');
+        if (analysisLibrary) {
+          const icon = document.createElement('span');
+          icon.className = 'analysis-library-empty-icon';
+          icon.innerHTML = iconMarkup(libraryDocuments.length ? 'search' : 'analysis');
+          const copy = document.createElement('div');
+          copy.className = 'analysis-library-empty-copy';
+          const message = document.createElement('strong');
+          message.textContent = t(libraryDocuments.length ? 'analysisNoMatches' : 'analysisEmpty');
+          copy.append(message);
+          if (libraryDocuments.length) {
+            const hint = document.createElement('p');
+            hint.textContent = t('analysisChangeSearch');
+            copy.append(hint);
+          }
+          grid.append(icon, copy);
+        } else grid.textContent = t(libraryDocuments.length ? 'noMatches' : 'noDocuments');
       }
       actionStates();
     };
@@ -1377,6 +1478,7 @@ export function mountApp(
       if (!busy && !disposed) file.click();
       return;
     }
+    let downloaded = false;
     void run(
       async () => {
         if (action === 'new' && allowEmptyDocument && library.hidden && (await canLeave()))
@@ -1414,10 +1516,20 @@ export function mountApp(
           });
           const { canceled } = (result._meta ?? {}) as { canceled?: unknown };
           if (result.isError && canceled !== true) throw new Error(t('downloadFailed'));
+          downloaded = canceled !== true;
         }
       },
       action !== 'save' && action !== 'saveCopy',
-    );
+    ).then(() => {
+      if (action !== 'export' || disposed || !exportPopover?.matches(':popover-open')) return;
+      if (!downloaded) {
+        if (document.activeElement === document.body) exportFormat?.focus();
+        return;
+      }
+      const inside = exportPopover.contains(document.activeElement) || document.activeElement === document.body;
+      exportPopover.hidePopover();
+      if (inside && exportTrigger && !exportTrigger.hidden && !exportTrigger.disabled) exportTrigger.focus();
+    });
   }
   document.querySelector('header')!.addEventListener('click', event => {
     const action = (event.target as HTMLElement).closest<HTMLElement>('button')?.dataset.action;

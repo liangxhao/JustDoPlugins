@@ -167,6 +167,14 @@ try {
       result.steps.push('localized-home-with-import-and-no-new-action');
 
       if (kind === 'perspective') {
+        await frame.locator('[data-library-action="sample"]').click();
+        await waitEditor();
+        const example = await eventually(snapshot, value => value.rowCount === 9, 'The sample action must open synthetic data');
+        assert.equal(example.workspace.panels[example.workspace.activePanel].plugin, 'Datagrid');
+        assert.equal((await readSaved(example.documentId)).data.rows.length, 9);
+        result.steps.push('sample-creates-saved-local-analysis');
+        await openLibrary();
+
         const legacyTitle = 'Legacy empty analysis';
         const legacy = (await call('import_document', { title: legacyTitle, data: { rows: [] } })).structuredContent;
         await openLibrary();
@@ -174,11 +182,11 @@ try {
         const empty = frame.locator('[data-analysis-empty]:visible');
         await empty.waitFor({ state: 'visible' });
         await ready();
-        assert.equal(await empty.getByRole('button').count(), 0);
-        const exportControls = frame.locator('[data-action="export"], [data-export-format]');
+        const exportControls = frame.locator('[data-export-menu], [data-action="export"], [data-export-format]');
         assert.equal(await frame.locator('.analysis-controls').isVisible(), false);
         assert.equal(await frame.locator('perspective-viewer').isVisible(), false);
-        assert.equal(await exportControls.count(), 2);
+        assert.ok(await empty.locator('[data-analysis-import]').isVisible());
+        assert.equal(await exportControls.count(), 3);
         for (const control of await exportControls.all()) assert.equal(await control.isVisible(), false);
         assert.equal(await frame.locator('#status.error').count(), 0);
         const blank = await snapshot();
@@ -203,7 +211,56 @@ try {
       assert.equal(imported.dirty, false);
       if (kind === 'univer') {
         assert.equal(savedCell(await readSaved(imported.documentId), 1, 0).v, 'Imported');
-      } else assert.equal((await readSaved(imported.documentId)).data.rows[0].Item, 'Imported');
+      } else {
+        assert.equal((await readSaved(imported.documentId)).data.rows[0].Item, 'Imported');
+        assert.equal(imported.workspace.panels[imported.workspace.activePanel].plugin, 'Datagrid');
+        assert.match(await frame.locator('perspective-viewer-datagrid regular-table').first().innerText(), /Imported/);
+        const create = frame.locator('[data-analysis-action="create"]');
+        const chartType = frame.locator('[data-analysis-chart]');
+        assert.equal(await chartType.isVisible(), false, 'The type of a future chart must not be displayed beside the current view');
+        await create.press('Enter');
+        await chartType.waitFor({ state: 'visible' });
+        await page.keyboard.press('Escape');
+        await chartType.waitFor({ state: 'hidden' });
+        assert.equal(await create.evaluate(element => document.activeElement === element), true);
+        assert.equal((await snapshot()).dirty, false, 'Opening and dismissing the chooser must leave the document clean');
+        await create.click();
+        await chartType.selectOption('Y Bar');
+        await frame.locator('[data-analysis-action="add"]').click();
+        const chart = await eventually(snapshot, value => value.workspace.panels[value.workspace.activePanel]?.plugin === 'Y Bar',
+          'The visible create action must open a new chart');
+        const chartResult = await read('analysis_query', { panelId: chart.workspace.activePanel });
+        assert.ok(chartResult.rows.some(row => row.__ROW_PATH__?.[0] === 'Imported' && row.Quantity === 4));
+        await frame.locator('[data-action="save"]').click();
+        await ready();
+        const saved = await eventually(() => readSaved(imported.documentId), value => value.revision > imported.revision,
+          'Saving must persist the chart created from imported data');
+        assert.equal(saved.data.workspace.panels[chart.workspace.activePanel].plugin, 'Y Bar');
+        result.steps.push('import-preview-keyboard-chooser-create-chart-save');
+
+        if (mode === 'perspective-zh') {
+          await openLibrary();
+          const choosingText = page.waitForEvent('filechooser');
+          await homeImport.click();
+          await (await choosingText).setFiles({
+            name: 'Categories.csv', mimeType: 'text/csv',
+            buffer: Buffer.from('Group,Item\nWest,A\nWest,B\nNorth,C\nEast,D\nEast,E\nEast,F'),
+          });
+          await waitEditor();
+          await create.click();
+          await chartType.selectOption('Y Bar');
+          assert.equal(await frame.locator('[data-analysis-metric]').isHidden(), true);
+          await frame.locator('[data-analysis-action="add"]').click();
+          await eventually(snapshot, value => value.workspace.panels[value.workspace.activePanel]?.plugin === 'Y Bar',
+            'Text-only categories must still support the chart defaults');
+          const counts = (await read('analysis_query')).rows;
+          assert.ok(counts.some(row => row.__ROW_PATH__?.[0] === 'East' && row.Item === 3));
+          assert.ok(counts.some(row => row.__ROW_PATH__?.[0] === 'West' && row.Item === 2));
+          result.steps.push('text-only-categories-retain-chart-counts');
+          await frame.locator('[data-action="save"]').click();
+          await ready();
+        }
+      }
       result.steps.push('body-import-action-uses-the-real-file-chooser');
 
       if (kind === 'univer') {
@@ -363,7 +420,11 @@ try {
           await editQuantity('43', 'enter', 43, main);
 
           const panelAction = async action => {
-            await frame.locator(`[data-analysis-action="${action}"]`).click();
+            const button = frame.locator(`[data-analysis-action="${action}"]`);
+            if (action !== 'add' && !await button.isVisible()) {
+              await frame.locator('[data-analysis-action="more"]').click();
+            }
+            await button.click();
             await ready();
             return (await snapshot()).workspace;
           };
@@ -376,6 +437,7 @@ try {
           const afterCopy = await panelAction('close');
           assert.equal(afterCopy.activePanel, main);
 
+          await frame.locator('[data-analysis-action="create"]').click();
           await frame.locator('[data-analysis-chart]').selectOption('Datagrid');
           const added = await panelAction('add'), addedId = added.activePanel;
           assert.notEqual(addedId, main);
@@ -407,6 +469,38 @@ try {
         assert.equal(finalSave.persisted.data.config.plugin, 'Y Bar');
       }
       await page.screenshot({ path: join(output, `${mode}-collaboration.png`) });
+      if (kind === 'perspective') {
+        await page.setViewportSize({ width: 400, height: 730 });
+        await page.evaluate(() => globalThis.bridge.setHostContext({ theme: 'dark' }));
+        await frame.locator('html[data-theme="dark"]').waitFor();
+        const controls = frame.locator('.analysis-controls');
+        assert.ok(await controls.evaluate(element => element.scrollWidth <= element.clientWidth));
+        await frame.locator('[data-analysis-action="create"]').click();
+        await frame.locator('[data-analysis-chart]').waitFor({ state: 'visible' });
+        await page.screenshot({ path: join(output, `${mode}-editor-narrow-dark.png`) });
+        await page.keyboard.press('Escape');
+        await frame.locator('[data-analysis-chart]').waitFor({ state: 'hidden' });
+        await page.setViewportSize({ width: 360, height: 730 });
+        await page.evaluate(() => globalThis.bridge.setHostContext({ 'ui/shared-header': { height: 44, left: 120, right: 96 } }));
+        await frame.locator('html[data-shared-header]').waitFor();
+        const exportMenu = frame.locator('[data-export-menu]');
+        assert.ok(await exportMenu.evaluate(button => {
+          button.focus();
+          const bounds = button.getBoundingClientRect();
+          const y = bounds.top + bounds.height / 2;
+          return [bounds.left + 1, bounds.right - 1].every(x => button.contains(document.elementFromPoint(x, y)));
+        }), 'The active shared title bar must expose the whole export button after keyboard focus');
+        await exportMenu.click();
+        await frame.locator('[data-export-format]').waitFor({ state: 'visible' });
+        await page.keyboard.press('Escape');
+        await frame.locator('[data-export-format]').waitFor({ state: 'hidden' });
+        await page.evaluate(() => globalThis.bridge.setHostContext({ 'ui/shared-header': null }));
+        await frame.locator('html[data-shared-header]').waitFor({ state: 'detached' });
+        await page.evaluate(() => globalThis.bridge.setHostContext({ theme: 'light' }));
+        await frame.locator('html[data-theme="light"]').waitFor();
+        await page.setViewportSize({ width: 1360, height: 920 });
+        result.steps.push('narrow-dark-editor-with-chart-chooser-and-accessible-shared-export');
+      }
       await openLibrary();
       const search = frame.locator('[data-document-search]');
       if (kind === 'perspective') {

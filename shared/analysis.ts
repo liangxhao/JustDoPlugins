@@ -178,7 +178,11 @@ export function validateAnalysisConfig(
   declared?: unknown,
 ) {
   const parsed = analysisConfigSchema.parse(config ?? {});
-  const schema = analysisSchema(rows, declared);
+  return validateAnalysisConfigColumns(parsed, analysisSchema(rows, declared));
+}
+
+/** Check column references after the config and source types have been validated. */
+export function validateAnalysisConfigColumns(parsed: z.infer<typeof analysisConfigSchema>, schema: AnalysisTypes) {
   validateColumnNames([
     ...Object.keys(parsed.expressions ?? {}),
     ...Object.keys(parsed.windows ?? {}),

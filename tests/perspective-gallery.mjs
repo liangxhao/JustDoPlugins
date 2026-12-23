@@ -272,6 +272,7 @@ try {
         assert.ok(result.export.centerColor > 75);
         await writeFile(join(output, `${fixture.id}-export.png`), Buffer.from(exported.bytes));
       }
+      await frame.locator('[data-export-menu]').click();
       await frame.locator('[data-action="export"]').click();
       await frame.locator('.title:not(:disabled)').waitFor();
       const download = await page.evaluate(() => globalThis.download);

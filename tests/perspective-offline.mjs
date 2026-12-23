@@ -170,8 +170,22 @@ try {
       };
       const panelCount = async count => eventually(workspace, value => Object.keys(value.panels).length === count, `Expected ${count} panels`);
       const action = async name => {
-        await frame.locator(`[data-analysis-action="${name}"]`).click();
+        const button = frame.locator(`[data-analysis-action="${name}"]`);
+        if (['duplicate', 'close'].includes(name) && !await button.isVisible()) {
+          await frame.locator('[data-analysis-action="more"]').click();
+        }
+        await button.click();
         await ready();
+      };
+      const addChart = async plugin => {
+        await action('create');
+        await frame.locator('[data-analysis-chart]').selectOption(plugin);
+        await action('add');
+      };
+      const chooseExport = async format => {
+        const formats = frame.locator('[data-export-format]');
+        if (!await formats.isVisible()) await frame.locator('[data-export-menu]').click();
+        await formats.selectOption(format);
       };
       await viewer.evaluate(element => {
         globalThis.originalViewer = element;
@@ -187,8 +201,35 @@ try {
       assert.equal(source.rows[0].编号, '001');
       result.steps.push('typed-source');
 
+      const settings = frame.locator('[data-analysis-action="settings"]');
+      assert.equal((await workspace()).settings, false);
+      await settings.click();
+      await eventually(workspace, value => value.settings, 'Settings action must open the native editor');
+      await settings.click();
+      await eventually(workspace, value => !value.settings, 'Settings action must close the native editor');
+      result.steps.push('visible-settings-toggle-opens-native-editor');
+
+      const refreshed = await viewer.evaluate(async element => {
+        const select = document.querySelector('[data-analysis-panel]');
+        const option = select.options[0];
+        const schedule = window.requestAnimationFrame;
+        let frames = 0;
+        window.requestAnimationFrame = callback => { frames++; return schedule.call(window, callback); };
+        try {
+          for (let i = 0; i < 30; i++) element.dispatchEvent(new Event('perspective-layout-update'));
+        } finally {
+          window.requestAnimationFrame = schedule;
+        }
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { frames, reused: select.options[0] === option };
+      });
+      assert.deepEqual(refreshed, { frames: 1, reused: true }, 'Native event bursts must schedule one controls refresh and retain options');
+      result.steps.push('batched-controls-refresh');
+
       await apply({ workspace: offlineWorkspace });
       assert.equal((await query('detail')).totalRows, offlineRows.length);
+      const clearFilters = frame.locator('[data-analysis-action="clear-filters"]');
+      assert.equal(await clearFilters.isVisible(), false, 'An unfiltered result has no filters to clear');
       const regions = viewer.locator('perspective-viewer-datagrid[slot="regions"] regular-table');
       await regions.waitFor({ state: 'visible' });
       await regions.evaluate(element => { globalThis.originalRegionTable = element; });
@@ -203,9 +244,11 @@ try {
       assert.ok(selected.rows.every(row => row.区域 === '华东'));
       assert.equal((await query('regions')).totalRows, offlineRows.length, 'A master must remain unfiltered');
       assert.deepEqual((await workspace()).global_filters, [['区域', '==', '华东']]);
+      await clearFilters.waitFor({ state: 'visible' });
       await page.screenshot({ path: join(output, `${reducedMotion}-linked.png`) });
       await action('clear-filters');
       await eventually(() => query('detail'), value => value.totalRows === offlineRows.length, 'Clearing the chip must restore detail rows');
+      await clearFilters.waitFor({ state: 'hidden' });
       result.steps.push('real-click-master-detail');
 
       if (reducedMotion === 'no-preference') {
@@ -222,8 +265,7 @@ try {
         await live('analysis_inspect', { kind: 'selection', panelId: 'regions' });
         await apply({ panelId: 'detail', config: { group_by: ['区域'], columns: ['数量'], aggregates: { 数量: 'sum' }, settings: false } });
         const stale = await snapshot();
-        await frame.locator('[data-analysis-chart]').selectOption('Y Bar');
-        await action('add');
+        await addChart('Y Bar');
         const manuallyCreated = await panelCount(3);
         await sameRegionTable();
         const manualPanel = manuallyCreated.activePanel;
@@ -267,7 +309,7 @@ try {
         const expectedRows = (await query('detail')).rows;
         const downloads = {};
         for (const format of ['csv', 'json', 'ndjson', 'arrow', 'png', 'html', 'analysis']) {
-          await frame.locator('[data-export-format]').selectOption(format);
+          await chooseExport(format);
           await page.evaluate(() => { globalThis.download = undefined; });
           const calls = await page.evaluate(() => globalThis.businessCalls);
           await frame.locator('[data-action="export"]').click();
@@ -323,7 +365,7 @@ try {
         } });
         assert.deepEqual((await query('detail')).rows, []);
         for (const format of ['csv', 'html', 'ndjson']) {
-          await frame.locator('[data-export-format]').selectOption(format);
+          await chooseExport(format);
           await page.evaluate(() => { globalThis.download = undefined; });
           await frame.locator('[data-action="export"]').click();
           const downloaded = await eventually(() => page.evaluate(() => globalThis.download), Boolean,
@@ -337,7 +379,7 @@ try {
         }
         await apply({ panelId: 'detail', config: { columns: ['数量'], split_by: ['区域'] } });
         assert.deepEqual((await query('detail')).rows, []);
-        await frame.locator('[data-export-format]').selectOption('csv');
+        await chooseExport('csv');
         await page.evaluate(() => { globalThis.download = undefined; });
         await frame.locator('[data-action="export"]').click();
         const emptyPivot = await eventually(() => page.evaluate(() => globalThis.download), Boolean,
@@ -379,13 +421,15 @@ try {
       }
 
       await regions.evaluate(element => { globalThis.originalRegionTable = element; });
-      await action('add');
+      await addChart(reducedMotion === 'no-preference' ? 'Y Bar' : 'Datagrid');
       await panelCount(3);
       await sameRegionTable();
       await action('duplicate');
       await panelCount(4);
       await sameRegionTable();
-      await frame.locator('[data-analysis-layout]').selectOption('tabs');
+      const layout = frame.locator('[data-analysis-layout]');
+      if (!await layout.isVisible()) await action('more');
+      await layout.selectOption('tabs');
       const tabbed = await eventually(workspace, value => value.layout?.type === 'tab-layout', 'Manual layout must create tabs');
       assert.equal(tabbed.layout.tabs.length, 4);
       for (let count = 3; count >= 0; count--) {
@@ -402,8 +446,7 @@ try {
       await frame.locator('[data-action="reload"]').click();
       await ready();
       await panelCount(0);
-      await frame.locator('[data-analysis-chart]').selectOption('Datagrid');
-      await action('add');
+      await addChart('Datagrid');
       const recovered = await panelCount(1);
       const newPanel = Object.keys(recovered.panels)[0];
       assert.equal((await query(newPanel)).totalRows, offlineRows.length);
@@ -433,8 +476,7 @@ try {
           buffer: Buffer.from(boxRows.map(row => JSON.stringify(row)).join('\n')),
         });
         await eventually(async () => (await snapshot()).documentId, value => value !== previousDocument, 'Box data import must create a distinct document');
-        await frame.locator('[data-analysis-chart]').selectOption('Box');
-        await action('add');
+        await addChart('Box');
         const boxWorkspace = await panelCount(2);
         const boxId = boxWorkspace.activePanel;
         assert.equal(boxWorkspace.panels[boxId].plugin, 'Box');
