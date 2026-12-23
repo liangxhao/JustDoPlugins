@@ -210,7 +210,7 @@ export async function startServer(
     ...domainTools,
   ];
   const server = new Server(
-    { name: `${kind}-app`, version: __APP_VERSION__, icons },
+    { name: `${kind}-app`, title: label, version: __APP_VERSION__, icons },
     {
       capabilities: { tools: {}, resources: {} },
       instructions: [
