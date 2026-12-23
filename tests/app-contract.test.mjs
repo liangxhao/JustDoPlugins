@@ -96,10 +96,18 @@ for (const name of apps) {
             stderr: 'pipe',
           }),
         );
+        const serverInfo = client.getServerVersion();
+        assert.equal(serverInfo?.name, name, 'The advertised server name matches the extension identity');
         const { resources } = await client.listResources();
         const uiResources = resources.filter(item => item.mimeType === 'text/html;profile=mcp-app');
         assert.ok(uiResources.length, 'Registered App must publish an actual UI resource');
         const { tools } = await client.listTools();
+        const icons = [...(serverInfo.icons ?? []), ...tools.flatMap(tool => tool.icons ?? [])];
+        const iconSources = [...new Set(icons.map(icon => icon.src))];
+        for (const src of iconSources) {
+          assert.match(src, /^data:image\/(?:png|jpeg|gif|webp|svg\+xml)(?:;charset=utf-8)?(?:;base64)?,/i);
+          assert.ok(src.length <= 2048, 'The data URI fits the launcher icon budget');
+        }
         const uiTools = tools.filter(tool => typeof tool._meta?.ui?.resourceUri === 'string');
         assert.ok(uiTools.length, 'Registered App must expose a tool connected to its UI');
         for (const tool of uiTools) {
@@ -120,6 +128,13 @@ for (const name of apps) {
           const html = content.text;
           const fixture = await open(html);
           try {
+            const sizes = await fixture.page.evaluate(async sources => Promise.all(sources.map(async src => {
+              const image = new Image();
+              image.src = src;
+              await image.decode();
+              return [image.naturalWidth, image.naturalHeight];
+            })), iconSources);
+            assert.ok(sizes.every(([width, height]) => width > 0 && height > 0), 'Declared icons decode in Chrome');
             await verifyAppContract(fixture.page, fixture.frame);
             assert.deepEqual(fixture.errors, []);
           } finally {

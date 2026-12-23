@@ -138,7 +138,7 @@ for (const name of ['univer', 'perspective']) {
 
   test(`${name}: actual MCP discovery, local UI, persistence and conflicting writes`, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mcp-app-test-'));
-    const dataDirectory = join(dir, 'state', 'plugin-data', `${name}-app`);
+    const dataDirectory = join(dir, 'state', 'plugin-data', name);
     const html = join(dir, 'package', 'app.html');
     let client;
     try {
@@ -163,7 +163,9 @@ for (const name of ['univer', 'perspective']) {
         );
         for (const icon of tool.icons) {
           assert.equal(icon.mimeType, 'image/svg+xml');
-          assert.match(decodeURIComponent(icon.src.split(',')[1]), /<svg.*<\/svg>/);
+          const prefix = 'data:image/svg+xml;base64,';
+          assert.ok(icon.src.startsWith(prefix));
+          assert.match(Buffer.from(icon.src.slice(prefix.length), 'base64').toString('utf8'), /<svg[\s\S]*<\/svg>/);
         }
       }
       assert.deepEqual(entry._meta['openai/ui'].entrypoints, [{ type: 'global' }]);

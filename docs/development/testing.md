@@ -78,6 +78,8 @@ App 注册和发现统一位于 `scripts/apps.mjs`，仅扫描 `plugins/extensio
 
 `tests/app-contract-checks.mjs` 的同一组断言同时用于构建界面和四个故意不合规的 App，验证漏声明、只声明不处理、撤回不恢复及压缩画布都会被拒绝。通用检查证明实际能力声明、工具栏几何、按钮可访问、原 DOM 和未提交标题保留，以及布局通知不调用业务工具；编辑器内部撤销、选区、筛选和原生授权仍需专用测试与集成验收。
 
+`node --test tests/sculta-ui.test.mjs` 用真实 Chrome 验证单视图和四视图的绘制、相机状态恢复、网格和线框切换、默认全宽到窄栏脚本收展、行号与当前行、语法高亮、双向滚动、草稿与选区保留、快捷键、导出和关闭。历史视图分别核对内嵌脚本、固定归档、旧引用提示和归档缺失，检查正常及减少动画设置下的加载状态、只读权限和 PNG 回退。`tests/sculta-viewer.test.mjs` 验证细长模型在宽、窄和俯视时的取景。`tests/sculta-server.test.mjs` 通过真实 stdio 服务核对导出格式、单位和版本冲突。`tests/history-document.test.mjs` 覆盖确切归档读取、创建事务回滚和历史授权。`tests/sculta-glb-validation.test.mjs` 覆盖静态网格的资源引用、访问器、图结构和预算。
+
 ## 测试边界与宿主验收
 
 服务测试使用真实 stdio MCP 子进程，覆盖声明、资源、持久化和跨进程冲突。

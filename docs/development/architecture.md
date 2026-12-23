@@ -4,7 +4,7 @@
 
 ## 扩展与 MCP App
 
-Univer 和 Perspective 是独立的 OpenClaw 原生扩展，通过 `openclaw.plugin.json` 声明附带的 stdio MCP 服务。
+Univer、Perspective 和 Sculta 是独立的 OpenClaw 原生扩展，通过 `openclaw.plugin.json` 声明附带的 stdio MCP 服务。
 OpenClaw 管理相对安装路径、服务启动与停止；卸载或停用扩展会撤下相应的服务和应用入口。
 业务工具由 MCP 服务提供，共享服务与界面代码集中在仓库的 `shared/` 目录。
 
@@ -16,17 +16,16 @@ OpenClaw 管理相对安装路径、服务启动与停止；卸载或停用扩�
 
 ## 数据与并发
 
-两个扩展在 MCP 清单中用 `env.PLUGIN_DATA: "${PLUGIN_DATA}"` 声明持久目录需求。接入方通过自己的插件数据 SDK 准备目录，使用公开配置把同一绝对目录提供给 MCP 子进程的 `PLUGIN_DATA` 和原生扩展的 `config.dataDirectory`。原生代码从公开实时接口 `api.runtime.config.current()` 的自身 `api.id` 条目 `plugins.entries[id].config.dataDirectory` 读取，不使用注册时的静态配置快照，也不猜测宿主目录。目录和配置可在线准备，不因准备目录停止或重启 Gateway；MCP 连接使用已展开配置，不把占位符原样交给子进程，无需运行时补丁。
-在使用 `plugin-data/<插件 ID>/` 布局的宿主中，Univer 和 Perspective 分别使用 `plugin-data/univer-app/` 和 `plugin-data/perspective-app/`。各自的 `documents.sqlite` 和 SQLite 辅助文件保存在同一个目录，Univer 源文件备份保存在 `backups/`。两个服务优先使用宿主注入的 `PLUGIN_DATA`。`MCP_APP_DATA_DIR` 仅在独立运行且缺少受管目录配置时生效。两项都缺少时明确拒绝启动。原生文件操作会校验当前有效 MCP 启动定义的受管目录与 SDK 配置一致。这里保存应用文档，不保存聊天、模型凭据或原生执行状态。
+各扩展在 MCP 清单中用 `env.PLUGIN_DATA: "${PLUGIN_DATA}"` 声明持久目录需求。接入方通过自己的插件数据 SDK 准备目录，使用公开配置把同一绝对目录提供给 MCP 子进程的 `PLUGIN_DATA` 和原生扩展的 `config.dataDirectory`。原生代码从公开实时接口 `api.runtime.config.current()` 的自身 `api.id` 条目 `plugins.entries[id].config.dataDirectory` 读取，不使用注册时的静态配置快照，也不猜测宿主目录。目录和配置可在线准备，不因准备目录停止或重启 Gateway；MCP 连接使用已展开配置，不把占位符原样交给子进程，无需运行时补丁。
+在使用 `plugin-data/<插件 ID>/` 布局的宿主中，Univer、Perspective 和 Sculta 分别使用 `plugin-data/univer/`、`plugin-data/perspective/` 和 `plugin-data/sculta/`。各自的 `documents.sqlite` 和 SQLite 辅助文件保存在同一个目录，Univer 源文件备份保存在 `backups/`。服务优先使用宿主注入的 `PLUGIN_DATA`。`MCP_APP_DATA_DIR` 仅在独立运行且缺少受管目录配置时生效。两项都缺少时明确拒绝启动。原生文件操作会校验当前有效 MCP 启动定义的受管目录与 SDK 配置一致。这里保存应用文档，不保存聊天、模型凭据或原生执行状态。
 文档库是当前用户的跨会话文件集合，并非当前对话的消息列表。
-
-本次按新的持久目录契约接入，不兼容旧默认目录，也不自动读取、复制或删除旧文件。接入方需要给当前 MCP 服务提供正确的插件专属数据根。
 
 保存使用 SQLite 原子更新和 revision 比较；不同窗口或模型的旧版本保存会被拒绝，
 不会覆盖较新数据。遇到冲突，先复制/导出尚未保存的内容，再按重新读取。
 当前不自动合并或后台自动保存。工具结果打开文档时重新读取最新存储，重启服务后可继续打开。
 持久化大小和数据规模限制由各插件分别定义，具体上限见插件详细文档。
 打开已有文档时，工具返回文档引用，App 通过当前视图读取最新数据。小型 `create_spreadsheet` 和 `analyze_data` 创建结果附带供历史卡片只读显示的快照。
+Sculta 发布模型视图回执时，将原始脚本及元数据按文档 ID 和 revision 归档到同一 SQLite 数据库，创建与首次归档原子提交。历史读取根据已验证的回执读取归档。普通保存沿用 revision 比较更新文档库，文档库打开项目时读取最新版本。
 Perspective 在保存前用独立 Worker 建立引擎视图，校验筛选、聚合与表达式。校验通过后按 revision 原子写入，避免并发覆盖。队列、运行时间和资源生命周期均有上限，诊断写入标准错误。
 
 首页启动回执只标记文档库入口，界面经有序索引读取分页列表。实时快照和对应的摘要共用一次完整文档读取。
@@ -35,7 +34,7 @@ Univer 的 stdio 服务使用纯数据操作契约，真实表格引擎在浏览
 
 ## 运行资源与隔离
 
-两个应用都通过标准 MCP Apps `ui://` 和 AppBridge 交互。各应用按实际能力声明文件、手动或工具结果入口。
+应用通过标准 MCP Apps `ui://` 和 AppBridge 交互。各应用按实际能力声明文件、手动或工具结果入口。
 
 应用的 JS、CSS、WASM 和字体均随交付包提供。MCP 服务在启动时核对服务端资源，在首次读取 `ui://` 时核对界面内容并启动受限回环服务。同一进程内的并发读取共用一次初始化。只发现或调用工具时无需加载界面资源或监听端口。回环服务检查 Host、请求方法和随机路径。资源声明只放行该本机 frame origin。
 该页面自己的 CSP 只允许内嵌脚本、Blob 模块/Worker 和 WASM，禁止网络连接和表单提交。
@@ -49,7 +48,7 @@ Univer 的 stdio 服务使用纯数据操作契约，真实表格引擎在浏览
 上下文同步、文件操作和保存各有各的确认。同步被拒绝时，当前文件状态继续由应用自己的业务操作管理。
 本地文件仅通过用户选择、原生会话授权的文件资源或模型明确传入的数据进入工具，不开放任意本机文件路径读取。
 
-两个扩展通过原生打开回执声明 64 MiB 文件预算。编辑器按视图授权顺序调用 `ui/read-opened-file`，任一段失败即丢弃未完成的文件。工作区文件原始字节不经过 MCP 工具结果。Univer 单独查询写回权限，以读取到的字节计算 ETag。
+扩展通过原生打开回执声明文件预算。Univer 与 Perspective 使用 64 MiB 上限，Sculta 的脚本上限为 24 KiB，网格预览上限为 3 MiB。编辑器按视图授权顺序调用 `ui/read-opened-file`，任一段失败即丢弃未完成的文件。工作区文件原始字节不经过 MCP 工具结果。Univer 单独查询写回权限，以读取到的字节计算 ETag。
 
 文档库的大文档和编辑器的大型草稿通过 App 专用工具按 3 MiB 的 UTF-8 字节块传输。上传按顺序暂存在服务进程内存，空闲两分钟后释放。导入、保存、编辑预检和检查可一次性读取这份暂存数据，沿用各自的文档校验。导入和保存仍按各自授权执行，覆盖已有文档时校验 revision。下载按文档 ID 和 revision 读取，版本冲突时终止。模型按范围或查询结果分页读取。
 插件能力以已配齐资源并完成验收的功能为准。地图和外链等依赖额外资源的能力见各插件说明。
@@ -71,6 +70,7 @@ App 的当前实例 save 使用同一内容戳、操作 ID 防重放及界面持
 
 Univer 的工作区文件授权、快照、备份、源文件写回与大小限制见 [Univer 详细文档](../plugins/extensions/univer/README.md)。
 Perspective 的数据与视图配置约定见 [Perspective 详细文档](../plugins/extensions/perspective/README.md)。
+Sculta 的脚本编辑、独立引擎进程、模型预览和导出限制见 [Sculta 详细文档](../plugins/extensions/sculta/README.md)。
 这些能力不通过额外的 MCP 连接或特定宿主补丁实现。
 
 相关验证步骤见[测试与验收](testing.md)。

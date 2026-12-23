@@ -2,7 +2,7 @@ import type { App } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 
 import { registerAppContextPreparation } from './app-context';
-import { type AppDocument, boundedQueryResult } from './contracts';
+import { type AppDocument, type Kind, boundedQueryResult } from './contracts';
 import {
   createLiveEditorProfile,
   type LiveEditorTarget,
@@ -29,6 +29,18 @@ export interface LiveSaveResult {
   status: 'saved' | 'copied';
   savedDocument: { id: string; title: string; revision: number };
 }
+
+export const liveEditorPrefixes = {
+  univer: 'spreadsheet',
+  perspective: 'analysis',
+  sculta: 'model',
+} as const satisfies Record<Kind, string>;
+
+const queryDescriptions = {
+  univer: 'Read cell values and formulas from a range in the current workbook, including unsaved edits. Select the sheet and a row and column window.',
+  perspective: 'Read a row and column window from the current analysis result with its active filters, groups and aggregations. Choose a panel or use the active panel.',
+  sculta: 'Read the full current Sculta-Pipe script, including unsaved edits. Use its contentStamp when replacing the script with model_apply.',
+} satisfies Record<Kind, string>;
 
 /** Size-bounded, valid JSON; data previews can never expand the model context without limit. */
 export function contextText(value: Record<string, unknown>) {
@@ -76,7 +88,7 @@ function contextUpdate(value: Record<string, unknown> | null) {
 export function registerLiveTools(
   app: App,
   options: {
-    kind: 'univer' | 'perspective';
+    kind: Kind;
     applySchema: z.ZodObject;
     querySchema?: z.ZodObject;
     inspectSchema?: z.ZodObject;
@@ -90,7 +102,7 @@ export function registerLiveTools(
     syncContext?(value: Record<string, unknown> | null, unchanged: () => boolean, signal?: AbortSignal): Promise<void>;
   },
 ) {
-  const prefix = options.kind === 'univer' ? 'spreadsheet' : 'analysis';
+  const prefix = liveEditorPrefixes[options.kind];
   const profile = createLiveEditorProfile(prefix, {
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: Boolean(options.save),
   });
@@ -337,13 +349,12 @@ export function registerLiveTools(
   if (options.querySchema)
     tool(
       `${prefix}_query`,
-      options.kind === 'univer'
-        ? 'Read cell values and formulas from a range in the current workbook, including unsaved edits. Select the sheet and a row and column window.'
-        : 'Read a row and column window from the current analysis result with its active filters, groups and aggregations. Choose a panel or use the active panel.',
+      queryDescriptions[options.kind],
       options.querySchema,
       async input => {
-        await options.commit();
-        const state = options.state();
+        const current = options.kind === 'sculta' ? await snapshot() : undefined;
+        if (!current) await options.commit();
+        const state = current?.state ?? options.state();
         if (!state.editor.query) throw new Error('Query unavailable.');
         const value = await state.editor.query(input);
         if (!same(state)) throw new Error('CONFLICT: Editor changed during query.');
@@ -353,6 +364,7 @@ export function registerLiveTools(
             revision: state.document.revision,
             dirty: state.dirty,
             ...value,
+            ...(current ? { contentStamp: current.value.contentStamp } : {}),
           }),
         );
       },

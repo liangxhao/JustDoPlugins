@@ -4,7 +4,7 @@ import { registerHistoryDocument } from '../../../shared/native-history-document
 import { registerWorkspaceFiles } from './workspace-files';
 
 export default {
-  id: 'univer-app',
+  id: 'univer',
   name: 'Univer',
   register(api: OpenClawPluginApi) {
     registerWorkspaceFiles(api);

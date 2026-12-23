@@ -68,6 +68,7 @@ for (const name of apps.filter(name => !requested || requested === name)) {
     platform: 'node',
     target: 'node24',
     define,
+    loader: { '.svg': 'text' },
     banner: { js: '#!/usr/bin/env node' },
     metafile: true,
   });

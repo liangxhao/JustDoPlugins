@@ -19,7 +19,9 @@ import {
   historyDocumentReferenceSchema,
   historyDocumentRequestSchema,
   historyDocumentSizeSchema,
+  historySnapshotReferenceSchema,
   type HistoryDocumentReference,
+  type HistorySnapshotReference,
 } from './history-document-contract';
 import { resolveNativeAppDataDirectory } from './native-data-directory';
 import { workspaceFileScope } from './native-workspace-files';
@@ -30,6 +32,7 @@ const savedResultTools = {
     'analyze_data', 'import_analysis', 'replace_data', 'configure_analysis', 'configure_workspace',
     'append_data', 'open_document',
   ]),
+  sculta: new Set(['create_model', 'open_document', 'new_document']),
 } satisfies Record<Kind, ReadonlySet<string>>;
 
 type HistoryDocumentIdentity = z.infer<typeof historyDocumentIdentitySchema>;
@@ -98,7 +101,7 @@ function savedDocument(messages: readonly unknown[], kind: Kind, sessionKey: str
 
 function readLibraryDocument(
   directory: string,
-  reference: HistoryDocumentIdentity | HistoryDocumentReference,
+  reference: HistoryDocumentIdentity | HistoryDocumentReference | HistorySnapshotReference,
   input: z.infer<typeof historyDocumentRequestSchema>,
 ) {
   const databasePath = path.join(directory, 'documents.sqlite');
@@ -110,9 +113,15 @@ function readLibraryDocument(
   }
   const db = new DatabaseSync(databasePath, { readOnly: true });
   try {
+    const snapshot = 'historySnapshot' in reference;
+    const table = snapshot ? 'document_history_snapshots' : 'documents';
+    if (snapshot && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table))
+      return unavailable;
+    const revisionFilter = snapshot ? ' AND revision = ?' : '';
+    const revisionBinding = snapshot ? [reference.revision] : [];
     const row = db.prepare(`SELECT id, kind, title, revision, updated_at AS updatedAt,
-      octet_length(data) AS dataBytes FROM documents WHERE id = ? AND kind = ?`)
-      .get(reference.id, reference.kind);
+      octet_length(data) AS dataBytes FROM ${table} WHERE id = ? AND kind = ?${revisionFilter}`)
+      .get(reference.id, reference.kind, ...revisionBinding);
     if (!row) return unavailable;
     const document = libraryDocumentSchema.parse(row);
     if ('revision' in reference) {
@@ -125,7 +134,7 @@ function readLibraryDocument(
     if (input.revision !== document.revision || input.offset >= document.dataBytes)
       throw new Error('Historical App document changed.');
     const length = Math.min(DOCUMENT_CHUNK_BYTES, document.dataBytes - input.offset);
-    const chunk = db.prepare(`SELECT substr(CAST(data AS BLOB), ?, ?) AS bytes FROM documents
+    const chunk = db.prepare(`SELECT substr(CAST(data AS BLOB), ?, ?) AS bytes FROM ${table}
       WHERE id = ? AND kind = ? AND revision = ? AND title = ? AND updated_at = ? AND octet_length(data) = ?`)
       .get(input.offset + 1, length, document.id, document.kind, document.revision,
         document.title, document.updatedAt, document.dataBytes);
@@ -198,10 +207,12 @@ export function registerHistoryDocument(api: OpenClawPluginApi, kind: Kind) {
       };
       const entries = await readVisibleSessionTranscriptMessageEntries(scope);
       await assertWorkspace();
-      const referenceSchema = input.mode === 'original' ? historyDocumentReferenceSchema : historyDocumentIdentitySchema;
-      const reference = referenceSchema.parse(
-        savedDocument(entries.map((entry: { message: unknown }) => entry.message), kind, scope.sessionKey, viewId),
-      );
+      const receipt = savedDocument(entries.map((entry: { message: unknown }) => entry.message), kind, scope.sessionKey, viewId);
+      const snapshot = kind === 'sculta' && receipt && Object.hasOwn(receipt, 'historySnapshot');
+      if (snapshot && input.mode !== 'original') throw new Error('Historical App view is pinned to its original revision.');
+      const referenceSchema = snapshot ? historySnapshotReferenceSchema : input.mode === 'original'
+        ? historyDocumentReferenceSchema : historyDocumentIdentitySchema;
+      const reference = referenceSchema.parse(receipt);
       const loaded = await loadAgentHarnessMcpConfig({ workspaceDir, cfg: config, toolOverrides: initial.toolOverrides });
       assertCurrent();
       const dataDirectory = resolveNativeAppDataDirectory(api, kind, loaded);

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { cp, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { assertFreshAppBuild, discoverApps } from './apps.mjs';
 import { discoverDesktopCompanions, stageDesktopCompanion } from './desktop-companions.mjs';
@@ -24,6 +24,12 @@ for (const name of await discoverApps()) {
   assert.equal(dirname(target), extensions);
   await rm(target, { recursive: true, force: true });
   await mkdir(target);
+  const buildHook = join(source, 'build.mjs');
+  const hooks = await import(pathToFileURL(buildHook).href).catch(error => {
+    if (error.code === 'ERR_MODULE_NOT_FOUND' && error.url === pathToFileURL(buildHook).href) return undefined;
+    throw error;
+  });
+  const distributionSources = await hooks?.stageDistributionSources?.(root, target, manifest) ?? [];
   await cp(join(source, 'dist'), join(target, 'dist'), { recursive: true });
   await copyFile(
     join(root, 'docs', 'plugins', 'extensions', name, 'README.md'),
@@ -78,6 +84,7 @@ for (const name of await discoverApps()) {
     'dist/server.cjs',
     'dist/integrity.json',
     'dist/THIRD_PARTY_NOTICES.json',
+    ...distributionSources,
     ...Object.keys(integrity.assets).map(file => `dist/${file}`),
     ...(manifest.openclaw?.extensions ?? []).map(file => file.replace(/^\.\//, '')),
   ])

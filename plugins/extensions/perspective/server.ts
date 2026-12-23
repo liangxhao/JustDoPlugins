@@ -7,6 +7,7 @@ import {
   titleSchema,
   validateData,
 } from '../../../shared/contracts';
+import { appIcons, frameSvgIcon } from '../../../shared/icons';
 import { documentDataSchema, startServer } from '../../../shared/server';
 import {
   analysisConfigSchema,
@@ -17,6 +18,7 @@ import {
 } from '../../../shared/analysis';
 import { createAnalysisValidator } from './validator';
 import { analysisInputSchema } from './data-input';
+import treemapIcon from './icons/treemap.svg';
 import {
   analysisWorkspaceSchema,
   analysisWorkspacePatchSchema,
@@ -226,6 +228,7 @@ startServer(
     },
   ],
   {
+    icons: appIcons(frameSvgIcon(treemapIcon, '#eaf9f5'), frameSvgIcon(treemapIcon, '#bfe9df')),
     instructions: [
       'Start from the user’s records with analyze_data or from supplied file contents with import_analysis.',
       'Use query_analysis to verify calculated results from a saved panel.',

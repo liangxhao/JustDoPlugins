@@ -4,7 +4,7 @@
 
 ## 安装与打开
 
-从宿主的扩展入口导入 Univer 的完整交付目录或对应 `.tgz`，然后启用 `univer-app`。仓库生成的导入目录为 `dist/plugins/extensions/univer/`，压缩包位于 `dist/archives/extensions/`。
+从宿主的扩展入口导入 Univer 的完整交付目录或对应 `.tgz`，然后启用 `univer`。仓库生成的导入目录为 `dist/plugins/extensions/univer/`，压缩包位于 `dist/archives/extensions/`。
 OpenClaw 管理 MCP 服务 `univer`。可以从应用入口打开文档库，也可以通过模型创建并打开工作簿。停用和普通卸载保留已保存的工作簿。若宿主提供卸载时清理数据的选项，选中后会删除文档库和备份。
 
 ## 基本使用
@@ -214,7 +214,8 @@ CSV/TSV 源文件的普通保存仅写入单元格值。添加公式、格式、
 
 清单通过 `env.PLUGIN_DATA: "${PLUGIN_DATA}"` 声明持久目录需求。宿主插件数据 SDK 准备目录，并通过公开配置把同一绝对路径提供给 MCP 子进程的 `PLUGIN_DATA` 和原生扩展的 `config.dataDirectory`。原生源文件操作从公开实时接口 `api.runtime.config.current()` 的自身 `api.id` 配置读取，核对当前有效 MCP 启动定义与最终目录一致，缺失或不一致时拒绝。目录和配置可在线准备，无需为此停止或重启 Gateway，也无需运行时补丁；MCP 连接使用已展开配置，停用或卸载时宿主撤回它生成的 MCP 配置。普通文档保存在该目录的 `documents.sqlite`。
 
-采用 `plugin-data` 布局的宿主把文档库和 `backups/` 放在状态目录的 `plugin-data/univer-app/` 下。服务以宿主注入的 `PLUGIN_DATA` 为准。独立调试且没有 `PLUGIN_DATA` 时，可用 `MCP_APP_DATA_DIR` 指定绝对路径。两项都缺少时拒绝启动。旧目录中的数据不会自动迁移。
+采用 `plugin-data` 布局的宿主把文档库和 `backups/` 放在状态目录的 `plugin-data/univer/` 下。服务以宿主注入的 `PLUGIN_DATA` 为准。独立调试且没有 `PLUGIN_DATA` 时，可用 `MCP_APP_DATA_DIR` 指定绝对路径。两项都缺少时拒绝启动。
+
 文档库是跨会话的本地集合，不保存聊天、模型凭据或原生执行状态。
 不同窗口的修改需重新读取后显示；重启服务后可继续打开已经保存的文档。
 重复的同版本工具结果保持当前实例，新的内容加载失败会保留原编辑器。编辑器已关闭时，文档库可重新打开最近保存的版本。未保存草稿和撤销栈随编辑实例结束。
@@ -236,3 +237,5 @@ CSV/TSV 源文件的普通保存仅写入单元格值。添加公式、格式、
 ## 许可
 
 Apache-2.0。完整依赖许可随 `dist/licenses/` 与 `dist/THIRD_PARTY_NOTICES.json` 分发。
+
+扩展图标使用 DreamNum 官方图标包中的 [Univer 矢量标识](https://github.com/dream-num/univer-icons/blob/e781e0fa889716eb98ab786731a549f37b2ae05a/packages/svg/single/univer-cli-icon.svg)。标识以原始路径和颜色置于扩展底板上。`@univerjs/icons-svg` 的 MIT 许可证和 DreamNum 版权声明随包交付。

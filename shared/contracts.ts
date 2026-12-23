@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { normalizeAnalysisRows, validateAnalysisConfig } from './analysis';
+import { modelDataSchema } from '../plugins/extensions/sculta/model';
 import {
   activeAnalysisConfig,
   normalizeAnalysisWorkspace,
@@ -28,7 +29,8 @@ export const revisionSchema = z.number().int().positive();
 export const rowsSchema = z.array(z.record(z.string().min(1).max(120), scalar)).max(MAX_ROWS);
 export const matrixSchema = z.array(z.array(scalar).max(MAX_COLUMNS)).max(MAX_ROWS);
 export type Scalar = z.infer<typeof scalar>;
-export type Kind = 'univer' | 'perspective';
+export const appKinds = ['univer', 'perspective', 'sculta'] as const;
+export type Kind = (typeof appKinds)[number];
 export interface AppDocument {
   id: string;
   kind: Kind;
@@ -40,6 +42,7 @@ export interface AppDocument {
 }
 
 export function validateData(kind: Kind, data: unknown): Record<string, unknown> {
+  if (kind === 'sculta') return modelDataSchema.parse(data);
   const record = z.record(z.string(), z.unknown()).parse(data);
   const maxBytes = kind === 'univer' ? MAX_SPREADSHEET_BYTES : MAX_DOCUMENT_BYTES;
   if (new TextEncoder().encode(JSON.stringify(record)).byteLength > maxBytes)

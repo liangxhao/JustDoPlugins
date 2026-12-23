@@ -1,6 +1,6 @@
 {
-  "name": "@local-mcp/perspective-app",
-  "version": "0.1.3",
+  "name": "@local-mcp/perspective",
+  "version": "0.2.1",
   "mcpApp": {
     "contractVersion": 1
   },
@@ -22,7 +22,7 @@
     ]
   },
   "bin": {
-    "perspective-mcp-app": "dist/server.cjs"
+    "local-mcp-perspective": "dist/server.cjs"
   },
   "scripts": {
     "start": "node dist/server.cjs"

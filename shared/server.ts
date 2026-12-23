@@ -7,6 +7,7 @@ import {
   ListResourcesRequestSchema,
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
+  type Icon,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
@@ -14,7 +15,6 @@ import { createAppUiResource } from './assets';
 import { type AppDocument, DOCUMENT_CHUNK_BYTES, idSchema, type Kind, MAX_DOCUMENT_BYTES, revisionSchema, titleSchema } from './contracts';
 import { DocumentUploads } from './document-uploads';
 import { DOCUMENT_SAVE_CONFLICT, DocumentStore } from './store';
-import { appIcons } from './icons';
 import { prepareAppDataDirectory } from './data-directory';
 
 declare const __APP_VERSION__: string;
@@ -26,6 +26,9 @@ interface ToolDefinition {
   description: string;
   schema: z.ZodObject;
   appOnly?: boolean;
+  structuredOnly?: boolean;
+  destructive?: boolean;
+  idempotent?: boolean;
 }
 
 interface ToolContext {
@@ -91,7 +94,8 @@ export async function startServer(
   label: string,
   initialData: (() => Record<string, unknown>) | undefined,
   domainTools: DomainTool[],
-  options?: {
+  options: {
+    icons: Icon[];
     instructions?: string;
     validateDocument?: (data: Record<string, unknown>, signal?: AbortSignal) => Promise<void>;
     close?: () => void;
@@ -108,14 +112,15 @@ export async function startServer(
   const store = new DocumentStore(
     join(dataDir, 'documents.sqlite'),
     kind,
-    options?.validateDocument,
+    options.validateDocument,
   );
-  const icons = appIcons(kind);
+  const { icons } = options;
   const metadata = (manual = false) => ({
     ui: { resourceUri: uri, ...(manual ? { visibility: ['app'] } : {}) },
     ...(manual ? { 'openai/ui': { entrypoints: [{ type: 'global' }] } } : {}),
   });
   const uploads = new DocumentUploads();
+  const captureHistory = kind === 'sculta';
   const consumeDocumentData = (data: unknown) => uploads.consume(data);
   const byteOffset = z.number().int().nonnegative().lt(MAX_DOCUMENT_BYTES);
   const tools: DomainTool[] = [
@@ -152,7 +157,8 @@ export async function startServer(
       description: `Create and open a blank ${label} document in the library.`,
       schema: z.object({ title: titleSchema.default(label) }),
       view: true,
-      run: (input, _store, { signal }) => store.create(String(input.title), initialData(), signal),
+      includeViewDocument: captureHistory,
+      run: (input, _store, { signal }) => store.create(String(input.title), initialData(), signal, captureHistory),
     } satisfies DomainTool] : []),
     {
       name: 'import_document',
@@ -179,8 +185,10 @@ export async function startServer(
       description: `Open a saved ${label} document using its library ID. Get the ID from list_documents or a creation result.`,
       schema: z.object({ id: idSchema }),
       view: true,
-      readOnly: true,
-      run: input => store.readForApp(String(input.id), 0),
+      readOnly: !captureHistory,
+      destructive: false,
+      ...(captureHistory ? { idempotent: true } : {}),
+      run: input => captureHistory ? store.openHistory(String(input.id)) : store.readForApp(String(input.id), 0),
     },
     {
       name: 'read_document',
@@ -210,11 +218,11 @@ export async function startServer(
     ...domainTools,
   ];
   const server = new Server(
-    { name: `${kind}-app`, title: label, version: __APP_VERSION__, icons },
+    { name: kind, title: label, version: __APP_VERSION__, icons },
     {
       capabilities: { tools: {}, resources: {} },
       instructions: [
-        options?.instructions ?? [
+        options.instructions ?? [
           `Use ${label} to create a document from the user's data or open an existing one by library ID.`,
           'Read the latest revision before writing to a saved document. Use the approved file-save action to write back to a source file.',
           'If a change or save has an uncertain result, read the current state before making another change.',
@@ -236,7 +244,8 @@ export async function startServer(
       ),
       annotations: {
         readOnlyHint: Boolean(tool.readOnly),
-        destructiveHint: !tool.readOnly,
+        destructiveHint: tool.destructive ?? !tool.readOnly,
+        ...(tool.idempotent !== undefined ? { idempotentHint: tool.idempotent } : {}),
         openWorldHint: false,
       },
       ...(tool.view
@@ -273,7 +282,7 @@ export async function startServer(
       if (tool.view && result && typeof result === 'object' && 'data' in result && 'id' in result) {
         return documentResult(result as AppDocument, tool.includeViewDocument);
       }
-      if (tool.name === 'read_document_chunk')
+      if (tool.name === 'read_document_chunk' || (tool.appOnly && tool.structuredOnly))
         return { content: [], structuredContent: result as Record<string, unknown> };
       const text = JSON.stringify(result);
       if ((tool.name === 'save_document' || tool.name === 'import_document') &&
@@ -309,7 +318,7 @@ export async function startServer(
     closed = true;
     void assets.close();
     uploads.close();
-    options?.close?.();
+    options.close?.();
     store.close();
     void server.close();
   };

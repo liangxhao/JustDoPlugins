@@ -23,7 +23,8 @@ openclaw-plugins/
 ├── plugins/                 # 按独立安装与交付类型分类
 │   ├── extensions/          # OpenClaw 原生扩展
 │   │   ├── univer/          # 表格编辑、文件预览与写回
-│   │   └── perspective/     # 数据透视与图表
+│   │   ├── perspective/     # 数据透视与图表
+│   │   └── sculta/          # 脚本建模和三维预览
 │   ├── skills/              # 独立技能，当前暂无实现
 │   ├── mcp-servers/         # 独立 MCP 服务，当前暂无实现
 │   └── hooks/               # 独立事件钩子，当前暂无实现

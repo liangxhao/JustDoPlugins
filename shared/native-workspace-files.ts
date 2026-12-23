@@ -21,7 +21,12 @@ export interface WorkspaceFileScope {
   agentId: string;
 }
 
-class WorkspaceFileTooLarge extends Error {}
+class WorkspaceFileTooLarge extends Error {
+  constructor(readonly maxBytes: number) {
+    const limit = maxBytes < 1024 * 1024 ? `${maxBytes / 1024} KiB` : `${maxBytes / (1024 * 1024)} MiB`;
+    super(`File exceeds ${limit}.`);
+  }
+}
 
 function workspaceFacts(entry: WorkspaceFileEntry) {
   return {
@@ -70,7 +75,7 @@ export function registerWorkspaceFileMethod(
       if (error instanceof WorkspaceFileTooLarge) {
         request.respond(false, undefined, {
           code: 'INVALID_REQUEST', message: error.message,
-          details: { type: 'mcp_app_file_too_large', maxBytes: MAX_FILE_BYTES },
+          details: { type: 'mcp_app_file_too_large', maxBytes: error.maxBytes },
         });
         return;
       }
@@ -185,6 +190,7 @@ export async function accessWorkspaceFile(
 
 export async function openWorkspaceFile(
   api: OpenClawPluginApi, request: Request, kind: AppDataKind, extensions: readonly string[],
+  maxBytes = MAX_FILE_BYTES,
 ) {
   const { params } = request;
   const scope = workspaceFileScope(params);
@@ -203,8 +209,7 @@ export async function openWorkspaceFile(
   const size = opened.stat.size;
   await opened.handle.close();
   await ctx.assertWorkspace();
-  if (size > MAX_FILE_BYTES)
-    throw new WorkspaceFileTooLarge(`File exceeds ${MAX_FILE_BYTES / 1024 / 1024} MiB.`);
+  if (size > maxBytes) throw new WorkspaceFileTooLarge(maxBytes);
   if (kind === 'univer' && size === 0) throw new Error('The spreadsheet file is empty.');
   const token = randomBytes(32).toString('hex');
   const launch = await ctx.dispatch('mcp.app.launch', {
@@ -222,7 +227,7 @@ export async function openWorkspaceFile(
     viewId: launch.viewId,
     openedFile: {
       version: 1,
-      maxBytes: MAX_FILE_BYTES,
+      maxBytes,
       lifecycleRevision: ctx.initial.lifecycleRevision ?? null,
       workspace: workspaceFacts(ctx.initial),
     },

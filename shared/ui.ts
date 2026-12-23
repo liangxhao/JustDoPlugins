@@ -13,9 +13,11 @@ import {
   historyDocumentDescriptionSchema,
   historyDocumentIdentitySchema,
   historyDocumentSizeSchema,
+  historySnapshotReferenceSchema,
   type HistoryDocumentReference,
+  type HistorySnapshotReference,
 } from './history-document-contract';
-import { registerLiveTools, contextText, type LiveEditor, type LiveSaveMode, type LiveSaveResult } from './live-app';
+import { registerLiveTools, contextText, liveEditorPrefixes, type LiveEditor, type LiveSaveMode, type LiveSaveResult } from './live-app';
 import { acceptsSnapshotPreparation, createLiveEditorProfile, LIVE_EDITOR_CAPABILITY } from './live-editor-contract';
 import {
   base64FromBytes,
@@ -47,15 +49,22 @@ export interface Editor extends LiveEditor {
 type Language = 'zh' | 'en';
 type SourceFile = NonNullable<AppDocument['sourceFile']>;
 type PreviewOrigin = { source?: SourceFile; saved?: boolean };
-type RenderedFilePreview = { stage: HTMLElement; localize(language: Language): void };
+type RenderedFilePreview = { stage: HTMLElement; localize(language: Language): void; dispose?(): void };
 export interface TextFilePreview {
   text: string;
   appearance: 'source' | 'empty' | 'warning' | 'partial';
   labels: Record<Language, { title: string; description: string }>;
 }
+export interface InteractiveFilePreview {
+  render(stage: HTMLElement, signal: AbortSignal): Promise<{
+    localize(language: Language): void;
+    dispose(): void;
+  }>;
+}
+type FilePreview = TextFilePreview | InteractiveFilePreview;
 export type ImportedFile =
   | { data: Record<string, unknown>; original?: TextFilePreview; fallback?: TextFilePreview }
-  | { preview: TextFilePreview };
+  | { preview: FilePreview };
 
 class ToolResultError extends Error {}
 
@@ -104,6 +113,7 @@ const strings = {
     historyHostUnavailable: '当前宿主无法从历史卡片读取保存版本。可以在文档库按标题查找。',
     historyLoading: '正在读取保存的结果…',
     historyNotFound: '找不到已保存的数据。',
+    historySnapshotNotFound: '找不到这张卡片当时保存的版本。',
     historyReadFailed: '暂时无法读取保存的结果。',
     historyShowingLatest: '正在查看当前保存版本。',
     conflict: '文件已被其他程序修改，请重新读取后再保存',
@@ -120,6 +130,8 @@ const strings = {
     welcomeSpreadsheet: '导入 XLSX、CSV、TSV 或完整工作簿 JSON。',
     analysisTitle: '开始分析',
     welcomeAnalysis: '导入表格数据，创建可以筛选和联动的图表。',
+    welcomeModel: '新建脚本模型，或打开 Sculta-Pipe 脚本和网格文件。',
+    importModel: '打开文件',
     agentHelp: '也可以让 Agent 用你的数据创建内容，再一起修改当前文档。',
     recentDocuments: '已保存的文档',
     searchDocuments: '搜索文档',
@@ -168,6 +180,7 @@ const strings = {
     historyHostUnavailable: 'This host cannot read the saved version from history. You can search for the title in the library.',
     historyLoading: 'Reading the saved result…',
     historyNotFound: 'The saved data could not be found.',
+    historySnapshotNotFound: 'The original saved version for this card could not be found.',
     historyReadFailed: 'Could not read the saved result.',
     historyShowingLatest: 'Viewing the current saved version.',
     conflict: 'The file changed outside this app. Reload before saving.',
@@ -184,6 +197,8 @@ const strings = {
     welcomeSpreadsheet: 'Import XLSX, CSV, TSV or full workbook JSON.',
     analysisTitle: 'Start an analysis',
     welcomeAnalysis: 'Import tabular data to build charts you can filter and link.',
+    welcomeModel: 'Start a scripted model or open a Sculta-Pipe script or mesh file.',
+    importModel: 'Open file',
     agentHelp: 'You can also ask your agent to create content from your data and refine the current document with you.',
     recentDocuments: 'Saved documents',
     searchDocuments: 'Search documents',
@@ -243,6 +258,7 @@ export function mountApp(
     inspectSchema?: z.ZodObject;
     exportFormats?: { value: string; zh: string; en: string }[];
     accept?: string;
+    maxFileBytes?: number | ((name: string) => number);
     spreadsheet?: boolean;
   },
 ) {
@@ -271,13 +287,14 @@ export function mountApp(
   let libraryHasMore = false;
   let libraryOffset = 0;
   let libraryLoaded = false;
-  type HistoryCardReference = Pick<HistoryDocumentReference, 'id' | 'kind'> & Partial<HistoryDocumentReference>;
+  type HistoryCardReference = HistorySnapshotReference |
+    (Pick<HistoryDocumentReference, 'id' | 'kind'> & Partial<HistoryDocumentReference>);
   let historyDisplay: {
     message: keyof typeof strings.zh;
     retry?: HistoryCardReference;
   } | undefined;
   const events = new AbortController();
-  const profile = createLiveEditorProfile(options.kind === 'univer' ? 'spreadsheet' : 'analysis', {
+  const profile = createLiveEditorProfile(liveEditorPrefixes[options.kind], {
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: true,
   });
   const app = createApp({ name: label, version: __APP_VERSION__ }, {
@@ -290,6 +307,10 @@ export function mountApp(
   );
   const t = (key: keyof typeof strings.zh) => strings[locale][key];
   const analysisLibrary = options.kind === 'perspective';
+  const modelLibrary = options.kind === 'sculta';
+  const importLabel = () => t(options.spreadsheet ? 'importSpreadsheet' : modelLibrary ? 'importModel' : 'import');
+  const fileByteLimit = (name: string) => typeof options.maxFileBytes === 'function'
+    ? options.maxFileBytes(name) : options.maxFileBytes ?? MAX_FILE_BYTES;
   const allowEmptyDocument = options.allowEmptyDocument !== false;
   document.documentElement.dataset.appKind = options.kind;
   document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button>${allowEmptyDocument ? '<button data-action="new"></button>' : ''}<button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button data-action="sourceView" hidden></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><p class="file-open-error" role="alert" tabindex="0" hidden><strong></strong><span></span></p><div class="history-result" hidden><p role="status"></p><button type="button" hidden></button></div><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
@@ -375,8 +396,8 @@ export function mountApp(
       const caption = action === 'export' && exportFormat
         ? `${locale === 'zh' ? '导出' : 'Export'} ${exportFormat.value === 'analysis' ? (locale === 'zh' ? '完整分析文档' : 'analysis document') : exportFormat.value.toUpperCase()}`
         :
-        action === 'import' && options.spreadsheet
-          ? t('importSpreadsheet')
+        action === 'import'
+          ? importLabel()
           : action === 'export' && options.spreadsheet
             ? t('exportSpreadsheet')
             : t(action);
@@ -434,8 +455,8 @@ export function mountApp(
       fileError.hidden = false;
     }
   }
-  function fileSizeError() {
-    const size = `${MAX_FILE_BYTES / 1024 / 1024} MiB`;
+  function fileSizeError(limit = MAX_FILE_BYTES) {
+    const size = limit < 1024 * 1024 ? `${limit / 1024} KiB` : `${limit / (1024 * 1024)} MiB`;
     return new Error(locale === 'zh' ? `文件超过此入口的 ${size} 上限。` : `This file exceeds the ${size} limit for this entry point.`);
   }
   function changed() {
@@ -610,6 +631,8 @@ export function mountApp(
   }
   async function restoreHistory(reference: HistoryCardReference) {
     if (!readOnlyView() || disposed) return;
+    const snapshot = 'historySnapshot' in reference;
+    const mode = snapshot ? 'original' : 'latest';
     if (!current && typeof reference.title === 'string') title.value = reference.title;
     const capability = app.getHostCapabilities()?.experimental?.[HISTORY_DOCUMENT_METHOD];
     if (!capability || !('version' in capability) || capability.version !== 1) {
@@ -625,7 +648,7 @@ export function mountApp(
     const describe = async () => {
       assertReadOnly();
       const description = await app.request(
-        { method: HISTORY_DOCUMENT_METHOD, params: { mode: 'latest' } },
+        { method: HISTORY_DOCUMENT_METHOD, params: { mode } },
         historyDocumentDescriptionSchema,
         { signal },
       );
@@ -633,7 +656,9 @@ export function mountApp(
       if (description.status === 'unavailable') return;
       if (description.status !== 'available') throw new Error('Invalid saved document description.');
       const { document } = description;
-      if (document.id !== reference.id || document.kind !== reference.kind)
+      if (document.id !== reference.id || document.kind !== reference.kind ||
+          (snapshot && (document.revision !== reference.revision || document.updatedAt !== reference.updatedAt ||
+            document.title !== reference.title)))
         throw new Error('The saved document does not match this history card.');
       return document;
     };
@@ -642,7 +667,7 @@ export function mountApp(
         const data = await readDocumentChunks(dataBytes, async offset => {
           assertReadOnly();
           return app.request(
-            { method: HISTORY_DOCUMENT_METHOD, params: { mode: 'latest', revision: metadata.revision, offset } },
+            { method: HISTORY_DOCUMENT_METHOD, params: { mode, revision: metadata.revision, offset } },
             historyDocumentChunkSchema,
             { signal },
           );
@@ -651,13 +676,15 @@ export function mountApp(
       });
       assertReadOnly();
       if (!document) {
-        showHistory({ message: 'historyNotFound' });
+        showHistory({ message: snapshot ? 'historySnapshotNotFound' : 'historyNotFound' });
         return;
       }
       await load(document);
       const original = document.revision === reference.revision && document.updatedAt === reference.updatedAt;
-      if (!disposed && readOnlyView())
-        showHistory(original ? undefined : { message: 'historyShowingLatest' });
+      if (!disposed && readOnlyView()) {
+        const showingLatest = !snapshot && (reference.kind === 'sculta' || !original);
+        showHistory(showingLatest ? { message: 'historyShowingLatest' } : undefined);
+      }
     } catch {
       if (!disposed && readOnlyView())
         showHistory({ message: 'historyReadFailed', retry: reference });
@@ -775,12 +802,12 @@ export function mountApp(
     }
     // Keep the already mounted stage in place. Re-inserting it would fire
     // disconnectedCallback and destroy custom-element chart renderers.
+    clearFilePreview();
     for (const child of Array.from(container.children)) {
       if (child !== stage) child.remove();
     }
     stage.style.visibility = '';
     library.hidden = true;
-    filePreview = undefined;
     editorSource = original && !readOnlyView() ? { stage, preview: original } : undefined;
     current = value;
     live.clear();
@@ -832,10 +859,15 @@ export function mountApp(
     rendered.localize(locale);
     return rendered;
   }
+  function clearFilePreview() {
+    const previous = filePreview;
+    filePreview = undefined;
+    previous?.dispose?.();
+    previous?.stage.remove();
+  }
   function closeSourceView() {
     if (!filePreview || !editorSource) return;
-    filePreview.stage.remove();
-    filePreview = undefined;
+    clearFilePreview();
     editorSource.stage.hidden = false;
     contextSequence++;
   }
@@ -857,18 +889,34 @@ export function mountApp(
     notice(filePreview ? t('readOnly') : t(dirty ? 'dirty' : current.sourceFile && !current.sourceFile.writable ? 'readOnly' : 'saved'));
     void shareContext();
   }
-  async function showFilePreview(name: string, preview: TextFilePreview, origin: PreviewOrigin = {}) {
+  async function showFilePreview(name: string, preview: FilePreview, origin: PreviewOrigin = {}) {
+    const before = generation;
+    let rendered: RenderedFilePreview;
+    if ('render' in preview) {
+      const stage = document.createElement('section');
+      stage.className = 'editor-stage';
+      stage.dataset.filePreview = '';
+      rendered = { stage, ...await preview.render(stage, events.signal) };
+    } else rendered = renderFilePreview(preview);
+    if (disposed || before !== generation || readOnlyView()) {
+      rendered.dispose?.();
+      return;
+    }
     const previous = editor;
     const own = ++generation;
     editor = undefined;
     current = undefined;
-    filePreview = undefined;
+    clearFilePreview();
     editorSource = undefined;
     live.clear();
     clearTimeout(contextTimer);
     await previous?.dispose().catch(() => undefined);
-    if (disposed || own !== generation) return;
-    filePreview = { ...origin, ...renderFilePreview(preview) };
+    if (disposed || own !== generation || readOnlyView()) {
+      rendered.dispose?.();
+      return;
+    }
+    rendered.localize(locale);
+    filePreview = { ...origin, ...rendered };
     container.replaceChildren(filePreview.stage);
     container.hidden = false;
     library.hidden = true;
@@ -894,17 +942,18 @@ export function mountApp(
     } };
   }
   async function readPreviewResource(target: SourceFile) {
+    const maxFileBytes = fileByteLimit(target.name);
     const resource = await app.readServerResource({
       uri: target.resourceUri,
       _meta: { 'openai/resource': { representation: 'blob' } },
-    }).catch(error => {
+    }, { signal: events.signal }).catch(error => {
       throw new Error([t('fileReadFailed'), errorDetail(error)].filter(Boolean).join(' · '));
     });
     const content = resource.contents.find(item => item.uri === target.resourceUri);
     if (!content) throw new Error(t('fileResourceMissing'));
     let bytes: Uint8Array<ArrayBuffer>;
     if ('blob' in content && typeof content.blob === 'string' &&
-        content.blob.length <= Math.ceil(MAX_FILE_BYTES / 3) * 4) {
+        content.blob.length <= Math.ceil(maxFileBytes / 3) * 4) {
       let binary: string;
       try { binary = atob(content.blob); }
       catch { throw new Error(t('fileEncodingInvalid')); }
@@ -913,9 +962,9 @@ export function mountApp(
     } else if ('text' in content && typeof content.text === 'string') {
       bytes = new TextEncoder().encode(content.text);
     } else if ('blob' in content && typeof content.blob === 'string') {
-      throw fileSizeError();
+      throw fileSizeError(maxFileBytes);
     } else throw new Error(t('fileContentInvalid'));
-    if (bytes.byteLength > MAX_FILE_BYTES) throw fileSizeError();
+    if (bytes.byteLength > maxFileBytes) throw fileSizeError(maxFileBytes);
     const meta = content._meta?.['openai/resource'] as { writable?: boolean; etag?: string } | undefined;
     return { bytes, meta };
   }
@@ -925,6 +974,7 @@ export function mountApp(
     if (!extensions.some(extension => target.name.toLowerCase().endsWith(extension)))
       throw new Error(`${t('supportedFormats')} ${extensions.join(' / ')}`);
     const dedicated = target.resourceUri.startsWith(FILE_RESOURCE_PREFIX);
+    const maxFileBytes = fileByteLimit(target.name);
     const sourceFile: SourceFile = { name: target.name, resourceUri: target.resourceUri, writable: false };
     let bytes: Uint8Array<ArrayBuffer>;
     if (dedicated) {
@@ -932,8 +982,9 @@ export function mountApp(
       if (!file) throw new Error(t('missingReader'));
       if (file.name !== target.name || !FILE_TOKEN_PATTERN.test(target.resourceUri.slice(FILE_RESOURCE_PREFIX.length)))
         throw new Error(t('fileReferenceInvalid'));
+      if (file.byteLength > maxFileBytes) throw fileSizeError(maxFileBytes);
       bytes = await readOpenedFile(app, file, events.signal, {
-        reopen: t('reopenFile'), invalid: t('fileContentInvalid'), tooLarge: fileSizeError,
+        reopen: t('reopenFile'), invalid: t('fileContentInvalid'), tooLarge: () => fileSizeError(maxFileBytes),
       });
       if (options.spreadsheet) {
         // The binary grant permits reading only. Check write access on the view's own URI.
@@ -994,15 +1045,24 @@ export function mountApp(
     const heading = document.createElement('h1');
     heading.textContent = analysisLibrary ? t('analysisTitle') : `${label} · ${t('welcome')}`;
     const description = document.createElement('p');
-    description.textContent = t(options.spreadsheet ? 'welcomeSpreadsheet' : 'welcomeAnalysis');
+    description.textContent = t(options.spreadsheet ? 'welcomeSpreadsheet' : modelLibrary ? 'welcomeModel' : 'welcomeAnalysis');
     const actions = document.createElement('div');
     actions.className = 'library-actions';
     const importButton = document.createElement('button');
     importButton.dataset.libraryAction = 'import';
     if (analysisLibrary) importButton.innerHTML = iconMarkup('import');
-    importButton.append(t(options.spreadsheet ? 'importSpreadsheet' : 'import'));
+    importButton.append(importLabel());
     importButton.addEventListener('click', () => dispatchAction('import'));
     actions.append(importButton);
+    if (modelLibrary && allowEmptyDocument) {
+      const newButton = document.createElement('button');
+      newButton.dataset.libraryAction = 'new';
+      newButton.textContent = t('new');
+      newButton.addEventListener('click', () => void run(async () => {
+        await load(await call('new_document', { title: t('title') }));
+      }));
+      actions.prepend(newButton);
+    }
     const formats = document.createElement('small');
     formats.textContent = `${t('supportedFormats')}: ${(options.accept ?? '.csv,.tsv,.json').split(',').map(value => value.replace(/^\./, '').toUpperCase()).join(' · ')}`;
     welcome.append(heading, description);
@@ -1043,7 +1103,8 @@ export function mountApp(
           button.innerHTML = `<span class="analysis-document-icon">${iconMarkup('analysis')}</span><span class="analysis-document-open">${iconMarkup('open')}</span>`;
           button.insertBefore(summary, button.lastElementChild);
         } else button.append(name, time);
-        button.addEventListener('click', () => void run(async () => load(await call('open_document', { id: item.id }))));
+        const openTool = options.kind === 'sculta' ? 'read_document' : 'open_document';
+        button.addEventListener('click', () => void run(async () => load(await call(openTool, { id: item.id }))));
         grid.append(button);
       }
       if (!matches.length) {
@@ -1094,6 +1155,7 @@ export function mountApp(
     live.clear();
     await previous?.dispose().catch(() => undefined);
     if (disposed) return;
+    clearFilePreview();
     container.replaceChildren();
     container.hidden = true;
     library.hidden = false;
@@ -1103,7 +1165,6 @@ export function mountApp(
     libraryLoaded = false;
     title.value = label;
     current = undefined;
-    filePreview = undefined;
     dirty = false;
     sourceBytes = undefined;
     sourceData = undefined;
@@ -1331,7 +1392,11 @@ export function mountApp(
         if (action === 'export' && current && editor) {
           await editor.commitEdit?.();
           const output = await editor.exportFile(exportFormat?.value);
-          let name = title.value.replace(/\.(xlsx|csv|tsv|json|html|png|arrow|ndjson|txt)$/i, '')
+          const exportSuffix = `.${output.extension.toLowerCase()}`;
+          const baseName = title.value.toLowerCase().endsWith(exportSuffix)
+            ? title.value.slice(0, -exportSuffix.length)
+            : title.value.replace(/\.(xlsx|csv|tsv|json|html|png|arrow|ndjson|txt|sculta|glb|stl)$/i, '');
+          let name = baseName
             .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_').trim().replace(/[. ]+$/, '');
           if (!name || /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])(?:\.|$)/i.test(name))
             name = label;
@@ -1363,7 +1428,9 @@ export function mountApp(
     file.value = '';
     if (!selected || readOnlyView()) return;
     void run(() => withFileOpenError(selected.name, async () => {
-      if (options.spreadsheet && selected.size > MAX_FILE_BYTES) throw fileSizeError();
+      const limit = fileByteLimit(selected.name);
+      if ((options.spreadsheet || options.maxFileBytes !== undefined) && selected.size > limit)
+        throw fileSizeError(limit);
       const imported = await options.importFile(selected, events.signal);
       if ('data' in imported) validateData(options.kind, imported.data);
       if (!(await canLeave()) || disposed || readOnlyView()) return;
@@ -1434,6 +1501,10 @@ export function mountApp(
               else if (value.id && value.data !== undefined) {
                 await load(value);
                 showHistory(undefined);
+              } else if (options.kind === 'sculta' && Object.hasOwn(value, 'historySnapshot')) {
+                const snapshot = historySnapshotReferenceSchema.safeParse(value);
+                if (snapshot.success) await restoreHistory(snapshot.data);
+                else showHistory({ message: 'historyNoResult' });
               } else {
                 const identity = historyDocumentIdentitySchema.safeParse(value);
                 if (identity.success && identity.data.kind === options.kind) {
@@ -1478,6 +1549,7 @@ export function mountApp(
     const nextLocale = ctx?.locale?.startsWith('zh') ? 'zh' : 'en';
     const localeChanged = locale !== nextLocale;
     locale = nextLocale;
+    document.documentElement.lang = locale;
     if (localeChanged && !fileError.hidden) fileErrorHeading.textContent = t('fileOpenFailed');
     const theme = ctx?.theme ?? 'light';
     if (document.documentElement.dataset.theme !== theme)
@@ -1505,8 +1577,7 @@ export function mountApp(
     document
       .querySelectorAll('dialog')
       .forEach(dialog => dialog.dispatchEvent(new Event('cancel', { cancelable: true })));
-    filePreview?.stage.remove();
-    filePreview = undefined;
+    clearFilePreview();
     editorSource = undefined;
     await editor?.dispose();
     return {};

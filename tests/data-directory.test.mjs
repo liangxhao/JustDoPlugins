@@ -9,7 +9,7 @@ const compiled = await build({ entryPoints: ['shared/data-directory.ts'], bundle
   platform: 'node', format: 'esm', write: false });
 const { prepareAppDataDirectory, resolveAppDataDirectory } = await import(
   'data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].text).toString('base64'));
-const appDataKinds = ['univer', 'perspective'];
+const appDataKinds = ['univer', 'perspective', 'sculta'];
 
 test('all extension manifests declare the same managed directory interface', async () => {
   for (const kind of appDataKinds) {

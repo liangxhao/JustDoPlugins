@@ -29,7 +29,7 @@
 
 ```json
 {
-  "id": "sample-app",
+  "id": "sample",
   "name": "Sample",
   "enabledByDefault": false,
   "mcpServers": {
@@ -45,7 +45,7 @@
 
 ```json
 {
-  "name": "@local-mcp/sample-app",
+  "name": "@local-mcp/sample",
   "version": "0.1.0",
   "mcpApp": { "contractVersion": 1 },
   "openclaw": { "extensions": ["./dist/extension.cjs"] }
@@ -354,18 +354,18 @@ const app = new App(
 
 ### 已保存文档的历史读取
 
-超过快照预算时，生成工具返回保存引用。Univer 和 Perspective 由共用实现从 SQLite 直接读取当前保存版。
+超过快照预算时，生成工具返回保存引用。Univer 和 Perspective 由共用实现从 SQLite 读取当前保存版。Sculta 新版回执加入 `historySnapshot: 1`，从同一数据库读取发布回执时保存的固定版本。
 宿主须同时提供只读提示和 `experimental['ui/read-history-document'] = { version: 1 }`，App 才能使用该可选扩展。
 
 | AppBridge `ui/read-history-document` 参数 | 返回 |
 | --- | --- |
-| `{ mode: 'latest' }` | 当前保存版的 `{ status: 'available', document }`，确认数据库文件或对应记录缺失时返回 `{ status: 'unavailable' }` |
-| `{ mode: 'original' }` | 供请求原版本的客户端使用。同一原始版本返回 `{ status: 'available', document }`，已有更新版返回 `{ status: 'changed' }`，确认缺失时返回 `{ status: 'unavailable' }` |
+| `{ mode: 'latest' }` | 当前保存版的 `{ status: 'available', document }`，确认数据库文件或对应记录缺失时返回 `{ status: 'unavailable' }`。带快照标记的 Sculta 回执使用 `original` |
+| `{ mode: 'original' }` | 带快照标记的回执读取固定版本。旧版引用检查保存数据是否仍为原版，如已有更新版返回 `{ status: 'changed' }`。可用版本返回 `{ status: 'available', document }`，确认缺失时返回 `{ status: 'unavailable' }` |
 | `{ mode, offset, revision }` | 对应版本和偏移的 `{ offset, blob }`，版本不一致、离开有效视图或读取失败时拒绝 |
 
 元数据 `document` 包含 `id`、`kind`、`title`、`revision`、`updatedAt` 和 `dataBytes`。App 核对文档身份，
 按 3 MiB 字节偏移读取 Base64 编码的 JSON，每个请求使用元数据返回的版本；单个文档上限为 64 MiB。
-`latest` 只需要认证的文档身份，旧标题和旧版本只用于展示。卡片自动打开当前保存版，版本不同时标记所显示的内容。
+`latest` 只需要认证的文档身份，旧标题和旧版本只用于展示。Sculta 带快照标记的引用使用 `original`，以认证回执的 ID、revision 和原元数据绑定每一段读取。旧版 Sculta 引用使用 `latest` 并标明当前保存版。其他应用的现有引用在版本不同时标记所显示的内容。
 关闭时取消等待读取。分块未能读取时，如重新查询确认同一文档已保存了不同版本，从新版本的起点重读一次。
 全部分块和文档结构校验通过后才挂载编辑器或图表。
 

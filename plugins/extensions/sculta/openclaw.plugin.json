@@ -1,0 +1,24 @@
+{
+  "id": "sculta",
+  "name": "Sculta",
+  "version": "0.5.1",
+  "description": "Create, preview, and export parametric 3D models from Sculta-Pipe scripts.",
+  "enabledByDefault": false,
+  "activation": { "onStartup": true },
+  "contracts": { "gatewayMethodDispatch": ["authenticated-request"] },
+  "categories": ["productivity"],
+  "skills": ["./skills/sculta-modeling"],
+  "mcpServers": {
+    "sculta": { "command": "node", "args": ["./dist/server.cjs"], "env": { "PLUGIN_DATA": "${PLUGIN_DATA}" } }
+  },
+  "configSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "dataDirectory": {
+        "type": "string", "minLength": 1, "maxLength": 4096,
+        "pattern": "^(?:[A-Za-z]:[\\\\/]|/|\\\\\\\\)",
+        "description": "Absolute persistent directory supplied by the host plugin data SDK."
+      }
+    }
+  }
+}

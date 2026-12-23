@@ -1,0 +1,18 @@
+{
+  "name": "@local-mcp/sculta",
+  "version": "0.5.1",
+  "mcpApp": { "contractVersion": 1 },
+  "description": "Create, edit, preview, and export scripted 3D models.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": { "node": ">=24.16.0 <25" },
+  "files": ["dist", "README.md", "openclaw.plugin.json", "skills", "sources"],
+  "openclaw": { "extensions": ["./dist/extension.cjs"] },
+  "bin": { "local-mcp-sculta": "dist/server.cjs" },
+  "scripts": { "start": "node dist/server.cjs" },
+  "devDependencies": {
+    "@types/three": "0.188.0",
+    "sculta-3d": "0.4.7",
+    "three": "0.188.0"
+  }
+}

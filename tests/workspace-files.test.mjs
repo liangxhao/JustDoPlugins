@@ -7,7 +7,8 @@ import { build } from 'esbuild';
 const built = await build({
   stdin: {
     contents: `export { registerWorkspaceFiles } from './plugins/extensions/univer/workspace-files';
-      export { default as perspective } from './plugins/extensions/perspective/extension';`,
+      export { default as perspective } from './plugins/extensions/perspective/extension';
+      export { default as sculta } from './plugins/extensions/sculta/extension';`,
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -42,7 +43,7 @@ const built = await build({
     },
   ],
 });
-const { registerWorkspaceFiles, perspective } = await import(
+const { registerWorkspaceFiles, perspective, sculta } = await import(
   `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text + '\n//# sourceURL=workspace-file-fixture.mjs').toString('base64')}`
 );
 
@@ -53,7 +54,7 @@ function fixture(kind = 'univer') {
     spawnedCwd: resolve('workspace'),
     modelOverride: 'model-a',
   };
-  const pluginId = `${kind}-app`;
+  const pluginId = kind;
   const pluginRoot = resolve('plugins/extensions', kind);
   const pluginConfig = { dataDirectory: resolve('managed-data', pluginId) };
   const server = { command: 'node', args: [join(pluginRoot, 'dist', 'server.cjs')], cwd: pluginRoot, env: { PLUGIN_DATA: pluginConfig.dataDirectory } };
@@ -114,7 +115,7 @@ function fixture(kind = 'univer') {
       throw new Error(`Unexpected method: ${method}`);
     },
   };
-  const register = kind === 'univer' ? registerWorkspaceFiles : perspective.register;
+  const register = { univer: registerWorkspaceFiles, perspective: perspective.register, sculta: sculta.register }[kind];
   register({
     id: pluginId,
     rootDir: pluginRoot,
@@ -185,7 +186,7 @@ function fixture(kind = 'univer') {
           sessionKey: 'agent:main:test',
           sessionId: 'incarnation',
           agentId: 'main',
-          filePath: resolve('workspace', kind === 'univer' ? 'budget.xlsx' : 'records.ndjson'),
+          filePath: resolve('workspace', { univer: 'budget.xlsx', perspective: 'records.ndjson', sculta: 'sample.sculta' }[kind]),
           serverName: kind,
           toolName: 'preview_file',
           entrypointType: 'file',
@@ -200,6 +201,42 @@ function fixture(kind = 'univer') {
     },
   };
 }
+
+test('Sculta grants a bounded read-only script view and rejects oversized and unapproved files', async () => {
+  const f = fixture('sculta');
+  f.content = 'shape = box(40, 30, 12)';
+  const [ok, result] = await f.run();
+  assert.equal(ok, true);
+  assert.equal(result.openedFile.maxBytes, 24 * 1024);
+  assert.equal(f.handlers.has('mcp-app-files.resource.sculta'), false);
+  f.sourceSize = result.openedFile.maxBytes + 1;
+  const [oversized, , error] = await f.run();
+  assert.equal(oversized, false);
+  assert.deepEqual(error.details, { type: 'mcp_app_file_too_large', maxBytes: 24 * 1024 });
+  assert.equal((await f.run({ filePath: resolve('elsewhere', 'sample.sculta') }))[0], false);
+  assert.equal(f.calls.filter(item => item.method === 'mcp.app.launch').length, 1);
+  assert.deepEqual(f.access, { opened: 2, closed: 2, read: 0 });
+});
+
+test('Sculta grants GLB and STL previews with the larger mesh budget and no resource writes', async () => {
+  const f = fixture('sculta');
+  const maxBytes = 3 * 1024 * 1024;
+  f.sourceSize = maxBytes;
+  for (const name of ['model.glb', 'model.STL']) {
+    const [ok, result] = await f.run({ filePath: resolve('workspace', name) });
+    assert.equal(ok, true);
+    assert.equal(result.openedFile.maxBytes, maxBytes);
+  }
+  f.sourceSize = maxBytes + 1;
+  const [oversized, , error] = await f.run({ filePath: resolve('workspace', 'model.glb') });
+  assert.equal(oversized, false);
+  assert.deepEqual(error.details, { type: 'mcp_app_file_too_large', maxBytes });
+  assert.equal((await f.run({ filePath: resolve('elsewhere', 'model.stl') }))[0], false);
+  assert.equal((await f.run({ filePath: resolve('workspace', 'model.obj') }))[0], false);
+  assert.equal(f.calls.filter(item => item.method === 'mcp.app.launch').length, 2);
+  assert.equal(f.calls.some(item => item.method === 'mcp.app.callTool'), false);
+  assert.deepEqual(f.access, { opened: 3, closed: 3, read: 0 });
+});
 
 test('Univer authorizes the opened file and stages only its writeback descriptor', async () => {
   const f = fixture();
@@ -291,7 +328,7 @@ test('file opener refuses stale identity, outside paths, remote workspaces and i
     if (scenario === 'standalone-binding')
       f.config.mcp.servers.univer.env = { MCP_APP_DATA_DIR: f.pluginConfig.dataDirectory };
     if (scenario === 'missing-data') delete f.pluginConfig.dataDirectory;
-    if (scenario === 'disabled') f.config.plugins.entries['univer-app'] = { enabled: false };
+    if (scenario === 'disabled') f.config.plugins.entries.univer = { enabled: false };
     const [ok] = await f.run(params, () => scenario !== 'authority');
     assert.equal(ok, false, scenario);
     assert.ok(!f.calls.some(call => call.method.startsWith('mcp.app.')), scenario);
@@ -417,7 +454,7 @@ test('source save uses native write approval, backs up original bytes and return
   const root = globalThis.fileSdk.root;
   globalThis.fileSdk.root = async directory => {
     const boundary = await root(directory);
-    if (directory === resolve('managed-data/univer-app')) {
+    if (directory === resolve('managed-data/univer')) {
       const write = boundary.write;
       boundary.write = async (...args) => {
         f.entry.inputTokens = 10;
@@ -565,7 +602,7 @@ test('an in-flight source save stops if newer file views displace its grant', as
   };
   globalThis.fileSdk.root = async directory => {
     const boundary = await root(directory);
-    if (directory === resolve('managed-data/univer-app')) {
+    if (directory === resolve('managed-data/univer')) {
       const write = boundary.write;
       boundary.write = async (...args) => {
         entered.resolve();
@@ -684,7 +721,7 @@ test('source save rejects outside modifications, foreign views and revoked permi
     if (scenario === 'backup') {
       const root = globalThis.fileSdk.root;
       globalThis.fileSdk.root = directory =>
-        directory === resolve('managed-data/univer-app')
+        directory === resolve('managed-data/univer')
           ? {
               write: async () => {
                 throw new Error('disk full');
@@ -741,7 +778,7 @@ test('a failed or uncertain source write is never automatically retried', async 
   let attempts = 0;
   globalThis.fileSdk.root = async directory => {
     const boundary = await root(directory);
-    if (directory !== resolve('managed-data/univer-app'))
+    if (directory !== resolve('managed-data/univer'))
       boundary.write = async () => {
         attempts++;
         throw new Error('commit result unknown');
@@ -767,7 +804,7 @@ test('source writes reject an external edit during atomic write preparation', as
   const root = globalThis.fileSdk.root;
   globalThis.fileSdk.root = async directory => {
     const boundary = await root(directory);
-    if (directory !== resolve('managed-data/univer-app')) {
+    if (directory !== resolve('managed-data/univer')) {
       const write = boundary.write;
       boundary.write = async (...args) => {
         f.content = 'changed after last async read';
@@ -795,14 +832,14 @@ test('save admission is retired when tool permissions or policy changes during b
     const root = globalThis.fileSdk.root;
     globalThis.fileSdk.root = async directory => {
       const boundary = await root(directory);
-      if (directory === resolve('managed-data/univer-app')) {
+      if (directory === resolve('managed-data/univer')) {
         const write = boundary.write;
         boundary.write = async (...args) => {
           await write(...args);
           if (scenario === 'tool-overrides')
             f.entry.toolOverrides = { mcpServers: { univer: false } };
           else if (scenario === 'configuration') f.config.tools = { deny: ['mcp'] };
-          else if (scenario === 'plugin-denied') f.config.plugins.deny = ['univer-app'];
+          else if (scenario === 'plugin-denied') f.config.plugins.deny = ['univer'];
           else if (scenario === 'sdk-binding') f.pluginConfig.dataDirectory = resolve('replacement-library');
           else globalThis.fileSdk.getAgentWorkspaceAccess = () => ({ bridge: {} });
         };

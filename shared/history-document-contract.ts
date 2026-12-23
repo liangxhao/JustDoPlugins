@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
-import { DOCUMENT_CHUNK_BYTES, idSchema, MAX_DOCUMENT_BYTES, revisionSchema, titleSchema } from './contracts';
+import { appKinds, DOCUMENT_CHUNK_BYTES, idSchema, MAX_DOCUMENT_BYTES, revisionSchema, titleSchema } from './contracts';
 
 export const HISTORY_DOCUMENT_METHOD = 'ui/read-history-document';
 export const HISTORY_DOCUMENT_GATEWAY_PREFIX = 'mcp-app-history.read.';
+export const HISTORY_SNAPSHOT_VERSION = 1;
 
 export const historyDocumentModeSchema = z.enum(['original', 'latest']);
 export const historyDocumentRequestSchema = z.union([
@@ -18,7 +19,7 @@ export const historyDocumentRequestSchema = z.union([
 
 export const historyDocumentIdentitySchema = z.object({
   id: idSchema,
-  kind: z.enum(['univer', 'perspective']),
+  kind: z.enum(appKinds),
 });
 export const historyDocumentReferenceSchema = historyDocumentIdentitySchema.extend({
   title: titleSchema,
@@ -26,6 +27,11 @@ export const historyDocumentReferenceSchema = historyDocumentIdentitySchema.exte
   updatedAt: z.iso.datetime(),
 });
 export type HistoryDocumentReference = z.infer<typeof historyDocumentReferenceSchema>;
+export const historySnapshotReferenceSchema = historyDocumentReferenceSchema.extend({
+  kind: z.literal('sculta'),
+  historySnapshot: z.literal(HISTORY_SNAPSHOT_VERSION),
+});
+export type HistorySnapshotReference = z.infer<typeof historySnapshotReferenceSchema>;
 
 export const historyDocumentSizeSchema = z.number().int().positive().max(MAX_DOCUMENT_BYTES);
 export const historyDocumentDescriptionSchema = z.discriminatedUnion('status', [

@@ -11,6 +11,7 @@ import {
   titleSchema,
   validateData,
 } from './contracts';
+import { HISTORY_SNAPSHOT_VERSION } from './history-document-contract';
 
 export const DOCUMENT_SAVE_CONFLICT = 'CONFLICT: Document changed. Read the latest revision before saving.';
 
@@ -34,11 +35,16 @@ export class DocumentStore {
       );
       CREATE INDEX IF NOT EXISTS documents_listing_order
         ON documents (kind, updated_at DESC, id DESC)`);
+    if (kind === 'sculta') this.db.exec(`CREATE TABLE IF NOT EXISTS document_history_snapshots (
+      id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+      revision INTEGER NOT NULL, updated_at TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY (id, revision)
+    ) WITHOUT ROWID`);
   }
   private assertOpen() {
     if (this.closed) throw new Error('Document store is closed.');
   }
-  async create(title: string, data: unknown, signal?: AbortSignal): Promise<AppDocument> {
+  async create(title: string, data: unknown, signal?: AbortSignal, captureHistory = false): Promise<AppDocument> {
     this.assertOpen();
     signal?.throwIfAborted();
     const document: AppDocument = {
@@ -52,17 +58,35 @@ export class DocumentStore {
     await this.validateDocument?.(document.data, signal);
     this.assertOpen();
     signal?.throwIfAborted();
-    this.db
-      .prepare('INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?)')
-      .run(
-        document.id,
-        document.kind,
-        document.title,
-        document.revision,
-        document.updatedAt,
-        JSON.stringify(document.data),
+    const insert = () => {
+      this.db.prepare('INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?)').run(
+        document.id, document.kind, document.title, document.revision, document.updatedAt, JSON.stringify(document.data),
       );
+    };
+    if (captureHistory) return this.captureHistory(document.id, insert);
+    insert();
     return document;
+  }
+
+  openHistory(id: string) {
+    return this.captureHistory(id);
+  }
+
+  private captureHistory(id: string, insert?: () => void) {
+    this.assertOpen();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      insert?.();
+      const document = this.get(id);
+      this.db.prepare(`INSERT INTO document_history_snapshots (id, kind, title, revision, updated_at, data)
+        SELECT id, kind, title, revision, updated_at, data FROM documents WHERE id = ? AND kind = ?
+        ON CONFLICT (id, revision) DO NOTHING`).run(document.id, document.kind);
+      this.db.exec('COMMIT');
+      return { ...document, historySnapshot: HISTORY_SNAPSHOT_VERSION };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   get(id: string): AppDocument {
     this.assertOpen();

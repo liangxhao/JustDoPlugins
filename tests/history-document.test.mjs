@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 
@@ -41,7 +42,7 @@ function fixture(t, kind) {
   const store = new DocumentStore(databasePath, kind);
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   const serverRoot = resolve('plugins/extensions', kind);
-  const pluginId = `${kind}-app`;
+  const pluginId = kind;
   const config = {
     mcp: { apps: { enabled: true }, servers: {
       [kind]: { command: 'node', args: [join(serverRoot, 'dist/server.cjs')], env: { PLUGIN_DATA: directory } },
@@ -52,8 +53,7 @@ function fixture(t, kind) {
   const scope = { sessionKey: 'agent:main:sample', sessionId: entry.sessionId, agentId: 'main' };
   const viewId = 'mcp-app-original';
   const callId = 'original-call';
-  const toolName = kind === 'univer' ? 'create_spreadsheet' : 'analyze_data';
-  const modelToolName = `${kind}__${toolName}`;
+  const toolName = { univer: 'create_spreadsheet', perspective: 'analyze_data', sculta: 'create_model' }[kind];
   const authorization = new AbortController();
   let messages = [];
   let allowRead = true;
@@ -107,13 +107,14 @@ function fixture(t, kind) {
     set onTranscript(value) { onTranscript = value; },
     get messages() { return messages; },
     set messages(value) { messages = value; },
-    origin(document, nested = false) {
+    origin(document, nested = false, originTool = toolName) {
       const { data: _data, ...reference } = document;
+      const modelToolName = `${kind}__${originTool}`;
       const details = {
         mcpServer: kind,
-        mcpTool: toolName,
+        mcpTool: originTool,
         mcpAppPreview: { mcpApp: {
-          viewId, serverName: kind, toolName, toolCallId: callId,
+          viewId, serverName: kind, toolName: originTool, toolCallId: callId,
           originSessionKey: scope.sessionKey, uiResourceUri: `ui://${kind}/app.html`,
         } },
         structuredContent: reference,
@@ -143,6 +144,68 @@ function fixture(t, kind) {
     },
   };
 }
+
+test('Sculta history reads a saved model script using the native creation receipt', async t => {
+  const f = fixture(t, 'sculta');
+  const data = { code: 'shape = box(40, 30, 12)' };
+  const saved = await f.store.create('Test model', data);
+  f.origin(saved, true);
+  const [ok, description] = await f.read();
+  assert.equal(ok, true);
+  assert.equal(description.status, 'available');
+  assert.equal(description.document.kind, 'sculta');
+  const [readOk, payload] = await f.read({ revision: saved.revision, offset: 0 });
+  assert.equal(readOk, true);
+  assert.deepEqual(JSON.parse(Buffer.from(payload.blob, 'base64').toString('utf8')), data);
+});
+
+test('Sculta pins creation and open receipts to immutable script revisions', async t => {
+  const f = fixture(t, 'sculta');
+  const data = { code: 'shape = box(40, 30, 12)\n' + '# 示例脚本\n'.repeat(600) };
+  const created = await f.store.create('Model at creation', data, undefined, true);
+  const edited = await f.store.save(created.id, 1, 'Model at first open', { code: 'shape = box(48, 30, 12)' });
+  const opened = f.store.openHistory(created.id);
+  assert.equal(opened.historySnapshot, 1);
+  assert.deepEqual(f.store.openHistory(created.id), opened);
+  assert.deepEqual(opened.data, edited.data);
+  await f.store.save(created.id, 2, 'Current model', { code: 'shape = box(64, 30, 12)' });
+
+  for (const receipt of [created, opened]) {
+    f.origin(receipt, true, receipt === opened ? 'open_document' : 'create_model');
+    const { data: original, historySnapshot, ...reference } = receipt;
+    assert.equal(historySnapshot, 1);
+    const bytes = Buffer.from(JSON.stringify(original));
+    assert.deepEqual(await f.read(), [true, { status: 'available', document: { ...reference, dataBytes: bytes.length } }]);
+    assert.deepEqual(await f.read({ revision: receipt.revision, offset: 0 }), [true, { offset: 0, blob: bytes.toString('base64') }]);
+    assert.equal((await f.read({ mode: 'latest' }))[0], false);
+    assert.equal((await f.read({ revision: 3, offset: 0 }))[0], false);
+  }
+  f.allowRead = false;
+  assert.equal((await f.read())[0], false, 'An open receipt alone cannot authorize reading the saved script');
+  f.allowRead = true;
+
+  const db = new DatabaseSync(f.databasePath);
+  try {
+    const stored = db.prepare('SELECT revision FROM document_history_snapshots ORDER BY revision').all();
+    assert.deepEqual(stored.map(row => row.revision), [1, 2], 'Repeated opens reuse the same snapshot and saving alone does not pin');
+    db.prepare('DELETE FROM document_history_snapshots WHERE id = ? AND revision = 1').run(created.id);
+  } finally { db.close(); }
+  f.origin(created);
+  assert.deepEqual(await f.read(), [true, { status: 'unavailable' }]);
+  assert.equal((await f.read({ mode: 'latest' }))[0], false);
+  assert.equal(f.store.get(created.id).revision, 3);
+});
+
+test('Sculta rolls back creation when the immutable history copy cannot be written', async t => {
+  const f = fixture(t, 'sculta');
+  const db = new DatabaseSync(f.databasePath);
+  try {
+    db.exec(`CREATE TRIGGER reject_history_snapshot BEFORE INSERT ON document_history_snapshots
+      BEGIN SELECT RAISE(ABORT, 'History storage unavailable.'); END`);
+  } finally { db.close(); }
+  await assert.rejects(f.store.create('Failed creation', { code: 'shape = box(4, 3, 2)' }, undefined, true), /History storage unavailable/);
+  assert.deepEqual(f.store.list(), []);
+});
 
 test('reads a large original Univer workbook in bounded chunks using exact top-level history', async t => {
   const f = fixture(t, 'univer');

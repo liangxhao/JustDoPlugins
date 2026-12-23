@@ -8,7 +8,7 @@ const SERVER = 'perspective';
 const fileExtensions = ['.csv', '.tsv', '.json', '.ndjson', '.jsonl', '.arrow', '.feather'];
 
 export default {
-  id: 'perspective-app',
+  id: SERVER,
   name: 'Perspective',
   register(api: OpenClawPluginApi) {
     registerWorkspaceFileMethod(api, `${FILE_OPEN_METHOD_PREFIX}${SERVER}`, async request => {

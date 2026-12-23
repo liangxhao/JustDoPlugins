@@ -53,7 +53,9 @@ globalThis.startFixture = () => mountApp('Univer', async (container, changed) =>
     async exportFile() { return {text:'',extension:'csv',mimeType:'text/csv'}; },
     async dispose() {}
   };
-}, {kind:'univer',spreadsheet:true,accept:'.csv',applySchema:z.object({}),async importFile(){return {data:{}};}});`,
+}, {kind:'univer',spreadsheet:true,accept:'.csv',applySchema:z.object({}),async importFile(){
+  return globalThis.filePreviewFixture ? {preview:globalThis.filePreviewFixture} : {data:{}};
+}});`,
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -241,6 +243,39 @@ async function fixture({ draftOnly = false, queueMode = false, queueDelay = 3, c
     },
   };
 }
+
+test('closing while an interactive file preview is being prepared disposes the late result', async () => {
+  const f = await fixture();
+  const { w } = f;
+  const resourceUri = 'openclaw-file://preview-fixture';
+  let signal;
+  let disposals = 0;
+  let finishPreview;
+  w.fixtureApp.readServerResource = async () => ({ contents: [{ uri: resourceUri, text: 'preview' }] });
+  w.filePreviewFixture = {
+    async render(stage, requestSignal) {
+      signal = requestSignal;
+      stage.dataset.interactiveFixture = '';
+      await new Promise(resolve => { finishPreview = resolve; });
+      return { localize() {}, dispose() { disposals++; } };
+    },
+  };
+  try {
+    w.fixtureApp.ontoolresult({ structuredContent: { file: { name: 'test.csv', resourceUri } } });
+    await until(() => Boolean(finishPreview));
+    assert.equal(w.document.querySelector('[data-editor]').value, 'before');
+    assert.equal(w.document.querySelector('[data-interactive-fixture]'), null);
+
+    await w.fixtureApp.onteardown();
+    assert.equal(signal.aborted, true);
+    finishPreview();
+    await until(() => disposals === 1);
+    assert.equal(w.document.querySelector('[data-interactive-fixture]'), null);
+  } finally {
+    finishPreview?.();
+    await f.close();
+  }
+});
 
 test('history without a saved reference describes the actual source without requesting library data', async () => {
   const f = await fixture({ screen: 'empty', readOnly: true, historyReader: () => assert.fail('No saved document reference') });

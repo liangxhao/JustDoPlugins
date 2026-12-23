@@ -1,6 +1,6 @@
 # 安装与使用
 
-安装 Univer 后可编辑工作簿，安装 Perspective 后可将数据整理成透视表和联动图表。两款插件使用同一套扩展安装流程。各自支持的文件格式和工具见[原生扩展列表](../plugins/extensions/README.md)。
+Univer 用于编辑工作簿，Perspective 用于数据透视与联动图表，Sculta 用于脚本建模与三维预览。三个插件共用原生扩展安装流程。支持的文件格式和工具见[原生扩展列表](../plugins/extensions/README.md)。
 
 ## 安装准备
 
@@ -14,14 +14,16 @@
 2. 导入完成后，按宿主支持的流程启用父扩展。
 3. 确认扩展声明的 MCP 服务已发现，再从应用入口或模型创建工具打开。
 
-可导入生成的 `dist/plugins/extensions/univer/`、`dist/plugins/extensions/perspective/` 或 `dist/archives/extensions/` 下对应的压缩包。以上路径均以仓库根目录为基准。
+可导入生成的 `dist/plugins/extensions/univer/`、`dist/plugins/extensions/perspective/`、`dist/plugins/extensions/sculta/` 或 `dist/archives/extensions/` 下对应的压缩包。以上路径均以仓库根目录为基准。
+
+各扩展的 ID 与 MCP 服务名一致，分别为 `univer`、`perspective`、`sculta`。对应的 npm 包名为 `@local-mcp/univer`、`@local-mcp/perspective`、`@local-mcp/sculta`，提供的 stdio 命令为 `local-mcp-univer`、`local-mcp-perspective`、`local-mcp-sculta`。宿主按各自清单启动随包服务。
 
 插件随包包含静态资源与服务代码。运行使用宿主的 Node 24，不需要手工安装依赖、设置 API Key 或下载浏览器资源；附带的 MCP 服务由 OpenClaw 自动管理。
 已经导入原生扩展时，不要重复手工配置同名 MCP 服务，以免覆盖原生服务。
 
 ## 打开与保存
 
-1. 从首页导入文件或选择已有文档，也可以让模型根据你提供的数据创建并打开文档。Univer 的编辑器工具栏提供新建空白工作簿。
+1. 从首页导入文件或选择已有文档，也可以让模型创建并打开文档。Univer 可在编辑器中创建空白工作簿，Sculta 可从首页新建脚本模型。
 2. 编辑库里的文档时，点击“保存”更新当前版本。用“导出”将可下载文件写入你选择的位置。
 3. 直接打开工作区文件时，Univer 的“保存”可将支持的改动写回获授权的源文件。Perspective 的“保存副本”将源数据和当前分析配置存入文档库。Univer 的文件预览也支持保存副本。
 
@@ -31,7 +33,7 @@
 
 ## 停用、卸载与数据
 
-两个扩展声明需要持久插件目录，宿主通过插件数据 SDK 准备目录，并把同一绝对路径提供给 MCP 的 `PLUGIN_DATA` 和扩展的 `config.dataDirectory`。插件通过 SDK 实时配置读取自身目录，不猜宿主路径，也不依赖注册时快照；目录和配置可在线准备，不因目录准备停止或重启 Gateway。缺少配置时明确拒绝运行；本次不兼容旧默认目录，不自动读取、复制或删除旧文件。停用或卸载父扩展时，接入方须撤下它生成的 MCP 配置及应用入口，按数据保留策略处理用户文档。
+各扩展声明需要持久插件目录，宿主通过插件数据 SDK 准备目录，并把同一绝对路径提供给 MCP 的 `PLUGIN_DATA` 和扩展的 `config.dataDirectory`。插件通过 SDK 实时配置读取自身目录。目录和配置可在线准备。缺少配置时明确拒绝运行。停用或卸载父扩展时，接入方须撤下它生成的 MCP 配置及应用入口，按数据保留策略处理用户文档。
 
 备份文档库前先停用相关扩展并确认写入已结束，再复制整个 SDK 提供的数据目录，包括 SQLite WAL 和 Univer 的 `backups/`。原生源文件操作会核对 SDK 提供的目录与当前 MCP 服务的 `PLUGIN_DATA` 一致。
 

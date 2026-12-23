@@ -1,0 +1,476 @@
+.sculta-editor,
+.sculta-mesh-preview {
+  --sculta-workspace: #f4f6f8;
+  --sculta-panel: #fcfdfe;
+  --sculta-code-bg: #fbfcfd;
+  --sculta-code-gutter-bg: #f2f5f8;
+  --sculta-code-rule: #dce3ea;
+  --sculta-ink: #24303d;
+  --sculta-line: #d6dee7;
+  --sculta-caption: #566674;
+  --sculta-accent: #185e4e;
+  --sculta-accent-ink: #fff;
+  --sculta-accent-soft: #e0efe9;
+  --sculta-grid: #4d638a15;
+  --sculta-grid-major: #4d638a24;
+  --sculta-view: #e3e8ee;
+  --sculta-view-center: #f7f9fc;
+  --sculta-error: #a42b36;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--sculta-workspace);
+  color: var(--sculta-ink);
+}
+
+[data-theme='dark'] :is(.sculta-editor, .sculta-mesh-preview) {
+  --sculta-workspace: #181e26;
+  --sculta-panel: #1e2630;
+  --sculta-code-bg: #202832;
+  --sculta-code-gutter-bg: #1a222b;
+  --sculta-code-rule: #34404d;
+  --sculta-ink: #edf1f5;
+  --sculta-line: #3a4654;
+  --sculta-caption: #adb9c6;
+  --sculta-accent: #a3decb;
+  --sculta-accent-ink: #142e28;
+  --sculta-accent-soft: #284039;
+  --sculta-grid: #a6bed018;
+  --sculta-grid-major: #a6bed027;
+  --sculta-view: #121922;
+  --sculta-view-center: #293542;
+  --sculta-error: #ff9aa3;
+}
+
+.sculta-editor {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) clamp(280px, 35%, 490px);
+}
+
+.sculta-editor[data-script-collapsed],
+.sculta-mesh-preview {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.sculta-preview,
+.sculta-source {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sculta-preview {
+  container: sculta-viewport / inline-size;
+  padding: 8px 12px 0;
+}
+
+.sculta-source {
+  margin: 9px 12px 10px 0;
+  overflow: hidden;
+  border: 1px solid var(--sculta-line);
+  border-radius: 10px;
+  background: var(--sculta-panel);
+}
+
+.sculta-preview-bar,
+.sculta-source-bar {
+  min-height: 39px;
+  align-items: center;
+  gap: 8px;
+}
+
+.sculta-preview-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding-block-end: 6px;
+}
+
+.sculta-source-bar {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 10px 5px 13px;
+  border-bottom: 1px solid var(--sculta-line);
+}
+
+.sculta-preview-bar h2,
+.sculta-source-bar label {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 680;
+}
+
+.sculta-preview-bar h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-start: 2px;
+}
+
+.sculta-preview-bar h2::before {
+  content: '';
+  width: 4px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  background: var(--sculta-accent);
+}
+
+.sculta-camera,
+.sculta-zoom,
+.sculta-view-options {
+  display: flex;
+  align-items: center;
+}
+
+.sculta-camera {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  justify-self: end;
+  min-width: 0;
+  padding: 2px;
+  gap: 3px;
+  border: 1px solid var(--sculta-line);
+  border-radius: 8px;
+  background: var(--sculta-panel);
+}
+
+.sculta-view-options,
+.sculta-zoom {
+  gap: 1px;
+}
+
+.sculta-zoom {
+  padding-inline-start: 3px;
+  border-inline-start: 1px solid var(--sculta-line);
+}
+
+:is(.sculta-editor, .sculta-mesh-preview) [hidden] {
+  display: none;
+}
+
+.sculta-camera :is(button, select),
+.sculta-script-toggle,
+.sculta-generate,
+.sculta-quad button {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sculta-camera select {
+  max-width: 122px;
+  padding-inline: 6px 3px;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.sculta-camera select option {
+  background: var(--sculta-panel);
+}
+
+.sculta-zoom button:not(.sculta-fit) {
+  padding-inline: 3px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.sculta-camera button:disabled {
+  color: var(--sculta-caption);
+  cursor: default;
+  opacity: .52;
+}
+
+.sculta-camera :is(button:not(:disabled), select):hover,
+.sculta-camera button[aria-pressed='true'] {
+  background: var(--sculta-accent-soft);
+  color: var(--sculta-accent);
+}
+
+.sculta-camera button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--sculta-accent) 35%, transparent);
+}
+
+.sculta-script-toggle {
+  grid-column: 3;
+  min-height: 33px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-inline: 10px;
+  border-color: color-mix(in srgb, var(--sculta-accent) 23%, var(--sculta-line));
+  border-radius: 7px;
+  background: var(--sculta-accent-soft);
+  color: var(--sculta-accent);
+  font-weight: 650;
+}
+
+.sculta-script-toggle::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin-block-start: -2px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.sculta-script-toggle[aria-expanded='true']::after {
+  margin-block-start: 2px;
+  transform: rotate(225deg);
+}
+
+.sculta-script-toggle:hover {
+  background: color-mix(in srgb, var(--sculta-accent) 15%, var(--sculta-accent-soft));
+}
+
+.sculta-generate {
+  padding-inline: 12px;
+  background: var(--sculta-accent);
+  color: var(--sculta-accent-ink);
+  font-weight: 650;
+}
+
+.sculta-generate:hover {
+  background: color-mix(in srgb, var(--sculta-accent) 91%, var(--sculta-ink));
+}
+
+:is(.sculta-editor, .sculta-mesh-preview) :is(button, select, .sculta-stage):focus-visible {
+  outline: 2px solid var(--sculta-accent);
+  outline-offset: -2px;
+}
+
+.sculta-stage {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--sculta-line);
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 50% 43%, var(--sculta-view-center) 3%, var(--sculta-view) 82%);
+}
+
+.sculta-stage[data-layout='quad'] {
+  background-size: 50% 50%;
+}
+
+.sculta-stage[data-grid]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, var(--sculta-grid-major) 1px, transparent 1px),
+    linear-gradient(var(--sculta-grid-major) 1px, transparent 1px),
+    linear-gradient(90deg, var(--sculta-grid) 1px, transparent 1px),
+    linear-gradient(var(--sculta-grid) 1px, transparent 1px);
+  background-position: center;
+  background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+}
+
+.sculta-canvas,
+.sculta-stage img,
+.sculta-quad {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.sculta-canvas canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.sculta-stage[data-layout='single'] canvas {
+  cursor: grab;
+}
+
+.sculta-stage[data-layout='single'] canvas:active {
+  cursor: grabbing;
+}
+
+.sculta-stage img {
+  object-fit: contain;
+}
+
+.sculta-quad {
+  display: grid;
+  grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+  pointer-events: none;
+}
+
+.sculta-quad > div {
+  min-width: 0;
+  min-height: 0;
+  padding: 7px;
+}
+
+.sculta-quad > div:nth-child(even) {
+  border-inline-start: 1px solid var(--sculta-line);
+}
+
+.sculta-quad > div:nth-child(n + 3) {
+  border-block-start: 1px solid var(--sculta-line);
+}
+
+.sculta-quad button {
+  min-height: 26px;
+  max-width: 100%;
+  overflow: hidden;
+  border-color: var(--sculta-line);
+  background: var(--sculta-panel);
+  color: var(--sculta-caption);
+  font-size: 12px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+}
+
+.sculta-quad button:hover {
+  color: var(--sculta-accent);
+  background: var(--sculta-accent-soft);
+}
+
+.sculta-placeholder {
+  position: relative;
+  max-width: 260px;
+  margin: 0 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--sculta-line);
+  border-radius: 8px;
+  background: var(--sculta-panel);
+  color: var(--sculta-caption);
+  text-align: center;
+  pointer-events: none;
+}
+
+.sculta-placeholder[data-pending]::before,
+.sculta-status[data-pending]::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-inline-end: 6px;
+  border: 1.5px solid var(--sculta-line);
+  border-block-start-color: var(--sculta-accent);
+  border-radius: 50%;
+  vertical-align: -.1em;
+  animation: sculta-preview-spin .8s linear infinite;
+}
+
+@keyframes sculta-preview-spin {
+  to { transform: rotate(360deg); }
+}
+
+.sculta-preview-footer,
+.sculta-source-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 29px;
+  column-gap: 8px;
+}
+
+.sculta-preview-footer {
+  padding-inline: 3px;
+}
+
+.sculta-help,
+.sculta-status,
+.sculta-source-footer {
+  max-width: 100%;
+  margin: 0;
+  color: var(--sculta-caption);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.sculta-help,
+.sculta-status {
+  padding-block: 5px;
+}
+
+.sculta-status {
+  max-height: 86px;
+  margin-inline-start: auto;
+  overflow: auto;
+}
+
+.sculta-status[data-ready]::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: var(--sculta-accent);
+  vertical-align: .13em;
+}
+
+.sculta-status[data-error] {
+  color: var(--sculta-error);
+}
+
+.sculta-source-footer {
+  padding: 4px 12px;
+  border-top: 1px solid var(--sculta-line);
+}
+
+.sculta-source-footer kbd {
+  color: inherit;
+  font: 11px ui-monospace, Consolas, monospace;
+}
+
+@container sculta-viewport (max-width: 555px) {
+  .sculta-preview-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 5px;
+  }
+
+  .sculta-script-toggle {
+    grid-area: 1 / 2;
+  }
+
+  .sculta-camera {
+    grid-area: 2 / 1 / 3 / -1;
+    justify-content: flex-start;
+    justify-self: start;
+    max-width: 100%;
+  }
+}
+
+@container sculta-viewport (max-width: 340px) {
+  .sculta-camera :is(button, select) {
+    padding-inline: 4px;
+  }
+
+  .sculta-camera select {
+    max-width: 92px;
+  }
+}
+
+@media (max-width: 705px) {
+  .sculta-editor:not([data-script-collapsed]) {
+    grid-template: minmax(235px, 1.15fr) minmax(174px, 1fr) / minmax(0, 1fr);
+    overflow: auto;
+  }
+
+  .sculta-source {
+    margin: 4px 12px 10px;
+  }
+}

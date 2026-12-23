@@ -41,6 +41,7 @@ App 列表由仓库注册自动发现；`npm test` 包含 App 规范检查，`np
 每个交付目录包含包信息、原生清单、编译后的 `dist/extension.cjs`、原生声明的 `skills/`、完整 `dist/`，以及从 `docs/plugins/extensions/<name>/README.md` 复制的详细使用说明。
 JS、CSS、WASM 和字体内嵌于 `dist/app.html`；`dist/server.cjs` 是无 npm 运行依赖的 stdio 服务。
 Perspective 另带 `dist/validation-worker.mjs` 及客户端、服务端、查看器和迁移 WASM，用于持久化前的真实引擎校验。构建按锁定的发行包定位这些 wasm32 资源，从同版本 npm 包的 source map 读取列与图表样式 schema。完整交付目录包含这些运行资源及许可。
+Sculta 随包交付独立的 CLI 和 WASM 运行文件。打包时优先读取 `dist/sources/` 中已准备的同版本上游源码归档，缓存缺失时从固定地址获取并核对大小与校验和。离线打包机可以预先放入对应归档。安装包保留 `sources/`，引擎启动仅使用 `dist/` 下的运行文件。
 `dist/licenses/` 和 `dist/THIRD_PARTY_NOTICES.json` 按实际打包依赖及其版本保留第三方许可。
 
 交付包不含开发依赖、公共源码、测试或仓库专用的 `mcpApp` 注册字段，复制到另一台机器后仍可独立导入。

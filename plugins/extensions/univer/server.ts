@@ -1,3 +1,4 @@
+import univerMark from '@univerjs/icons-svg/single/univer-cli-icon.svg';
 import { z } from 'zod';
 
 import {
@@ -7,6 +8,7 @@ import {
   matrixSchema,
   titleSchema,
 } from '../../../shared/contracts';
+import { appIcons, frameSvgIcon } from '../../../shared/icons';
 import { documentDataSchema, startServer } from '../../../shared/server';
 import {
   cellEditsSchema,
@@ -137,6 +139,7 @@ startServer(
     },
   ],
   {
+    icons: appIcons(frameSvgIcon(univerMark, '#f3f2ff'), frameSvgIcon(univerMark, '#e4e2ff')),
     close: operations.close,
     instructions: [
       'Create and open a workbook from user-supplied headers and rows with create_spreadsheet.',
