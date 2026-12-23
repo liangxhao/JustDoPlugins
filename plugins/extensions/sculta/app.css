@@ -118,12 +118,26 @@
 
 .sculta-camera,
 .sculta-zoom,
-.sculta-view-options {
+.sculta-view-options,
+.sculta-preview-actions,
+.sculta-preview-modes {
   display: flex;
   align-items: center;
 }
 
-.sculta-camera {
+.sculta-preview-actions {
+  grid-column: 3;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sculta-preview-actions:empty {
+  display: none;
+}
+
+.sculta-camera,
+.sculta-preview-modes {
   flex-wrap: wrap;
   justify-content: flex-end;
   justify-self: end;
@@ -149,13 +163,15 @@
   display: none;
 }
 
-.sculta-camera :is(button, select),
+.sculta-camera button,
+.sculta-view-select,
+.sculta-preview-modes button,
 .sculta-script-toggle,
 .sculta-generate,
 .sculta-quad button {
-  min-height: 28px;
-  min-width: 28px;
-  padding: 2px 8px;
+  min-height: 30px;
+  min-width: 30px;
+  padding: 2px 5px;
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
@@ -165,85 +181,105 @@
   cursor: pointer;
 }
 
-.sculta-camera select {
-  max-width: 122px;
-  padding-inline: 6px 3px;
-  text-overflow: ellipsis;
-  font-weight: 600;
+.sculta-camera button,
+.sculta-preview-modes button,
+.sculta-script-toggle,
+.sculta-generate {
+  display: inline-grid;
+  place-items: center;
 }
 
-.sculta-camera select option {
-  background: var(--sculta-panel);
+.sculta-preview-bar svg,
+.sculta-generate svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.sculta-zoom button:not(.sculta-fit) {
-  padding-inline: 3px;
-  font-size: 16px;
-  line-height: 1;
+.sculta-view-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 6px;
 }
 
-.sculta-camera button:disabled {
+.sculta-view-select::after {
+  content: '';
+  width: 4px;
+  height: 4px;
+  margin-block-start: -2px;
+  border: solid currentColor;
+  border-width: 0 1.25px 1.25px 0;
+  transform: rotate(45deg);
+}
+
+.sculta-direction {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+:is(.sculta-camera, .sculta-preview-modes) button:disabled {
   color: var(--sculta-caption);
   cursor: default;
   opacity: .52;
 }
 
-.sculta-camera :is(button:not(:disabled), select):hover,
-.sculta-camera button[aria-pressed='true'] {
+.sculta-camera button:not(:disabled):hover,
+.sculta-view-select:hover,
+.sculta-preview-modes button:not(:disabled):hover,
+:is(.sculta-camera, .sculta-preview-modes) button[aria-pressed='true'],
+.sculta-view-select[data-active],
+.sculta-script-toggle[aria-expanded='true'] {
   background: var(--sculta-accent-soft);
   color: var(--sculta-accent);
 }
 
-.sculta-camera button[aria-pressed='true'] {
+:is(.sculta-camera, .sculta-preview-modes) button[aria-pressed='true'],
+.sculta-view-select[data-active],
+.sculta-script-toggle[aria-expanded='true'] {
   border-color: color-mix(in srgb, var(--sculta-accent) 35%, transparent);
 }
 
 .sculta-script-toggle {
-  grid-column: 3;
-  min-height: 33px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding-inline: 10px;
-  border-color: color-mix(in srgb, var(--sculta-accent) 23%, var(--sculta-line));
+  min-height: 34px;
+  min-width: 34px;
+  border-color: var(--sculta-line);
   border-radius: 7px;
-  background: var(--sculta-accent-soft);
-  color: var(--sculta-accent);
+  background: var(--sculta-panel);
+}
+
+.sculta-preview-modes [data-preview-mode='mesh'] {
+  padding-inline: 7px;
   font-weight: 650;
-}
-
-.sculta-script-toggle::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  margin-block-start: -2px;
-  border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
-}
-
-.sculta-script-toggle[aria-expanded='true']::after {
-  margin-block-start: 2px;
-  transform: rotate(225deg);
 }
 
 .sculta-script-toggle:hover {
-  background: color-mix(in srgb, var(--sculta-accent) 15%, var(--sculta-accent-soft));
+  background: var(--sculta-accent-soft);
+  color: var(--sculta-accent);
 }
 
 .sculta-generate {
-  padding-inline: 12px;
   background: var(--sculta-accent);
   color: var(--sculta-accent-ink);
-  font-weight: 650;
 }
 
 .sculta-generate:hover {
   background: color-mix(in srgb, var(--sculta-accent) 91%, var(--sculta-ink));
 }
 
-:is(.sculta-editor, .sculta-mesh-preview) :is(button, select, .sculta-stage):focus-visible {
+:is(.sculta-editor, .sculta-mesh-preview) :is(button, .sculta-stage):focus-visible,
+.sculta-view-select:has(select:focus-visible) {
   outline: 2px solid var(--sculta-accent);
   outline-offset: -2px;
 }
@@ -422,6 +458,10 @@
   vertical-align: .13em;
 }
 
+.sculta-preview:has(.sculta-stage[data-context-lost]) .sculta-status[data-ready] {
+  visibility: hidden;
+}
+
 .sculta-status[data-error] {
   color: var(--sculta-error);
 }
@@ -436,13 +476,13 @@
   font: 11px ui-monospace, Consolas, monospace;
 }
 
-@container sculta-viewport (max-width: 555px) {
+@container sculta-viewport (max-width: 462px) {
   .sculta-preview-bar {
     grid-template-columns: minmax(0, 1fr) auto;
     row-gap: 5px;
   }
 
-  .sculta-script-toggle {
+  .sculta-preview-actions {
     grid-area: 1 / 2;
   }
 
@@ -451,16 +491,6 @@
     justify-content: flex-start;
     justify-self: start;
     max-width: 100%;
-  }
-}
-
-@container sculta-viewport (max-width: 340px) {
-  .sculta-camera :is(button, select) {
-    padding-inline: 4px;
-  }
-
-  .sculta-camera select {
-    max-width: 92px;
   }
 }
 

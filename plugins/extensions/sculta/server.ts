@@ -13,6 +13,7 @@ import { DEFAULT_MODEL_CODE, MODEL_FILE_EXTENSIONS, modelCodeSchema, modelDataSc
 const engine = createModelEngine(__dirname);
 const inspectInputSchema = z.object({ code: modelCodeSchema.optional(), id: idSchema.optional() });
 const languageTopicSchema = z.enum(['overview', 'deform', 'curves', 'uv', 'remesh', 'scene']);
+const pngPreviewViewSchema = z.literal('iso').optional();
 
 void startServer('sculta', 'Sculta', () => ({ code: DEFAULT_MODEL_CODE }), [
   {
@@ -55,13 +56,16 @@ void startServer('sculta', 'Sculta', () => ({ code: DEFAULT_MODEL_CODE }), [
   },
   {
     name: 'export_model',
-    description: 'Return a GLB scene, binary STL mesh in millimetres, STEP CAD model, 3MF print model, or PNG preview. STEP and 3MF preserve the script unit. The export is limited to 3 MiB and carries no filesystem path.',
-    schema: modelDataSchema.extend({ format: modelExportFormatSchema }),
+    description: 'Return a GLB scene, binary STL mesh in millimetres, STEP CAD model, 3MF print model, or PNG preview. A PNG defaults to four views; set view to iso for a single isometric preview. STEP and 3MF preserve the script unit. The export is limited to 3 MiB and carries no filesystem path.',
+    schema: modelDataSchema.extend({ format: modelExportFormatSchema, view: pngPreviewViewSchema }).refine(
+      input => input.view === undefined || input.format === 'png',
+      { message: 'Only PNG exports support a preview view.', path: ['view'] },
+    ),
     appOnly: true,
     structuredOnly: true,
     readOnly: true,
     run: (input, _store, { signal }) => engine.export(
-      String(input.code), modelExportFormatSchema.parse(input.format), signal,
+      String(input.code), modelExportFormatSchema.parse(input.format), signal, pngPreviewViewSchema.parse(input.view),
     ),
   },
   {

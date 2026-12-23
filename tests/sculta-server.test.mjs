@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import JSZip from 'jszip';
+import { renderPng } from 'sculta-3d';
 
 const code = 'units("mm")\ntray = box(40, 30, 12)';
 const edited = 'units("mm")\ntray = box(48, 30, 12)';
@@ -104,8 +105,15 @@ test('Sculta opens a saved model, validates revisions and exports from the isola
       const bytes = Buffer.from(result.structuredContent.blob, 'base64');
       if (format === 'glb') assert.equal(bytes.toString('ascii', 0, 4), 'glTF');
       if (format === 'stl') assert.equal(bytes.readUInt32LE(80), 12);
-      if (format === 'png') assert.equal(bytes.toString('ascii', 1, 4), 'PNG');
+      if (format === 'png') {
+        const quad = await renderPng(edited, 512, { scene: true, strict: true, unit: 'mm', view: 'quad' });
+        assert.ok(bytes.equals(quad), 'Manual PNG export keeps the four views');
+      }
     }
+    const isoExport = await call('export_model', { code: edited, format: 'png', view: 'iso' });
+    const iso = await renderPng(edited, 512, { scene: true, strict: true, unit: 'mm', view: 'iso' });
+    assert.ok(Buffer.from(isoExport.blob, 'base64').equals(iso), 'The requested preview is one isometric view');
+    await call('export_model', { code: edited, format: 'glb', view: 'iso' }, /only PNG/i);
     const inchCode = 'units("in")\ntray = box(4, 2, 1)';
     const inchModel = await call('inspect_model', { code: inchCode });
     assert.equal(inchModel.unit, 'in');

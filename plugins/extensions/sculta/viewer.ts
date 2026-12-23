@@ -15,6 +15,7 @@ const verticalFov = 45;
 const frameFill = 0.82;
 const maxBufferEdge = 2048;
 const maxBufferPixels = 2 * 1024 * 1024;
+const transmissionScale = 1 / 8;
 const viewDirections = {
   angled: new Vector3(1, 1, 1).normalize(),
   front: new Vector3(0, 0, 1),
@@ -173,7 +174,9 @@ export function loadStlFrame(bytes: Uint8Array<ArrayBuffer>): ModelFrame {
   return frameForScene(scene);
 }
 
-export function createModelViewer(container: HTMLElement, initialDirection = viewDirections.angled) {
+export function createModelViewer(
+  container: HTMLElement, initialDirection = viewDirections.angled, onContextChange?: () => void,
+) {
   const canvas = document.createElement('canvas');
   canvas.setAttribute('aria-hidden', 'true');
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
@@ -293,17 +296,24 @@ export function createModelViewer(container: HTMLElement, initialDirection = vie
             if (!pane.viewport.z || !pane.viewport.w) continue;
             renderer.setViewport(pane.viewport);
             renderer.setScissor(pane.viewport);
-            renderer.render(scene, pane.camera);
+            renderView(pane.camera, pane.viewport.z, pane.viewport.w);
           }
         } finally {
           renderer.setScissorTest(false);
         }
       } else {
-        renderer.render(scene, camera);
+        renderView(camera, renderWidth, renderHeight);
       }
     });
   }
+  function renderView(view: PerspectiveCamera | OrthographicCamera, width: number, height: number) {
+    // Three allocates a mipmapped multisampled transmission target for each camera.
+    // Limit each target to one eighth of the view dimensions and keep tiny views valid.
+    renderer.transmissionResolutionScale = Math.max(transmissionScale, 1 / Math.min(width, height));
+    renderer.render(scene, view);
+  }
   function resize() {
+    if (renderer.getContext().isContextLost()) return;
     const { clientWidth: width, clientHeight: height } = container;
     if (!width || !height) return;
     const buffer = previewBufferSize(width, height, devicePixelRatio);
@@ -355,13 +365,23 @@ export function createModelViewer(container: HTMLElement, initialDirection = vie
       active = undefined;
     }
   }
+  function loseContext() {
+    cancelAnimationFrame(renderRequest);
+    renderRequest = 0;
+    controls.enabled = false;
+    onContextChange?.();
+  }
+
   function restoreContext() {
     releaseReflections();
     reflectionFailed = false;
     if (active) prepareReflections(active);
-    draw();
+    controls.enabled = !quad;
+    resize();
+    onContextChange?.();
   }
 
+  canvas.addEventListener('webglcontextlost', loseContext);
   canvas.addEventListener('webglcontextrestored', restoreContext);
   controls.addEventListener('change', draw);
   const observer = new ResizeObserver(resize);
@@ -371,7 +391,7 @@ export function createModelViewer(container: HTMLElement, initialDirection = vie
   function exitQuad() {
     if (!quad) return;
     quad = false;
-    controls.enabled = true;
+    controls.enabled = !renderer.getContext().isContextLost();
     draw();
   }
 
@@ -440,6 +460,7 @@ export function createModelViewer(container: HTMLElement, initialDirection = vie
       cancelAnimationFrame(renderRequest);
       observer.disconnect();
       controls.dispose();
+      canvas.removeEventListener('webglcontextlost', loseContext);
       canvas.removeEventListener('webglcontextrestored', restoreContext);
       releaseFrame();
       releaseReflections();

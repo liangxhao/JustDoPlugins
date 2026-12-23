@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import { isReadOnlyAppView } from '../../../shared/app-presentation';
 import { bytesFromBinaryString } from '../../../shared/file-contracts';
-import { mountApp, type InteractiveFilePreview } from '../../../shared/ui';
+import { iconMarkup, mountApp, type InteractiveFilePreview } from '../../../shared/ui';
 import { HistoryPreviewError, renderHistoryArtifact } from './history-preview';
 import {
   MAX_MODEL_CODE_BYTES, MAX_MODEL_MESH_BYTES, MODEL_FILE_EXTENSIONS, modelApplySchema, modelDataSchema,
@@ -27,8 +27,9 @@ const artifactSchema = z.object({
 });
 const strings = {
   zh: {
-    preview: '3D 预览', script: '建模脚本', build: '生成预览', fit: '适应视图',
+    preview: '3D 预览', staticTitle: '静态预览', script: '建模脚本', build: '生成预览', fit: '适应视图',
     showScript: '展开脚本', hideScript: '收起脚本',
+    previewMode: '预览模式', meshMode: '交互 3D', imageMode: '静态图',
     viewDirection: '视角', single: '返回单视图', quad: '四视图', angled: '等轴方向',
     front: '正面', top: '顶部', right: '右侧', iso: '等轴测', wireframe: '线框', grid: '网格',
     zoomIn: '放大', zoomOut: '缩小', controls: '拖动旋转 · 滚轮缩放', quadControls: '点击视图名称切换到单视图',
@@ -37,6 +38,11 @@ const strings = {
     waiting: '正在生成…', ready: '预览已更新', outdated: '脚本已更改，重新生成以更新预览。',
     failed: '预览失败', previewError: '引擎未返回可用的模型文件。',
     staticPreview: '当前显示静态预览。',
+    staticNoWebgl: '当前环境无法启动 WebGL 2，已显示静态预览。',
+    staticNoMesh: '此模型的交互网格未能加载，已显示静态预览。',
+    meshUnavailable: '无法加载此模型的交互网格。',
+    contextLost: '3D 渲染暂时中断，正在等待 WebGL 恢复。',
+    contextLostRetry: '3D 渲染暂时中断。可以等待恢复、点击「3D」重试，或切换到静态图。',
     historyWaiting: '正在恢复 3D 预览…', historyFailed: '无法恢复 3D 预览。',
     historyEmpty: '暂无可显示的历史模型。', historyExport: '历史预览支持导出建模脚本。',
     empty: '使用建模脚本生成预览。', size: '建模脚本不能超过 24 KiB。',
@@ -44,11 +50,12 @@ const strings = {
     meshSize: 'GLB 和 STL 预览文件不能超过 3 MiB。',
     invalidGlb: '无法预览这个 GLB。文件须使用未压缩的自包含网格，且不带贴图。',
     invalidStl: '无法预览这个 STL。请检查文件格式和三角面坐标。',
-    webglUnavailable: '此文件预览需要 WebGL 2。',
+    webglUnavailable: '当前环境无法启动 WebGL 2。',
   },
   en: {
-    preview: '3D preview', script: 'Model script', build: 'Generate preview', fit: 'Fit view',
+    preview: '3D preview', staticTitle: 'Static preview', script: 'Model script', build: 'Generate preview', fit: 'Fit view',
     showScript: 'Show script', hideScript: 'Hide script',
+    previewMode: 'Preview mode', meshMode: 'Interactive 3D', imageMode: 'Static image',
     viewDirection: 'View direction', single: 'Back to single view', quad: 'Four views', angled: 'Isometric angle',
     front: 'Front', top: 'Top', right: 'Right', iso: 'Isometric', wireframe: 'Wireframe', grid: 'Grid',
     zoomIn: 'Zoom in', zoomOut: 'Zoom out', controls: 'Drag to orbit · Scroll to zoom',
@@ -57,6 +64,11 @@ const strings = {
     waiting: 'Generating…', ready: 'Preview updated', outdated: 'Script changed. Generate to update the preview.',
     failed: 'Preview failed', previewError: 'The engine did not return a usable model file.',
     staticPreview: 'Showing a static preview.',
+    staticNoWebgl: 'WebGL 2 is unavailable. Showing a static preview.',
+    staticNoMesh: 'The interactive mesh could not load. Showing a static preview.',
+    meshUnavailable: 'Could not load the interactive mesh for this model.',
+    contextLost: '3D rendering paused. Waiting for WebGL to recover.',
+    contextLostRetry: '3D rendering paused. Wait for recovery, click 3D to retry, or switch to the static image.',
     historyWaiting: 'Restoring the 3D preview…', historyFailed: 'Could not restore the 3D preview.',
     historyEmpty: 'No historical model to display.', historyExport: 'History previews can export the model script.',
     empty: 'Generate a preview from the model script.', size: 'Model scripts are limited to 24 KiB.',
@@ -64,17 +76,34 @@ const strings = {
     meshSize: 'GLB and STL preview files are limited to 3 MiB.',
     invalidGlb: 'Unable to preview this GLB. Use a self-contained, uncompressed mesh without textures.',
     invalidStl: 'Unable to preview this STL. Check the STL format and triangle coordinates.',
-    webglUnavailable: 'This file preview needs WebGL 2.',
+    webglUnavailable: 'WebGL 2 is unavailable in this environment.',
   },
 };
 
 type Message = keyof typeof strings.en;
 type Format = z.infer<typeof modelExportFormatSchema>;
 type ModelViewer = NonNullable<ReturnType<typeof createModelViewer>>;
-type Preview = { kind: 'mesh' | 'image'; show(): void; discard(): void };
+type PreviewKind = 'mesh' | 'image';
+type StaticFallback = 'staticNoWebgl' | 'staticNoMesh';
+type Preview = { kind: PreviewKind; fallback?: StaticFallback; show(): void; discard(): void };
 type PreviewImage = { url: string; element: HTMLImageElement };
 type Translator = (key: Message) => string;
 class ModelExportError extends Error {}
+class WebglUnavailable extends Error {}
+
+const viewportIcons = {
+  view: '<path d="M1.75 8S4 4 8 4s6.25 4 6.25 4S12 12 8 12 1.75 8 1.75 8Z"/><circle cx="8" cy="8" r="1.5"/>',
+  wireframe: '<path d="m8 2 5.5 3v6L8 14l-5.5-3V5L8 2Zm0 6 5.5-3M8 8 2.5 5M8 8v6M2.5 11 8 8l5.5 3"/>',
+  grid: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M2.5 6h11m-11 4h11M6 2.5v11m4-11v11"/>',
+  zoomOut: '<path d="M4 8h8"/>',
+  zoomIn: '<path d="M4 8h8M8 4v8"/>',
+  fit: '<path d="M6 2.5H2.5V6m7.5-3.5h3.5V6M2.5 10v3.5H6m4 0h3.5V10"/><rect x="5.5" y="5.5" width="5" height="5" rx="1"/>',
+  image: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><circle cx="5.5" cy="6" r="1"/><path d="m2.5 11.5 3.2-2.7 2.2 1.6 2.3-2.6 3.4 3.5"/>',
+  generate: '<path d="M5.5 3v10l7.25-5-7.25-5Z"/>',
+} as const;
+
+const viewportIcon = (name: keyof typeof viewportIcons) =>
+  `<svg viewBox="0 0 16 16" aria-hidden="true">${viewportIcons[name]}</svg>`;
 
 function isArtifactBase64(blob: string) {
   if (blob.length % 4 !== 0) return false;
@@ -109,28 +138,31 @@ function viewportMarkup(scriptToggle = '') {
   return `
     <section class="sculta-preview">
       <header class="sculta-preview-bar">
-        <h2 data-label="preview"></h2>
+        <h2></h2>
         <div class="sculta-camera" hidden>
           <div class="sculta-view-options">
-            <select class="sculta-direction">
-              <option value="" data-label="viewDirection" disabled selected></option>
-              <option value="quad" data-label="quad"></option>
-              <option value="single" data-label="single" hidden></option>
-              <option value="angled" data-label="angled"></option>
-              <option value="front" data-label="front"></option>
-              <option value="top" data-label="top"></option>
-              <option value="right" data-label="right"></option>
-            </select>
-            <button type="button" class="sculta-wireframe" data-label="wireframe" aria-pressed="false"></button>
-            <button type="button" class="sculta-grid-toggle" data-label="grid" aria-pressed="false"></button>
+            <label class="sculta-view-select">
+              ${viewportIcon('view')}
+              <select class="sculta-direction" data-control-label="viewDirection">
+                <option value="" data-label="viewDirection" disabled selected></option>
+                <option value="quad" data-label="quad"></option>
+                <option value="single" data-label="single" hidden></option>
+                <option value="angled" data-label="angled"></option>
+                <option value="front" data-label="front"></option>
+                <option value="top" data-label="top"></option>
+                <option value="right" data-label="right"></option>
+              </select>
+            </label>
+            <button type="button" class="sculta-wireframe" data-control-label="wireframe" aria-pressed="false">${viewportIcon('wireframe')}</button>
+            <button type="button" class="sculta-grid-toggle" data-control-label="grid" aria-pressed="false">${viewportIcon('grid')}</button>
           </div>
           <div class="sculta-zoom">
-            <button type="button" data-camera="zoomOut">−</button>
-            <button type="button" data-camera="zoomIn">+</button>
-            <button type="button" class="sculta-fit" data-camera="fit"></button>
+            <button type="button" data-camera="zoomOut" data-control-label="zoomOut">${viewportIcon('zoomOut')}</button>
+            <button type="button" data-camera="zoomIn" data-control-label="zoomIn">${viewportIcon('zoomIn')}</button>
+            <button type="button" data-camera="fit" data-control-label="fit">${viewportIcon('fit')}</button>
           </div>
         </div>
-        ${scriptToggle}
+        <div class="sculta-preview-actions">${scriptToggle}</div>
       </header>
       <div class="sculta-stage" role="group">
         <div class="sculta-canvas"></div>
@@ -151,14 +183,24 @@ function viewportMarkup(scriptToggle = '') {
 function localizeLabels(root: ParentNode, t: Translator) {
   for (const element of root.querySelectorAll<HTMLElement>('[data-label]'))
     element.textContent = t(element.dataset.label as Message);
+  for (const control of root.querySelectorAll<HTMLElement>('[data-control-label]'))
+    labelControl(control, t(control.dataset.controlLabel as Message));
+}
+
+function labelControl(control: HTMLElement, label: string) {
+  control.setAttribute('aria-label', label);
+  control.title = label;
 }
 
 function bindViewport(container: HTMLElement, t: Translator, signal: AbortSignal) {
   const preview = container.querySelector<HTMLElement>('.sculta-preview')!;
+  const heading = preview.querySelector('h2')!;
   const stage = preview.querySelector<HTMLElement>('.sculta-stage')!;
+  const canSwitchMode = Boolean(preview.querySelector('.sculta-preview-modes'));
   const canvas = preview.querySelector<HTMLElement>('.sculta-canvas')!;
   const tools = preview.querySelector<HTMLElement>('.sculta-camera')!;
   const orientation = preview.querySelector<HTMLSelectElement>('.sculta-direction')!;
+  const viewSelect = preview.querySelector<HTMLElement>('.sculta-view-select')!;
   const returnToSingle = orientation.querySelector<HTMLOptionElement>('[value="single"]')!;
   const quad = preview.querySelector<HTMLElement>('.sculta-quad')!;
   const wireframeToggle = preview.querySelector<HTMLButtonElement>('.sculta-wireframe')!;
@@ -169,6 +211,9 @@ function bindViewport(container: HTMLElement, t: Translator, signal: AbortSignal
   const cameraButtons = tools.querySelectorAll<HTMLButtonElement>('[data-camera]');
   let viewer: ModelViewer | undefined;
   let parkedDirection: ReturnType<ModelViewer['direction']> | undefined;
+  let mode: PreviewKind | undefined;
+  let placeholderKey: Message = 'empty';
+  let footerHasStatus = false;
   let interactive = false;
   let fourViews = false;
   let wireframe = false;
@@ -176,14 +221,29 @@ function bindViewport(container: HTMLElement, t: Translator, signal: AbortSignal
   function updateViewControls() {
     const showQuad = interactive && fourViews;
     stage.dataset.layout = showQuad ? 'quad' : 'single';
+    viewSelect.toggleAttribute('data-active', showQuad);
     quad.hidden = !showQuad;
     returnToSingle.hidden = !showQuad;
     const menuValue = showQuad ? 'quad' : '';
     if (orientation.value !== menuValue) orientation.value = menuValue;
     for (const button of cameraButtons) button.disabled = showQuad && button.dataset.camera !== 'fit';
     stage.tabIndex = interactive && !showQuad ? 0 : -1;
-    stage.setAttribute('aria-label', showQuad ? t('quad') : interactive ? `${t('preview')}. ${t('keyboard')}` : t('preview'));
+    stage.setAttribute('aria-label', showQuad ? t('quad') : interactive ? `${t('preview')}. ${t('keyboard')}` : heading.textContent);
     help.textContent = t(showQuad ? 'quadControls' : 'controls');
+  }
+
+  function updateStage() {
+    const lost = mode === 'mesh' && !viewer?.available();
+    interactive = mode === 'mesh' && !lost;
+    tools.hidden = help.hidden = !interactive;
+    footer.hidden = !interactive && !footerHasStatus;
+    updateViewControls();
+    stage.dataset.preview = mode ?? 'empty';
+    stage.toggleAttribute('data-context-lost', lost);
+    placeholder.hidden = Boolean(mode) && !lost;
+    placeholder.setAttribute('aria-hidden', String(footerHasStatus && !lost));
+    placeholder.textContent = t(lost ? canSwitchMode ? 'contextLostRetry' : 'contextLost' : placeholderKey);
+    placeholder.toggleAttribute('data-pending', !lost && (placeholderKey === 'waiting' || placeholderKey === 'historyWaiting'));
   }
 
   function selectView(direction: ModelView | 'single') {
@@ -245,37 +305,41 @@ function bindViewport(container: HTMLElement, t: Translator, signal: AbortSignal
     stage, canvas, footer,
     get viewer() { return viewer; },
     releaseViewer,
-    ensureViewer() {
-      if (viewer?.available()) return viewer;
-      releaseViewer();
+    prepareViewer() {
+      const current = viewer;
+      if (current?.available()) {
+        return { show: (frame: ModelFrame) => current.show(frame), discard() {} };
+      }
+      let next: ModelViewer | undefined;
       try {
-        viewer = createModelViewer(canvas, parkedDirection);
-        if (fourViews) viewer?.setView('quad');
-        if (wireframe) viewer?.setWireframe(true);
+        next = createModelViewer(canvas, current?.direction() ?? parkedDirection, updateStage);
+        if (!next?.available()) {
+          next?.dispose();
+          return undefined;
+        }
+        if (fourViews) next.setView('quad');
+        if (wireframe) next.setWireframe(true);
       } catch {
-        releaseViewer();
-        // The runtime may not support WebGL 2.
+        next?.dispose();
+        return undefined;
       }
-      return viewer?.available() ? viewer : undefined;
+      const prepared = next;
+      return {
+        show(frame: ModelFrame) {
+          prepared.show(frame);
+          releaseViewer();
+          viewer = prepared;
+        },
+        discard() { prepared.dispose(); },
+      };
     },
-    update(mode?: Preview['kind'], placeholderKey: Message = 'empty', footerHasStatus = false) {
+    update(nextMode?: PreviewKind, nextPlaceholder: Message = 'empty', nextFooterStatus = false) {
+      mode = nextMode;
+      placeholderKey = nextPlaceholder;
+      footerHasStatus = nextFooterStatus;
       localizeLabels(preview, t);
-      for (const button of cameraButtons) {
-        const key = button.dataset.camera as 'zoomIn' | 'zoomOut' | 'fit';
-        button.setAttribute('aria-label', t(key));
-        button.title = t(key);
-        if (key === 'fit') button.textContent = t(key);
-      }
-      orientation.setAttribute('aria-label', t('viewDirection'));
-      interactive = mode === 'mesh';
-      tools.hidden = help.hidden = !interactive;
-      footer.hidden = !interactive && !footerHasStatus;
-      updateViewControls();
-      stage.dataset.preview = mode ?? 'empty';
-      placeholder.hidden = Boolean(mode);
-      placeholder.setAttribute('aria-hidden', String(footerHasStatus));
-      placeholder.textContent = t(placeholderKey);
-      placeholder.toggleAttribute('data-pending', placeholderKey === 'waiting' || placeholderKey === 'historyWaiting');
+      heading.textContent = t(mode === 'image' ? 'staticTitle' : 'preview');
+      updateStage();
     },
   };
 }
@@ -310,12 +374,16 @@ function meshFilePreview(bytes: Uint8Array<ArrayBuffer>, isGlb: boolean): Intera
           frame.dispose();
           lifetime.throwIfAborted();
         }
-        const viewer = viewport.ensureViewer();
-        if (!viewer) {
+        const prepared = viewport.prepareViewer();
+        if (!prepared) {
           frame.dispose();
           throw new Error(t('webglUnavailable'));
         }
-        viewer.show(frame);
+        try { prepared.show(frame); } catch (error) {
+          prepared.discard();
+          frame.dispose();
+          throw error;
+        }
         return {
           localize(next) {
             language = next;
@@ -331,10 +399,10 @@ function meshFilePreview(bytes: Uint8Array<ArrayBuffer>, isGlb: boolean): Intera
   };
 }
 
-async function exportArtifact(app: App, code: string, format: Format, signal: AbortSignal) {
+async function exportArtifact(app: App, code: string, format: Format, signal: AbortSignal, iso = false) {
   const response = await app.callServerTool({
     name: 'export_model',
-    arguments: { code, format },
+    arguments: { code, format, ...(iso ? { view: 'iso' } : {}) },
   }, { signal });
   signal.throwIfAborted();
   if (response.isError) {
@@ -357,11 +425,16 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
   container.classList.add('sculta-editor');
   container.setAttribute('data-script-collapsed', '');
   container.innerHTML = `
-    ${viewportMarkup(`<button type="button" class="sculta-script-toggle" aria-expanded="false" aria-controls="${id}-panel"><span></span></button>`)}
+    ${viewportMarkup(`
+      <div class="sculta-preview-modes" role="group">
+        <button type="button" data-preview-mode="mesh">3D</button>
+        <button type="button" data-preview-mode="image">${viewportIcon('image')}</button>
+      </div>
+      <button type="button" class="sculta-script-toggle" aria-expanded="false" aria-controls="${id}-panel">${iconMarkup('fileCode')}</button>`)}
     <section class="sculta-source" id="${id}-panel" aria-labelledby="${id}-label" hidden>
       <header class="sculta-source-bar">
         <label id="${id}-label" for="${id}" data-label="script"></label>
-        <button type="button" class="sculta-generate" data-label="build"></button>
+        <button type="button" class="sculta-generate" data-control-label="build">${viewportIcon('generate')}</button>
       </header>
       <div class="sculta-script-editor">
         <pre class="sculta-script-highlight" aria-hidden="true"></pre>
@@ -376,9 +449,10 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
   `;
   const input = container.querySelector('textarea')!;
   const scriptToggle = container.querySelector<HTMLButtonElement>('.sculta-script-toggle')!;
-  const scriptToggleLabel = scriptToggle.querySelector('span')!;
   const scriptPanel = container.querySelector<HTMLElement>('.sculta-source')!;
   const viewport = bindViewport(container, t, lifetime);
+  const modeControls = container.querySelector<HTMLElement>('.sculta-preview-modes')!;
+  const modeButtons = modeControls.querySelectorAll<HTMLButtonElement>('button');
   const status = document.createElement('p');
   status.className = 'sculta-status';
   status.setAttribute('role', 'status');
@@ -389,10 +463,23 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
   const scriptReadOnly = scriptPanel.querySelector<HTMLElement>('.sculta-source-readonly')!;
   let image: PreviewImage | undefined;
   let previewCode: string | undefined;
-  let mode: Preview['kind'] | undefined;
+  let mode: PreviewKind | undefined;
+  let preferredMode: PreviewKind = 'mesh';
+  let staticFallback: StaticFallback | undefined;
   let displayStatus: { key: Message; detail?: string } | undefined;
   let pendingPreview: { controller: AbortController; readOnly: boolean } | undefined;
   let scriptCollapsed = true;
+
+  function updateModeControls() {
+    modeControls.setAttribute('aria-label', t('previewMode'));
+    const hasModel = previewCode !== undefined || Boolean(input.value.trim());
+    for (const button of modeButtons) {
+      const label = t(button.dataset.previewMode === 'mesh' ? 'meshMode' : 'imageMode');
+      labelControl(button, label);
+      button.setAttribute('aria-pressed', String(button.dataset.previewMode === mode));
+      button.disabled = Boolean(pendingPreview) || !hasModel;
+    }
+  }
 
   function updateContext() {
     const readOnly = isReadOnlyAppView(app);
@@ -406,13 +493,14 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
     shortcut.hidden = readOnly;
     scriptReadOnly.hidden = !readOnly;
     localizeLabels(scriptPanel, t);
-    scriptToggleLabel.textContent = t(scriptCollapsed ? 'showScript' : 'hideScript');
+    labelControl(scriptToggle, t(scriptCollapsed ? 'showScript' : 'hideScript'));
     scriptToggle.setAttribute('aria-expanded', String(!scriptCollapsed));
     const placeholder = displayStatus?.key ?? (readOnly ? 'historyEmpty' : 'empty');
     const showStatus = Boolean(displayStatus && (mode || displayStatus.key !== placeholder || displayStatus.detail));
     status.hidden = !showStatus;
     viewport.update(mode, placeholder, showStatus);
-    if (image) image.element.alt = t('preview');
+    updateModeControls();
+    if (image) image.element.alt = t('staticTitle');
     status.textContent = displayStatus
       ? [t(displayStatus.key), displayStatus.detail].filter(Boolean).join(' · ') : '';
     status.toggleAttribute('data-error', displayStatus?.key === 'failed' || displayStatus?.key === 'historyFailed');
@@ -431,50 +519,65 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
     image = undefined;
   }
 
-  async function preparePreview(code: string, requestSignal: AbortSignal, readOnly: boolean): Promise<Preview> {
+  function noticePreview() {
+    notice(previewCode !== input.value ? 'outdated' : mode === 'image' ? staticFallback ?? 'staticPreview' : 'ready');
+  }
+
+  async function preparePreview(
+    code: string, requestSignal: AbortSignal, readOnly: boolean, requested: PreviewKind, allowFallback: boolean,
+    assertCurrent: () => void,
+  ): Promise<Preview> {
     async function readArtifact(format: 'glb' | 'png') {
-      requestSignal.throwIfAborted();
-      if (isReadOnlyAppView(app) !== readOnly) throw new Error(t('outdated'));
+      assertCurrent();
       if (readOnly) return renderHistoryArtifact(code, format, requestSignal);
-      const output = await exportArtifact(app, code, format, requestSignal);
+      const output = await exportArtifact(app, code, format, requestSignal, format === 'png');
       return base64Decoder.fromBase64?.(output.blob) ?? bytesFromBinaryString(atob(output.blob));
     }
-    requestSignal.throwIfAborted();
-    if (viewport.viewer && !viewport.viewer.available()) viewport.releaseViewer();
     let glbFailure: unknown;
-    if (typeof WebGL2RenderingContext !== 'undefined') {
+    if (requested === 'mesh') {
       try {
+        if (typeof WebGL2RenderingContext === 'undefined') throw new WebglUnavailable(t('webglUnavailable'));
         const bytes = await readArtifact('glb');
-        requestSignal.throwIfAborted();
+        assertCurrent();
         const frame = await loadModelFrame(bytes);
-        if (requestSignal.aborted) {
+        try { assertCurrent(); } catch (error) {
           frame.dispose();
-          requestSignal.throwIfAborted();
+          throw error;
         }
-        const target = viewport.ensureViewer();
+        const target = viewport.prepareViewer();
         if (!target) {
           frame.dispose();
-          throw new Error(t('webglUnavailable'));
+          throw new WebglUnavailable(t('webglUnavailable'));
         }
         return {
           kind: 'mesh',
           show() {
-            if (!target.available()) throw new Error(t('webglUnavailable'));
+            const wasHidden = viewport.canvas.hidden;
             viewport.canvas.hidden = false;
-            target.show(frame);
+            try { target.show(frame); } catch (error) {
+              viewport.canvas.hidden = wasHidden;
+              throw error;
+            }
             releaseImage();
           },
-          discard: frame.dispose,
+          discard() {
+            target.discard();
+            frame.dispose();
+          },
         };
       } catch (error) {
-        requestSignal.throwIfAborted();
+        assertCurrent();
         if (readOnly && error instanceof HistoryPreviewError && error.kind !== 'export') throw error;
+        if (!allowFallback) {
+          if (error instanceof WebglUnavailable || error instanceof ModelExportError) throw error;
+          throw new Error(t('meshUnavailable'), { cause: error });
+        }
         glbFailure = error;
       }
     }
     try {
       const bytes = await readArtifact('png');
-      requestSignal.throwIfAborted();
+      assertCurrent();
       if (!isBoundedPreviewPng(bytes)) throw new Error(t('previewError'));
       const url = URL.createObjectURL(new Blob([bytes], { type: modelExportMimeTypes.png }));
       const element = document.createElement('img');
@@ -484,7 +587,7 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
       requestSignal.addEventListener('abort', abort, { once: true });
       try {
         await element.decode();
-        requestSignal.throwIfAborted();
+        assertCurrent();
       } catch (error) {
         if (!requestSignal.aborted) discardImage(nextImage);
         throw error;
@@ -493,6 +596,8 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
       }
       return {
         kind: 'image',
+        fallback: glbFailure === undefined ? undefined : glbFailure instanceof WebglUnavailable
+          ? 'staticNoWebgl' : 'staticNoMesh',
         show() {
           releaseImage();
           viewport.releaseViewer();
@@ -503,7 +608,7 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
         discard: () => discardImage(nextImage),
       };
     } catch (error) {
-      requestSignal.throwIfAborted();
+      assertCurrent();
       if (glbFailure instanceof ModelExportError) throw glbFailure;
       if (error instanceof ModelExportError) throw error;
       throw glbFailure ?? error;
@@ -515,6 +620,7 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
     accept: () => boolean,
     signal = lifetime,
     commit?: () => void,
+    selectedMode?: PreviewKind,
   ) {
     const readOnly = isReadOnlyAppView(app);
     if (readOnly && commit) throw new Error(t('outdated'));
@@ -522,6 +628,7 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
     const requestSignal = AbortSignal.any([signal, controller.signal]);
     const previous = pendingPreview;
     const operation = { controller, readOnly };
+    const requested = selectedMode ?? preferredMode;
     const current = () => pendingPreview === operation && isReadOnlyAppView(app) === readOnly && accept();
     const assertCurrent = () => {
       requestSignal.throwIfAborted();
@@ -532,13 +639,15 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
     previous?.controller.abort();
     try {
       assertCurrent();
-      if (previewCode === code && (mode === 'image' || viewport.viewer?.available())) {
+      if (previewCode === code && mode === requested && (mode === 'image' || viewport.viewer?.available())) {
+        if (selectedMode === 'image') staticFallback = undefined;
+        preferredMode = requested;
         commit?.();
-        notice(mode === 'image' ? 'staticPreview' : 'ready');
+        noticePreview();
         return;
       }
       notice(readOnly ? 'historyWaiting' : 'waiting');
-      const next = await preparePreview(code, requestSignal, readOnly);
+      const next = await preparePreview(code, requestSignal, readOnly, requested, selectedMode === undefined, assertCurrent);
       if (requestSignal.aborted || !current()) {
         next.discard();
         requestSignal.throwIfAborted();
@@ -549,28 +658,40 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
         throw error;
       }
       mode = next.kind;
+      staticFallback = next.fallback;
       previewCode = code;
+      preferredMode = requested;
       commit?.();
-      notice(mode === 'mesh' ? 'ready' : 'staticPreview');
+      noticePreview();
     } catch (error) {
       if (!requestSignal.aborted && current()) {
-        if (readOnly) notice('historyFailed');
-        else notice('failed', error instanceof Error ? error.message : t('previewError'));
+        const detail = error instanceof Error ? error.message : t('previewError');
+        if (readOnly) notice('historyFailed', selectedMode && detail ? detail : undefined);
+        else notice('failed', detail);
       }
       throw error;
     } finally {
       if (pendingPreview === operation) {
         pendingPreview = undefined;
         if (mode !== 'mesh') viewport.releaseViewer();
+        if (!lifetime.aborted) updateModeControls();
       }
     }
   }
 
   input.addEventListener('input', () => {
     changed();
-    if (previewCode !== input.value) notice('outdated');
-    else notice(mode === 'image' ? 'staticPreview' : 'ready');
+    noticePreview();
   }, { signal: lifetime });
+  for (const button of modeButtons) {
+    button.addEventListener('click', () => void runAction(async () => {
+      const selectedMode = button.dataset.previewMode as PreviewKind;
+      const displayed = previewCode;
+      const code = displayed ?? modelDataSchema.parse({ code: input.value }).code;
+      await updatePreview(code, () => displayed === previewCode && (displayed !== undefined || code === input.value),
+        lifetime, undefined, selectedMode).catch(() => undefined);
+    }), { signal: lifetime });
+  }
   function generatePreview() {
     void runAction(async () => {
       if (isReadOnlyAppView(app)) return;

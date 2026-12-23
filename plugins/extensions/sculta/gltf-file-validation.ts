@@ -11,12 +11,19 @@ const MAX_VALUE = 1e12;
 
 const componentSizes = new Map([[5120, 1], [5121, 1], [5122, 2], [5123, 2], [5125, 4], [5126, 4]]);
 const dimensions = new Map([['SCALAR', 1], ['VEC2', 2], ['VEC3', 3], ['VEC4', 4]]);
+const materialExtensions = {
+  KHR_materials_emissive_strength: { field: 'emissiveStrength', min: 0, max: MAX_VALUE },
+  KHR_materials_ior: { field: 'ior', min: 1, max: 3 },
+  KHR_materials_transmission: { field: 'transmissionFactor', min: 0, max: 1 },
+} as const;
+const materialExtensionNames = Object.keys(materialExtensions);
 type Definition = Record<string, unknown>;
 type Range = { offset: number; size: number; stride?: number };
 type Accessor = {
   offset: number;
   stride: number;
   interleaved: boolean;
+  vertexAligned: boolean;
   count: number;
   width: number;
   component: number;
@@ -119,7 +126,7 @@ function readViews(value: unknown, bufferSize: number): Range[] {
     const offset = integer(range.byteOffset ?? 0, 0, bufferSize);
     const size = integer(range.byteLength, 1, bufferSize - offset);
     const stride = range.byteStride === undefined ? undefined : integer(range.byteStride, 4, 252);
-    if (offset % 4 || (stride !== undefined && stride % 4)) fail('Misaligned GLB buffer view.');
+    if (stride !== undefined && stride % 4) fail('Misaligned GLB buffer view.');
     if (range.target !== undefined && range.target !== 34962 && range.target !== 34963)
       fail('Invalid GLB buffer target.');
     total += size;
@@ -142,7 +149,8 @@ function readAccessors(value: unknown, views: Range[], bin: DataView): Accessor[
     const stride = view.stride ?? width * size;
     const interleaved = stride !== width * size;
     const sliceOffset = interleaved ? offset - offset % stride : offset;
-    if (offset % size || (interleaved && offset % stride + width * size > stride) ||
+    const base = view.offset + offset;
+    if (offset % size || base % size || (interleaved && offset % stride + width * size > stride) ||
         sliceOffset + count * stride > view.size)
       fail('GLB accessor is misaligned or out of bounds.');
     if (entry.normalized !== undefined && (typeof entry.normalized !== 'boolean' ||
@@ -152,7 +160,6 @@ function readAccessors(value: unknown, views: Range[], bin: DataView): Accessor[
     const max = entry.max === undefined ? undefined : vector(entry.max, width);
     total += count * stride;
     if (total > MAX_BUFFER_BYTES) fail('GLB accessors exceed the preview budget.');
-    const base = view.offset + offset;
     let boundsMatch = false;
     if (component === 5126) {
       const lowest = new Array<number>(width).fill(Infinity);
@@ -167,14 +174,27 @@ function readAccessors(value: unknown, views: Range[], bin: DataView): Accessor[
       boundsMatch = min !== undefined && max !== undefined && min.every((bound, field) =>
         Math.fround(bound) === lowest[field] && Math.fround(max[field]) === highest[field]);
     }
-    return { offset: base, stride, interleaved, count, width, component, normalized: entry.normalized === true, boundsMatch };
+    return {
+      offset: base, stride, interleaved, vertexAligned: offset % 4 === 0 && stride % 4 === 0,
+      count, width, component, normalized: entry.normalized === true, boundsMatch,
+    };
   });
 }
 
-function checkMaterials(value: unknown): number {
+function checkExtensions(value: unknown, label: string): Set<string> {
+  const names = new Set<string>();
+  for (const name of list(value, materialExtensionNames.length)) {
+    if (typeof name !== 'string' || !Object.hasOwn(materialExtensions, name) || names.has(name))
+      fail(`Unsupported or repeated GLB ${label} entry.`);
+    names.add(name);
+  }
+  return names;
+}
+
+function checkMaterials(value: unknown, extensionsUsed: ReadonlySet<string>): number {
   const materials = list(value, 256);
   for (const item of materials) {
-    const material = definition(item, ['name', 'pbrMetallicRoughness', 'emissiveFactor', 'alphaMode', 'alphaCutoff', 'doubleSided']);
+    const material = definition(item, ['name', 'pbrMetallicRoughness', 'emissiveFactor', 'alphaMode', 'alphaCutoff', 'doubleSided', 'extensions']);
     if (material.pbrMetallicRoughness !== undefined) {
       const pbr = definition(material.pbrMetallicRoughness, ['baseColorFactor', 'metallicFactor', 'roughnessFactor']);
       if (pbr.baseColorFactor !== undefined) vector(pbr.baseColorFactor, 4, 0, 1);
@@ -188,6 +208,16 @@ function checkMaterials(value: unknown): number {
       fail('Invalid GLB material alpha mode.');
     if (material.doubleSided !== undefined && typeof material.doubleSided !== 'boolean')
       fail('Invalid GLB material sidedness.');
+    if (material.extensions !== undefined) {
+      const extensions = definition(material.extensions, materialExtensionNames);
+      for (const [name, value] of Object.entries(extensions)) {
+        if (!extensionsUsed.has(name)) fail('Undeclared GLB material extension.');
+        const { field, min, max } = materialExtensions[name as keyof typeof materialExtensions];
+        const scalar = definition(value, [field]);
+        if (Object.keys(scalar).length !== 1) fail('Expected a scalar-only GLB material extension.');
+        number(scalar[field], min, max);
+      }
+    }
   }
   return materials.length;
 }
@@ -216,7 +246,7 @@ function meshCounts(value: unknown, accessors: Accessor[], materialCount: number
         const accessor = accessors[integer(attrs[attr], 0, accessors.length - 1)];
         const width = attr.startsWith('TEXCOORD') ? 2 : attr === 'TANGENT' ? 4 : 3;
         const canNormalize = attr === 'COLOR_0' || attr.startsWith('TEXCOORD');
-        if ((accessor.width !== width && !(attr === 'COLOR_0' && accessor.width === 4)) ||
+        if (!accessor.vertexAligned || (accessor.width !== width && !(attr === 'COLOR_0' && accessor.width === 4)) ||
             accessor.count !== position.count || (accessor.component !== 5126 &&
               !(canNormalize && accessor.normalized && [5121, 5123].includes(accessor.component))))
           fail('Invalid GLB vertex attribute.');
@@ -273,18 +303,31 @@ function checkScene(json: Definition, meshes: ReturnType<typeof meshCounts>) {
   });
   const scenes = list(json.scenes, 8, true);
   integer(json.scene ?? 0, 0, scenes.length - 1);
-  const visited = new Set<number>();
+  const childNodes = new Set<number>();
+  for (const { children } of nodes) {
+    for (const child of children) {
+      if (childNodes.has(child)) fail('GLB scene hierarchy repeats a child node.');
+      childNodes.add(child);
+    }
+  }
+  const reachable = new Set<number>();
+  let visits = 0;
   let draws = 0;
   let vertices = 0;
   let elements = 0;
   for (const item of scenes) {
     const scene = definition(item, ['name', 'nodes']);
     const roots = list(scene.nodes, MAX_NODES).map(index => integer(index, 0, nodes.length - 1));
+    if (roots.some(root => childNodes.has(root))) fail('GLB scene hierarchy lists a child node as a root.');
+    // Three.js clones a root reused across scenes. Check each hierarchy and count all of its placements.
+    const visited = new Set<number>();
     const pending = roots.map(index => ({ index, depth: 1 }));
     for (let current = 0; current < pending.length; current++) {
       const { index, depth } = pending[current];
       if (depth > MAX_DEPTH || visited.has(index)) fail('GLB scene contains a cyclic, repeated, or oversized node hierarchy.');
       visited.add(index);
+      reachable.add(index);
+      if (++visits > MAX_NODES) fail('GLB scenes exceed the aggregate node budget.');
       const { mesh, children } = nodes[index];
       if (mesh) {
         draws += mesh.draws;
@@ -297,22 +340,29 @@ function checkScene(json: Definition, meshes: ReturnType<typeof meshCounts>) {
       if (pending.length > MAX_NODES) fail('GLB scene exceeds the node budget.');
     }
   }
-  if (!draws || visited.size !== nodes.length) fail('GLB must contain reachable scene geometry.');
+  if (!draws || reachable.size !== nodes.length) fail('GLB must contain reachable scene geometry.');
 }
 
 /** Verify the supported static subset before passing an external GLB to the renderer. */
 export function validateGlbPreview(bytes: Uint8Array<ArrayBuffer>): void {
   const { json: input, bin } = readGlb(bytes);
-  const json = definition(input, ['asset', 'scene', 'scenes', 'nodes', 'meshes', 'materials', 'accessors', 'bufferViews', 'buffers']);
+  const json = definition(input, [
+    'asset', 'scene', 'scenes', 'nodes', 'meshes', 'materials', 'accessors', 'bufferViews', 'buffers',
+    'extensionsUsed', 'extensionsRequired',
+  ]);
   const asset = definition(json.asset, ['version', 'minVersion', 'generator', 'copyright']);
   if (asset.version !== '2.0' || (asset.minVersion !== undefined && asset.minVersion !== '2.0'))
     fail('GLB preview requires glTF 2.0.');
+  const extensionsUsed = checkExtensions(json.extensionsUsed, 'extensionsUsed');
+  for (const name of checkExtensions(json.extensionsRequired, 'extensionsRequired')) {
+    if (!extensionsUsed.has(name)) fail('Required GLB extensions must be declared in extensionsUsed.');
+  }
   const buffers = list(json.buffers, 1, true);
   const buffer = definition(buffers[0], ['name', 'byteLength']);
   const size = integer(buffer.byteLength, 1, bin.byteLength);
   if (bin.byteLength - size > 3) fail('GLB buffer does not match its BIN chunk.');
   const views = readViews(json.bufferViews, size);
   const accessors = readAccessors(json.accessors, views, bin);
-  const materials = checkMaterials(json.materials);
+  const materials = checkMaterials(json.materials, extensionsUsed);
   checkScene(json, meshCounts(json.meshes, accessors, materials, bin));
 }

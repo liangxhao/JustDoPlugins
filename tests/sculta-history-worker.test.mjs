@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { Worker } from 'node:worker_threads';
 
 import { build } from 'esbuild';
+import { renderPng } from 'sculta-3d';
 
 import { buildHistoryWorker, limitHistoryWasmMemory } from '../plugins/extensions/sculta/history-worker-build.mjs';
 
@@ -58,7 +59,8 @@ test('history worker renders an old script with the CLI default unit and preserv
   const png = await preview('shape = box(4, 3, 2)', 'png');
   assert.equal(png.type, 'result', png.message);
   assert.equal(png.format, 'png');
-  assert.equal(Buffer.from(png.bytes).toString('ascii', 1, 4), 'PNG');
+  const iso = await renderPng('shape = box(4, 3, 2)', 512, { scene: true, strict: true, unit: 'mm', view: 'iso' });
+  assert.ok(Buffer.from(png.bytes).equals(iso), 'History fallback renders one isometric view');
 });
 
 test('history worker rejects invalid, empty and approximate scenes without producing preview bytes', { timeout: 15000 }, async () => {

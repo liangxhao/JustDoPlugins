@@ -36,6 +36,9 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
   })).outputFiles[0].text;
   const directory = await mkdtemp(join(tmpdir(), 'sculta-ui-'));
   const client = new Client({ name: 'Sculta browser fixture', version: '1' });
+  const delayedCode = 'delayed = box(3, 7, 9)';
+  const delayedGlbStarted = Promise.withResolvers();
+  const finishDelayedGlb = Promise.withResolvers();
   let browser, server;
   try {
     await client.connect(new StdioClientTransport({
@@ -53,6 +56,7 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const errors = [];
     const pngFallbackCode = 'body = box(8, 2, 3)';
     const fallbackAttempts = [];
+    let rejectFallbackGlb = true;
     let oversizedPng = true;
     let readOnlyContext = false;
     let savedHistory;
@@ -112,9 +116,13 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
           const chunks = [];
           for await (const chunk of request) chunks.push(chunk);
           const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (input.name === 'export_model' && input.arguments?.code === delayedCode && input.arguments.format === 'glb') {
+            delayedGlbStarted.resolve();
+            await finishDelayedGlb.promise;
+          }
           const fallback = input.name === 'export_model' && input.arguments?.code === pngFallbackCode;
           if (fallback) fallbackAttempts.push(input.arguments.format);
-          const result = fallback && input.arguments.format === 'glb'
+          const result = fallback && input.arguments.format === 'glb' && rejectFallbackGlb
             ? { isError: true, content: [{ type: 'text', text: 'Model export exceeds 3 MiB.' }] }
             : await client.callTool(input);
           if (fallback && input.arguments.format === 'png' && oversizedPng) {
@@ -149,6 +157,10 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const view = page.frameLocator('iframe').frameLocator('iframe');
     const mesh = view.locator('[data-preview="mesh"] canvas');
     await mesh.waitFor();
+    const mode3d = view.getByRole('button', { name: 'Interactive 3D' });
+    const modeImage = view.getByRole('button', { name: 'Static image' });
+    assert.equal(await mode3d.getAttribute('aria-pressed'), 'true');
+    assert.equal(await view.locator('.sculta-stage').getAttribute('data-layout'), 'single');
     const frameImage = async (canvas = mesh) => {
       await canvas.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       return canvas.screenshot();
@@ -190,6 +202,16 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const editor = view.getByRole('textbox', { name: 'Model script' });
     const collapsedToggle = view.getByRole('button', { name: 'Show script' });
     assert.equal(await collapsedToggle.getAttribute('aria-expanded'), 'false');
+    for (const [name, control] of [
+      ['Show script', collapsedToggle], ['Static image', modeImage],
+      ['Grid', view.getByRole('button', { name: 'Grid', exact: true })],
+      ['Wireframe', view.getByRole('button', { name: 'Wireframe' })],
+      ['Fit view', view.getByRole('button', { name: 'Fit view' })],
+    ]) {
+      assert.equal(await control.getAttribute('title'), name);
+      assert.equal(await control.locator('svg').getAttribute('aria-hidden'), 'true');
+      assert.equal((await control.innerText()).trim(), '', `${name} is an icon control`);
+    }
     assert.equal(await view.locator('.sculta-source').count(), 1);
     assert.equal(await view.locator('.sculta-source').isVisible(), false);
     const mirror = view.locator('.sculta-script-highlight');
@@ -199,6 +221,8 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const collapsedBounds = await mesh.boundingBox();
     await collapsedToggle.press('Enter');
     await editor.waitFor({ state: 'visible' });
+    assert.equal(await view.getByRole('button', { name: 'Hide script' }).getAttribute('title'), 'Hide script');
+    assert.equal(await view.getByRole('button', { name: 'Generate preview' }).locator('svg').count(), 1);
     assert.ok((await mesh.boundingBox()).width < collapsedBounds.width, 'The default view gives the model the full width');
     assert.equal(await mirror.getAttribute('aria-hidden'), 'true');
     assert.equal(await mirror.textContent(), code);
@@ -210,6 +234,10 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
       page.evaluate(params => globalThis.bridge.callTool(params), { name, arguments: args });
     const beforeViewControls = await page.evaluate(() => globalThis.nativeToolAttempts);
     const directions = view.getByRole('combobox', { name: 'View direction' });
+    assert.equal(await directions.getAttribute('title'), 'View direction');
+    await directions.press('ArrowDown');
+    await view.locator('.sculta-stage[data-layout="quad"]').waitFor();
+    await directions.selectOption('single');
     await directions.selectOption('front');
     const front = await frameImage();
     await directions.selectOption('top');
@@ -283,6 +311,8 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     ]) {
       await page.setViewportSize({ width, height: 700 });
       await page.emulateMedia({ reducedMotion });
+      assert.ok(await mode3d.isVisible() && await modeImage.isVisible());
+      assert.ok(await view.locator('.sculta-preview-bar').evaluate(bar => bar.scrollWidth <= bar.clientWidth));
       const draft = `${code}\n${`# ${reducedMotion} 中文 <script> ${'indent '.repeat(30)}\n`.repeat(32)}`;
       await editor.fill(draft);
       assert.equal(await mirror.textContent(), draft);
@@ -421,12 +451,77 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     assert.match(await view.locator('.sculta-preview-footer .sculta-status').innerText(), /static preview/);
     assert.deepEqual(fallbackAttempts, ['glb', 'png', 'glb', 'png']);
 
-    await view.getByRole('button', { name: 'Show script' }).click();
-    await editor.fill(nextCode);
-    await editor.press('Control+Enter');
+    assert.equal(await modeImage.getAttribute('aria-pressed'), 'true');
+    await mode3d.click();
+    await view.locator('.sculta-status[data-error]').waitFor();
+    assert.ok(await png.isVisible(), 'A failed 3D retry keeps the current image');
+    assert.deepEqual(fallbackAttempts, ['glb', 'png', 'glb', 'png', 'glb']);
+    rejectFallbackGlb = false;
+    await mode3d.press('Space');
     await mesh.waitFor();
     await png.waitFor({ state: 'detached' });
-    assert.equal(await directions.isVisible(), true, 'A new valid model restores live view controls');
+    assert.equal(await directions.isVisible(), true, 'Retrying the unchanged model restores the 3D controls');
+    assert.equal(await mode3d.getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(fallbackAttempts, ['glb', 'png', 'glb', 'png', 'glb', 'glb']);
+
+    await modeImage.click();
+    await png.waitFor();
+    await mesh.waitFor({ state: 'detached' });
+    assert.equal(await modeImage.getAttribute('aria-pressed'), 'true');
+    await mode3d.click();
+    await mesh.waitFor();
+    await png.waitFor({ state: 'detached' });
+
+    await view.getByRole('button', { name: 'Show script' }).click();
+    assert.equal(await editor.inputValue(), pngFallbackCode);
+    const lantern = [
+      'base = cyl(25, 4, segs=64) | mat("base", color=(0.7,0.1,0.04))',
+      'lens = cyl(12, 16) | move(0,0,34) | mat("glass", color=(0.43,0.67,1.0), transmission=0.85, ior=1.46)',
+      'bulb = sphere(5) | move(0,0,32) | mat("light", emissive=(1,0.8,0.1), emissive_strength=3)',
+    ].join('\n');
+    await editor.fill(lantern);
+    await editor.press('Control+Enter');
+    await view.locator('.sculta-status[data-ready]').waitFor();
+    assert.ok(await mesh.isVisible(), 'Sculta glass and emissive materials retain the interactive model');
+    const lanternFrame = await frameImage();
+    await view.locator('.sculta-stage').press('ArrowRight');
+    assert.equal((await frameImage()).equals(lanternFrame), false, 'The glass model can orbit');
+
+    const beforeContextLoss = await frameImage();
+    const callsBeforeLoss = await page.evaluate(() => globalThis.nativeToolAttempts);
+    const stage = view.locator('.sculta-stage');
+    await mesh.evaluate(canvas => {
+      const extension = canvas.getContext('webgl2').getExtension('WEBGL_lose_context');
+      canvas.restoreTestContext = () => extension.restoreContext();
+      canvas.dataset.restoreProbe = 'same-view';
+      extension.loseContext();
+    });
+    const outage = stage.getByRole('status').filter({ hasText: '3D rendering paused' });
+    await outage.waitFor();
+    assert.equal(await directions.isVisible(), false);
+    assert.equal(await view.locator('.sculta-status[data-ready]').isVisible(), false);
+    assert.ok(await mode3d.isEnabled() && await modeImage.isEnabled());
+    await editor.fill(delayedCode);
+    await editor.press('Control+Enter');
+    await delayedGlbStarted.promise;
+    await editor.evaluate((input, original) => {
+      input.value = original;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, lantern);
+    finishDelayedGlb.resolve();
+    await view.locator('[data-preview-mode="mesh"]:enabled').waitFor();
+    assert.equal(await mesh.count(), 1);
+    assert.equal(await mesh.getAttribute('data-restore-probe'), 'same-view', 'A stale export leaves the recoverable canvas intact');
+    assert.equal(await page.evaluate(() => globalThis.nativeToolAttempts), callsBeforeLoss + 1);
+    await page.setViewportSize({ width: 1100, height: 690 });
+    assert.ok(await outage.isVisible());
+    await page.setViewportSize({ width: 1200, height: 700 });
+    await mesh.evaluate(canvas => canvas.restoreTestContext());
+    await outage.waitFor({ state: 'hidden' });
+    assert.equal(await mesh.getAttribute('data-restore-probe'), 'same-view');
+    assert.ok(await directions.isVisible());
+    await assertFrameRestored(beforeContextLoss, 'WebGL recovery redraws the model from the original camera');
+    assert.equal(await page.evaluate(() => globalThis.nativeToolAttempts), callsBeforeLoss + 1);
 
     await page.evaluate(() => globalThis.bridge.teardownResource({}));
     await mesh.waitFor({ state: 'detached' });
@@ -546,9 +641,10 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const staticHistory = await context.newPage();
     staticHistory.on('pageerror', error => errors.push(error.message));
     await staticHistory.addInitScript(() => {
+      window.scultaWebglDisabled = true;
       const getContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-        return type === 'webgl2' ? null : getContext.call(this, type, ...args);
+        return type === 'webgl2' && window.scultaWebglDisabled ? null : getContext.call(this, type, ...args);
       };
     });
     await staticHistory.goto(`http://127.0.0.1:${server.address().port}`);
@@ -556,11 +652,21 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const staticPreview = staticHistoryView.locator('[data-preview="image"] img');
     await staticPreview.waitFor();
     assert.ok(await staticPreview.evaluate(element => element.naturalWidth > 0));
+    assert.match(await staticHistoryView.locator('.sculta-status').innerText(), /WebGL 2 is unavailable/);
+    const restore3d = staticHistoryView.getByRole('button', { name: 'Interactive 3D' });
+    await restore3d.click();
+    await staticHistoryView.locator('.sculta-status[data-error]').waitFor();
+    assert.ok(await staticPreview.isVisible());
     await staticHistoryView.getByRole('button', { name: 'Show script' }).click();
     assert.equal(await staticHistoryView.getByRole('textbox', { name: 'Model script' }).inputValue(), code);
+    await staticPreview.evaluate(image => { image.ownerDocument.defaultView.scultaWebglDisabled = false; });
+    await restore3d.click();
+    const recoveredMesh = staticHistoryView.locator('[data-preview="mesh"] canvas');
+    await recoveredMesh.waitFor();
+    await staticPreview.waitFor({ state: 'detached' });
     await assertHistoryAuthorities(staticHistory);
     await staticHistory.evaluate(() => globalThis.bridge.teardownResource({}));
-    await staticPreview.waitFor({ state: 'detached' });
+    await recoveredMesh.waitFor({ state: 'detached' });
     await staticHistory.close();
 
     const abandonedHistory = await context.newPage();
@@ -640,6 +746,7 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     assert.equal(await fileView.locator('[data-file-preview] canvas').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
+    finishDelayedGlb.resolve();
     await browser?.close();
     if (server?.listening) await new Promise(resolve => server.close(resolve));
     await client.close();

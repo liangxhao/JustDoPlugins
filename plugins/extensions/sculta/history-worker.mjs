@@ -34,7 +34,7 @@ async function render(data) {
       throw new Error('The saved script did not create any model parts or instances.');
 
     operation = 'export';
-    const preview = format === 'glb' ? session.exportSceneBytes('glb') : session.exportScenePngBytes(512);
+    const preview = format === 'glb' ? session.exportSceneBytes('glb') : session.exportScenePngBytes(512, 'iso');
     if (!preview.byteLength || preview.byteLength > MAX_OUTPUT_BYTES)
       throw new Error('The history preview exceeds 3 MiB or contains no geometry.');
     // Sculta's JS API normally returns its own exact copy of the WASM result.

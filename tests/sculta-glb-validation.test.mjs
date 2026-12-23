@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { exportMesh } from 'sculta-3d';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const built = await build({
   entryPoints: ['plugins/extensions/sculta/gltf-file-validation.ts'],
@@ -19,6 +20,8 @@ const scultaFile = Buffer.from(await exportMesh([
   'peg = cyl(0.5, 4) | move(8, 0, 0)',
   '_pin = cyl(0.25, 1)',
   'inst(_pin, at=[(0,0,2),(2,0,2)], name="pin")',
+  'glass = cyl(2, 4, segs=24) | move(0,0,6) | mat("glass", transmission=0.8, ior=1.46)',
+  'lamp = sphere(0.75) | move(0,0,6) | mat("lamp", emissive=(1,0.8,0.1), emissive_strength=3)',
 ].join('\n'), 'glb', { scene: true, strict: true }));
 const glbJsonEnd = 20 + scultaFile.readUInt32LE(12);
 const scultaJson = JSON.parse(scultaFile.subarray(20, glbJsonEnd).toString('utf8'));
@@ -47,9 +50,17 @@ function modified(update, bin = scultaBin) {
   return glb(json, bin);
 }
 
-test('static GLB preview accepts a real Sculta scene with basic materials and repeated mesh instances', () => {
+function loadGlb(bytes) {
+  return new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+}
+
+test('GLB preview accepts a real Sculta lamp with scalar glass, emission and repeated mesh instances', () => {
   assert.ok(scultaJson.nodes.length > scultaJson.meshes.length);
+  assert.deepEqual(scultaJson.extensionsUsed, [
+    'KHR_materials_emissive_strength', 'KHR_materials_ior', 'KHR_materials_transmission',
+  ]);
   assert.doesNotThrow(() => validateGlbPreview(scultaFile));
+  assert.doesNotThrow(() => validateGlbPreview(modified(json => { json.extensionsRequired = json.extensionsUsed; })));
 });
 
 test('static GLB preview rejects unsupported resources before rendering', () => {
@@ -58,6 +69,24 @@ test('static GLB preview rejects unsupported resources before rendering', () => 
   assert.throws(() => validateGlbPreview(modified(json => { json.extensionsUsed = ['EXT_mesh_gpu_instancing']; })), /extensionsUsed/);
   assert.throws(() => validateGlbPreview(modified(json => { json.accessors[0].sparse = { count: 1 }; })), /sparse/);
   assert.throws(() => validateGlbPreview(scultaFile.subarray(0, -4)), /header/);
+});
+
+test('GLB preview rejects material extensions that request textures or use invalid scalar fields', () => {
+  const transmission = 'KHR_materials_transmission';
+  const options = json => json.materials.find(material => material.extensions?.[transmission]).extensions[transmission];
+  assert.throws(() => validateGlbPreview(modified(json => {
+    options(json).transmissionTexture = { index: 0 };
+  })), /transmissionTexture/);
+  assert.throws(() => validateGlbPreview(modified(json => {
+    options(json).transmissionFactor = 2;
+  })), /invalid numeric value/);
+  assert.throws(() => validateGlbPreview(modified(json => {
+    json.extensionsUsed = json.extensionsUsed.filter(extension => extension !== transmission);
+  })), /Undeclared GLB material extension/);
+  assert.throws(() => validateGlbPreview(modified(json => {
+    json.extensionsUsed = json.extensionsUsed.filter(extension => extension !== transmission);
+    json.extensionsRequired = [transmission];
+  })), /Required GLB extensions/);
 });
 
 test('static GLB preview rejects out-of-bounds buffer views, accessors, and triangle indices', () => {
@@ -70,6 +99,33 @@ test('static GLB preview rejects out-of-bounds buffer views, accessors, and tria
   const accessor = scultaJson.accessors[primitive.indices];
   badIndices.writeUInt16LE(65535, scultaJson.bufferViews[accessor.bufferView].byteOffset);
   assert.throws(() => validateGlbPreview(modified(() => {}, badIndices)), /triangle index/);
+});
+
+test('static GLB preview accepts two-byte index alignment and rejects misaligned component reads', async () => {
+  const primitive = scultaJson.meshes[0].primitives[0];
+  const index = scultaJson.accessors[primitive.indices];
+  const indexView = scultaJson.bufferViews[index.bufferView];
+  assert.equal(index.componentType, 5123);
+  const offset = scultaBin.length + 2;
+  const length = offset + indexView.byteLength;
+  const bin = Buffer.alloc((length + 3) & ~3);
+  scultaBin.copy(bin);
+  scultaBin.copy(bin, offset, indexView.byteOffset, indexView.byteOffset + indexView.byteLength);
+  const relocated = modified(json => {
+    json.bufferViews[index.bufferView].byteOffset = offset;
+    json.buffers[0].byteLength = length;
+  }, bin);
+  assert.doesNotThrow(() => validateGlbPreview(relocated));
+  const { scene } = await loadGlb(relocated);
+  assert.ok(scene.children.length > 0);
+
+  assert.throws(() => validateGlbPreview(modified(json => {
+    json.bufferViews[index.bufferView].byteOffset++;
+  })), /Misaligned|misaligned/);
+  const position = scultaJson.accessors[primitive.attributes.POSITION];
+  assert.throws(() => validateGlbPreview(modified(json => {
+    json.bufferViews[position.bufferView].byteOffset += 2;
+  })), /Misaligned|misaligned/);
 });
 
 test('static GLB preview verifies declared position bounds against stored coordinates', () => {
@@ -102,7 +158,51 @@ test('static GLB preview limits repeated nodes, hierarchy depth, and expanded ge
     scenes: [{ nodes: Array.from({ length: 300 }, (_, i) => i) }],
   };
   assert.throws(() => validateGlbPreview(glb(json, bin)), /instances exceed/);
+  json.nodes = Array.from({ length: 100 }, () => ({ mesh: 0 }));
+  json.scenes = Array.from({ length: 3 }, () => ({ nodes: Array.from({ length: 100 }, (_, i) => i) }));
+  assert.throws(() => validateGlbPreview(glb(json, bin)), /instances exceed/);
   json.nodes = Array.from({ length: 30 }, (_, i) => i < 29 ? { children: [i + 1] } : { mesh: 0 });
   json.scenes = [{ nodes: [0] }];
   assert.throws(() => validateGlbPreview(glb(json, bin)), /hierarchy/);
+});
+
+test('static GLB preview accepts shared roots across scenes and keeps the designated default scene', async () => {
+  const variants = modified(json => {
+    const sharedRoot = json.scenes[0].nodes[0];
+    const variantRoot = json.nodes.length;
+    json.nodes.push({ mesh: 0, translation: [0.5, 0, 0] });
+    json.scenes.push({ name: 'Alternate', nodes: [sharedRoot, variantRoot] });
+    json.scene = 1;
+  });
+  assert.doesNotThrow(() => validateGlbPreview(variants));
+  const { scene, scenes } = await loadGlb(variants);
+  assert.equal(scene, scenes[1]);
+  assert.equal(scene.name, 'Alternate');
+  assert.equal(scene.children.length, 2);
+  assert.notEqual(scene.children[0], scenes[0].children[0]);
+  assert.equal(scene.children[1].position.x, 0.5);
+});
+
+test('static GLB preview bounds the scene placements and requires each node to be reachable', () => {
+  assert.throws(() => validateGlbPreview(modified(json => {
+    json.nodes = Array.from({ length: 65 }, (_, index) => index === 0 ? { mesh: 0 } : {});
+    json.scenes = Array.from({ length: 8 }, () => ({ nodes: Array.from({ length: 65 }, (_, i) => i) }));
+  })), /aggregate node budget/);
+  assert.throws(() => validateGlbPreview(modified(json => { json.nodes.push({ mesh: 0 }); })), /reachable/);
+});
+
+test('static GLB preview enforces one parent across scenes and only accepts roots at scene level', () => {
+  assert.throws(() => validateGlbPreview(modified(json => {
+    const alternateRoot = json.nodes.length;
+    json.nodes.push({ children: [json.scenes[0].nodes[0]] });
+    json.scenes.push({ nodes: [alternateRoot] });
+  })), /child node as a root/);
+  assert.throws(() => validateGlbPreview(modified(json => {
+    const [first, second] = json.scenes[0].nodes.splice(0, 2);
+    const child = json.nodes.length;
+    json.nodes.push({ mesh: 0 });
+    json.nodes[first].children = [child];
+    json.nodes[second].children = [child];
+    json.scenes.push({ nodes: [first] }, { nodes: [second] });
+  })), /repeats a child node/);
 });

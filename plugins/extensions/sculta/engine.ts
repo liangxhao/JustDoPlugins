@@ -90,7 +90,7 @@ export function createModelEngine(directory: string) {
   const shutdown = new AbortController();
   let running = 0;
 
-  async function evaluate(code: string, format?: Format, requestSignal?: AbortSignal) {
+  async function evaluate(code: string, format?: Format, requestSignal?: AbortSignal, view?: 'iso') {
     const signal = requestSignal ? AbortSignal.any([shutdown.signal, requestSignal]) : shutdown.signal;
     signal.throwIfAborted();
     if (running >= MAX_CONCURRENT_RUNS) throw new Error('BUSY: Sculta is already processing two operations.');
@@ -111,6 +111,7 @@ export function createModelEngine(directory: string) {
           'eval', '--strict', '--json', '--scene', '--unit', 'mm',
           ...(file ? ['--out', `model.${format}`] : []),
           ...(format === 'png' ? ['--size', '512'] : []),
+          ...(format === 'png' && view === 'iso' ? ['--view', 'iso'] : []),
           '-',
         ], {
           cwd: temp ?? engineDirectory,
@@ -191,8 +192,8 @@ export function createModelEngine(directory: string) {
         warnings: warnings.slice(0, 8).map(warning => engineMessage(warning)),
       };
     },
-    async export(code: string, format: Format, signal?: AbortSignal) {
-      const { bytes } = await evaluate(code, format, signal);
+    async export(code: string, format: Format, signal?: AbortSignal, view?: 'iso') {
+      const { bytes } = await evaluate(code, format, signal, view);
       if (!bytes) throw new Error('Sculta export is unavailable.');
       return { blob: bytes.toString('base64'), extension: format, mimeType: modelExportMimeTypes[format] };
     },
