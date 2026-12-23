@@ -157,6 +157,7 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const view = page.frameLocator('iframe').frameLocator('iframe');
     const mesh = view.locator('[data-preview="mesh"] canvas');
     await mesh.waitFor();
+    assert.equal(await view.locator('#status [data-read-only-indicator]').count(), 0);
     const mode3d = view.getByRole('button', { name: 'Interactive 3D' });
     const modeImage = view.getByRole('button', { name: 'Static image' });
     assert.equal(await mode3d.getAttribute('aria-pressed'), 'true');
@@ -550,6 +551,15 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     assert.equal(await historyView.getByRole('button', { name: 'Generate preview' }).isVisible(), false);
     const historyMesh = historyView.locator('[data-preview="mesh"] canvas');
     await historyMesh.waitFor();
+    const readOnlyStatus = historyView.locator('#status');
+    const lock = readOnlyStatus.getByRole('img', { name: 'Read-only' });
+    await lock.waitFor();
+    assert.equal(await readOnlyStatus.textContent(), '');
+    assert.equal(await lock.getAttribute('title'), 'Read-only');
+    await history.evaluate(() => globalThis.bridge.setHostContext({ locale: 'zh-CN' }));
+    await readOnlyStatus.getByRole('img', { name: '只读预览' }).waitFor();
+    await history.evaluate(() => globalThis.bridge.setHostContext({ locale: 'en' }));
+    await lock.waitFor();
     const beforeHistoryOrbit = await frameImage(historyMesh);
     await historyView.locator('[data-preview="mesh"]').press('ArrowRight');
     assert.ok(!(await frameImage(historyMesh)).equals(beforeHistoryOrbit), 'The restored model can be orbited');

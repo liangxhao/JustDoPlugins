@@ -179,6 +179,10 @@ body > header svg {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#status [data-read-only-indicator] {
+  display: inline-flex;
+  vertical-align: middle;
+}
 #status.error {
   color: #d64b55;
   flex: 1 0 100%;

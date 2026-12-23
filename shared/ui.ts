@@ -251,6 +251,7 @@ const icons: Record<string, string> = {
   chartAdd: '<path d="M2.5 3.5v10h11M5.5 10V8m3 2V5.5m2.75 1.25V2.25m-2.25 2.25h4.5"/>',
   duplicate: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 2.5h-6.5A1.5 1.5 0 0 0 2.5 4v6.5"/>',
   close: '<path d="m4.25 4.25 7.5 7.5m0-7.5-7.5 7.5"/>',
+  lock: '<rect x="3.5" y="7" width="9" height="7" rx="1.25"/><path d="M5.5 7V4.75a2.5 2.5 0 0 1 5 0V7M8 10v1.5"/>',
   link: '<path d="m7 5.5 2-2a2.5 2.5 0 1 1 3.5 3.5l-2 2m-1.5 1.5-2 2a2.5 2.5 0 1 1-3.5-3.5l2-2m.5 3 4-4"/>',
   filterClear: '<path d="M2 3h12l-4 4.75M2 3l4.5 5.25v4l2 1.25v-3m2-.5 3 3m0-3-3 3"/>',
   layout: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M2 6h12M8 6v7.5"/>',
@@ -352,6 +353,10 @@ export function mountApp(
   const library = document.querySelector<HTMLElement>('#library')!;
   const title = document.querySelector<HTMLInputElement>('.title')!;
   const status = document.querySelector<HTMLElement>('#status')!;
+  const readOnlyIcon = document.createElement('span');
+  readOnlyIcon.dataset.readOnlyIndicator = '';
+  readOnlyIcon.setAttribute('role', 'img');
+  readOnlyIcon.innerHTML = iconMarkup('lock');
   const fileError = document.querySelector<HTMLElement>('.file-open-error')!;
   const fileErrorHeading = fileError.querySelector('strong')!;
   const fileErrorDetail = fileError.querySelector('span')!;
@@ -429,6 +434,8 @@ export function mountApp(
     button.append(label);
   }
   function labels() {
+    readOnlyIcon.title = t('readOnly');
+    readOnlyIcon.setAttribute('aria-label', t('readOnly'));
     title.setAttribute('aria-label', t('documentTitle'));
     const sourceFile = current?.sourceFile;
     const sourceReadOnly = Boolean(sourceFile && !sourceFile.writable);
@@ -499,9 +506,12 @@ export function mountApp(
   );
   function notice(text: string, error = false) {
     const readOnly = readOnlyView() || Boolean(filePreview || (current?.sourceFile && !current.sourceFile.writable));
-    const message =
-      readOnly && text && text !== t('readOnly') && !error ? `${text} · ${t('readOnly')}` : text;
-    status.textContent = message;
+    const showReadOnlyIcon = readOnly && Boolean(text) && !error;
+    const message = showReadOnlyIcon && text === t('readOnly') ? '' : text;
+    if (showReadOnlyIcon) {
+      status.replaceChildren(readOnlyIcon);
+      if (message) status.append(` ${message}`);
+    } else status.textContent = message;
     status.title = message;
     status.classList.toggle('error', error);
     status.classList.toggle('important', error || readOnly);

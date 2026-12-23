@@ -1,6 +1,6 @@
 {
   "name": "@local-mcp/sculta",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "mcpApp": { "contractVersion": 1 },
   "description": "Create, edit, preview, and export scripted 3D models.",
   "type": "module",
