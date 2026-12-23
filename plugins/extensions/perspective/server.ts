@@ -228,7 +228,7 @@ startServer(
     },
   ],
   {
-    icons: appIcons(frameSvgIcon(treemapIcon, '#eaf9f5'), frameSvgIcon(treemapIcon, '#bfe9df')),
+    icons: appIcons(frameSvgIcon(treemapIcon, '#79c6b5', 0), frameSvgIcon(treemapIcon, '#bfe9df', 0)),
     instructions: [
       'Start from the user’s records with analyze_data or from supplied file contents with import_analysis.',
       'Use query_analysis to verify calculated results from a saved panel.',

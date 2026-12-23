@@ -1,10 +1,11 @@
 import type { Icon } from '@modelcontextprotocol/sdk/types.js';
 
-export function frameSvgIcon(source: string, background: string) {
+export function frameSvgIcon(source: string, background: string, padding = 4) {
   // The source is a bundled SVG. Preserve its viewBox and paths, only size it within the tile.
+  const size = 32 - 2 * padding;
   const inset = source.trim().replace(/^<svg\b[^>]*>/, root =>
     root.replace(/\s(?:width|height)="[^"]*"/g, '')
-      .replace('<svg', '<svg x="4" y="4" width="24" height="24"'));
+      .replace('<svg', `<svg x="${padding}" y="${padding}" width="${size}" height="${size}"`));
   return `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="${background}"/>${inset}</svg>`;
 }
 

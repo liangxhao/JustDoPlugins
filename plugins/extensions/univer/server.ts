@@ -139,7 +139,7 @@ startServer(
     },
   ],
   {
-    icons: appIcons(frameSvgIcon(univerMark, '#f3f2ff'), frameSvgIcon(univerMark, '#e4e2ff')),
+    icons: appIcons(frameSvgIcon(univerMark, '#ad9af0'), frameSvgIcon(univerMark, '#e4e2ff')),
     close: operations.close,
     instructions: [
       'Create and open a workbook from user-supplied headers and rows with create_spreadsheet.',
