@@ -82,8 +82,9 @@ function savedDocument(messages: readonly unknown[], kind: Kind, sessionKey: str
     ) return;
     const modelToolName = `${kind}__${toolName}`;
     if (nested) {
+      // Native history may omit oversized inputs while retaining the exact result.
       if (message?.display !== true || message.excludeFromContext !== true ||
-          activity?.isError !== false || !record(activity.input) ||
+          activity?.isError !== false ||
           typeof activity.runId !== 'string' || !activity.runId ||
           typeof activity.parentToolCallId !== 'string' || !activity.parentToolCallId ||
           activity.toolCallId !== callId || activity.toolName !== modelToolName) return;

@@ -172,6 +172,7 @@ test('Sculta pins creation and open receipts to immutable script revisions', asy
 
   for (const receipt of [created, opened]) {
     f.origin(receipt, true, receipt === opened ? 'open_document' : 'create_model');
+    if (receipt === created) f.messages[0].details.input = '[Nested tool input omitted: exceeds display limit]';
     const { data: original, historySnapshot, ...reference } = receipt;
     assert.equal(historySnapshot, 1);
     const bytes = Buffer.from(JSON.stringify(original));
@@ -229,10 +230,11 @@ test('reads a large original Univer workbook in bounded chunks using exact top-l
   assert.deepEqual(Buffer.concat([Buffer.from(first.blob, 'base64'), Buffer.from(second.blob, 'base64')]), bytes);
 });
 
-test('uses native nested results and distinguishes the original revision from the latest saved Perspective result', async t => {
+test('restores the latest Perspective revision from native nested history even when the original input was omitted', async t => {
   const f = fixture(t, 'perspective');
   const original = await f.store.create('Analysis', { rows: [{ city: 'London' }], config: {} });
   f.origin(original, true);
+  f.messages[0].details.input = '[Nested tool input omitted: exceeds display limit]';
   const [ok, desc] = await f.read();
   assert.equal(ok, true);
   assert.equal(desc.document.revision, 1);
