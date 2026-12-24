@@ -99,7 +99,6 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   actions.hidden = readOnly;
   const chooser = readOnly ? undefined : createChartChooser(text, () => sourceSchema, events.signal);
   const create = button('create', text('新增图表', 'Add chart'), 'chartAdd');
-  create.className = 'analysis-primary';
   if (chooser) create.popoverTargetElement = chooser.popover;
   const settings = button('settings', text('分析设置', 'Analysis settings'));
   settings.setAttribute('aria-expanded', 'false');
@@ -154,7 +153,6 @@ mountApp('Perspective', async (container, changed, app, _initialDocument, reques
   empty.dataset.analysisEmpty = '';
   if (!readOnly) {
     const importButton = button('import', text('导入数据', 'Import data'), 'import');
-    importButton.className = 'analysis-primary';
     importButton.dataset.analysisImport = '';
     importButton.addEventListener('click', openImport, { signal: events.signal });
     empty.append(importButton);

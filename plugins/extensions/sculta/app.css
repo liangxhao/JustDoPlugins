@@ -9,7 +9,6 @@
   --sculta-line: #d6dee7;
   --sculta-caption: #566674;
   --sculta-accent: #185e4e;
-  --sculta-accent-ink: #fff;
   --sculta-accent-soft: #e0efe9;
   --sculta-grid: #4d638a15;
   --sculta-grid-major: #4d638a24;
@@ -34,7 +33,6 @@
   --sculta-line: #3a4654;
   --sculta-caption: #adb9c6;
   --sculta-accent: #a3decb;
-  --sculta-accent-ink: #142e28;
   --sculta-accent-soft: #284039;
   --sculta-grid: #a6bed018;
   --sculta-grid-major: #a6bed027;
@@ -270,12 +268,13 @@
 }
 
 .sculta-generate {
-  background: var(--sculta-accent);
-  color: var(--sculta-accent-ink);
+  border-color: var(--sculta-line);
+  background: var(--sculta-panel);
 }
 
-.sculta-generate:hover {
-  background: color-mix(in srgb, var(--sculta-accent) 91%, var(--sculta-ink));
+.sculta-generate:enabled:hover {
+  background: var(--sculta-accent-soft);
+  color: var(--sculta-accent);
 }
 
 :is(.sculta-editor, .sculta-mesh-preview) :is(button, .sculta-stage):focus-visible,

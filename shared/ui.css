@@ -6,7 +6,6 @@
   --line: #e5e8ef;
   --surface: #f6f8fb;
   --accent: #5365dc;
-  --accent-ink: #fff;
   --muted: #7c8495;
 }
 :root[data-theme='dark'] {
@@ -16,7 +15,6 @@
   --line: #343947;
   --surface: #222734;
   --accent: #9aa9ff;
-  --accent-ink: #181b23;
   --muted: #a7afbe;
 }
 * {
@@ -63,7 +61,10 @@ body > header {
   display: flex;
   flex: none;
   gap: 2px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--line);
 }
+.toolbar-save:not(:has(button:not([hidden]))) { display: none; }
 body > header button[data-action='rename'] {
   display: none;
 }
@@ -136,7 +137,7 @@ body > header button {
   gap: 6px;
   padding: 0 8px;
 }
-body > header button:hover {
+body > header button:enabled:hover {
   background: var(--surface);
   border-color: var(--line);
 }
@@ -156,12 +157,23 @@ body > header button:disabled {
   opacity: 0.4;
   cursor: default;
 }
-body > header button.primary {
-  background: var(--accent);
-  color: var(--accent-ink);
-  padding: 0 12px;
+body > header button:is([data-action='save'], [data-action='saveCopy']) {
+  inline-size: 32px;
+  padding: 0;
+  position: relative;
 }
-body > header svg {
+.toolbar-save[data-unsaved] button:is([data-action='save'], [data-action='saveCopy']):enabled::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+body > header svg,
+.library-actions svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -328,16 +340,22 @@ body > header svg {
 .library-welcome small { display: block; color: var(--muted); line-height: 1.6; }
 .library-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 12px; }
 .library-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   min-height: 36px;
-  padding: 6px 16px;
+  padding: 6px 13px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  background: var(--surface);
+  background: Canvas;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
-.library-actions button:first-child { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.library-actions button:enabled:hover {
+  background: var(--surface);
+  border-color: color-mix(in srgb, CanvasText 16%, var(--line));
+}
 .library-documents h2 { font-size: 15px; margin: 0 0 12px; }
 [data-document-search] {
   width: min(100%, 360px);

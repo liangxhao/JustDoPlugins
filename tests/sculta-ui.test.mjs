@@ -157,6 +157,14 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const view = page.frameLocator('iframe').frameLocator('iframe');
     const mesh = view.locator('[data-preview="mesh"] canvas');
     await mesh.waitFor();
+    const saveButton = view.getByRole('button', { name: 'Save', exact: true });
+    const saveIndicator = () => saveButton.evaluate(button => getComputedStyle(button, '::after').content);
+    const saveBackground = () => saveButton.evaluate(button => getComputedStyle(button).backgroundColor);
+    assert.equal(await saveIndicator(), 'none');
+    const restingBackground = await saveBackground();
+    await saveButton.hover();
+    assert.notEqual(await saveBackground(), restingBackground, 'Hovering highlights the save icon');
+    await page.mouse.move(1, 100);
     assert.equal(await view.locator('#status [data-read-only-indicator]').count(), 0);
     const mode3d = view.getByRole('button', { name: 'Interactive 3D' });
     const modeImage = view.getByRole('button', { name: 'Static image' });
@@ -403,8 +411,13 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     assert.equal(await editor.inputValue(), nextCode);
     assert.equal(await mirror.textContent(), nextCode, 'Model changes refresh the displayed highlighting');
     await view.locator('.sculta-status').filter({ hasText: 'Preview updated' }).waitFor();
-    await view.locator('button[data-action="save"]').click();
+    assert.notEqual(await saveIndicator(), 'none', 'Unsaved changes display the indicator');
+    await saveButton.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await saveButton.evaluate(button => button.matches(':focus-visible')), true);
+    await page.keyboard.press('Enter');
     await view.locator('#status').filter({ hasText: /^Saved$/ }).waitFor();
+    assert.equal(await saveIndicator(), 'none', 'Saving clears the indicator');
     const { structuredContent: saved } = await client.callTool({
       name: 'read_document', arguments: { id: snapshot.documentId },
     });

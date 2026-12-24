@@ -336,7 +336,7 @@ export function mountApp(
     ? options.maxFileBytes(name) : options.maxFileBytes ?? MAX_FILE_BYTES;
   const allowEmptyDocument = options.allowEmptyDocument !== false;
   document.documentElement.dataset.appKind = options.kind;
-  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button>${allowEmptyDocument ? '<button data-action="new"></button>' : ''}<button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy"></button></span><span class="toolbar-save"><button data-action="sourceView" hidden></button><button class="primary" data-action="save"></button></span></div></header><div data-app-content><p class="file-open-error" role="alert" tabindex="0" hidden><strong></strong><span></span></p><div class="history-result" hidden><p role="status"></p><button type="button" hidden></button></div><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
+  document.body.innerHTML = `<header data-app-toolbar><div class="toolbar-row"><button data-action="library"></button><input data-app-title class="title" maxlength="120" aria-label="Title"/><span id="status" role="status"></span><span class="toolbar-actions"><button data-action="rename"></button>${allowEmptyDocument ? '<button data-action="new"></button>' : ''}<button data-action="import"></button><button data-action="export"></button><button data-action="reload"></button><button data-action="saveCopy" aria-describedby="status"></button></span><span class="toolbar-save"><button data-action="sourceView" hidden></button><button data-action="save" aria-describedby="status"></button></span></div></header><div data-app-content><p class="file-open-error" role="alert" tabindex="0" hidden><strong></strong><span></span></p><div class="history-result" hidden><p role="status"></p><button type="button" hidden></button></div><main id="editor" hidden></main><main id="library"></main></div><input type="file" id="file" accept=".csv,.tsv,.json"/>`;
   const container = document.querySelector<HTMLElement>('#editor')!;
   async function withInputLocked<T>(operation: () => Promise<T>) {
     const stages = Array.from(container.children, child => ({
@@ -477,10 +477,9 @@ export function mountApp(
         (action === 'saveCopy' && (!sourceFile || Boolean(filePreview))) ||
         (action === 'rename' && (readOnlyView() || !current || Boolean(sourceFile || filePreview)));
       button.setAttribute('aria-label', caption);
-      const saveAction = action === 'save' || action === 'saveCopy';
-      if (icons[action] && (analysisLibrary || !saveAction)) button.innerHTML = iconMarkup(action);
+      if (icons[action]) button.innerHTML = iconMarkup(action);
       else button.textContent = caption;
-      if (analysisLibrary && (saveAction || (action === 'export' && exportTrigger))) appendHeaderCaption(button, caption);
+      if (action === 'export' && exportTrigger) appendHeaderCaption(button, caption);
     }
     const showingSource = Boolean(filePreview && editorSource);
     sourceToggle.hidden = !editorSource || readOnlyView();
@@ -505,6 +504,7 @@ export function mountApp(
     { signal: events.signal },
   );
   function notice(text: string, error = false) {
+    toolbarSave.toggleAttribute('data-unsaved', dirty);
     const readOnly = readOnlyView() || Boolean(filePreview || (current?.sourceFile && !current.sourceFile.writable));
     const showReadOnlyIcon = readOnly && Boolean(text) && !error;
     const message = showReadOnlyIcon && text === t('readOnly') ? '' : text;
@@ -1126,7 +1126,7 @@ export function mountApp(
     actions.className = 'library-actions';
     const importButton = document.createElement('button');
     importButton.dataset.libraryAction = 'import';
-    if (analysisLibrary) importButton.innerHTML = iconMarkup('import');
+    importButton.innerHTML = iconMarkup('import');
     importButton.append(importLabel());
     importButton.addEventListener('click', () => dispatchAction('import'));
     actions.append(importButton);
@@ -1152,7 +1152,8 @@ export function mountApp(
     if (modelLibrary && allowEmptyDocument) {
       const newButton = document.createElement('button');
       newButton.dataset.libraryAction = 'new';
-      newButton.textContent = t('new');
+      newButton.innerHTML = iconMarkup('new');
+      newButton.append(t('new'));
       newButton.addEventListener('click', () => void run(async () => {
         await load(await call('new_document', { title: t('title') }));
       }));

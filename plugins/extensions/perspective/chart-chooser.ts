@@ -74,7 +74,6 @@ export function createChartChooser(text: Localize, source: () => AnalysisTypes, 
   cancel.addEventListener('click', () => popover.hidePopover(), { signal });
   const submit = document.createElement('button');
   submit.type = 'button';
-  submit.className = 'analysis-primary';
   submit.dataset.analysisAction = 'add';
   submit.textContent = text('创建视图', 'Create view');
   footer.append(cancel, submit);

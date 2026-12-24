@@ -136,6 +136,14 @@ for (const name of apps) {
             })), iconSources);
             assert.ok(sizes.every(([width, height]) => width > 0 && height > 0), 'Declared icons decode in Chrome');
             await verifyAppContract(fixture.page, fixture.frame);
+            for (const [action, label] of [['save', 'Save'], ['saveCopy', 'Save copy']]) {
+              const button = fixture.frame.locator(`[data-app-toolbar] button[data-action="${action}"]`);
+              assert.equal(await button.getAttribute('aria-label'), label);
+              assert.equal(await button.getAttribute('title'), label);
+              assert.equal(await button.textContent(), '', `${label} should fit the icon toolbar`);
+              assert.equal(await button.locator('svg').count(), 1);
+              assert.equal(await button.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
+            }
             assert.deepEqual(fixture.errors, []);
           } finally {
             await fixture.close();

@@ -343,8 +343,9 @@ try {
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       const wrapperFrame = page.frameLocator('iframe');
       const editor = wrapperFrame.frameLocator('iframe');
+      const readOnlyIndicator = editor.locator('#status').getByRole('img', { name: '只读预览' });
       if (historyMode) {
-        await editor.locator('#status').filter({ hasText: '只读预览' }).waitFor({ timeout: 90000 });
+        await readOnlyIndicator.waitFor({ timeout: 90000 });
         await editor.locator('.title:not(:disabled)').waitFor();
         assert.equal(await editor.locator('.title').inputValue(), changedHistory ? '部门预算分析已更新' : '项目预算');
         assert.equal(await editor.locator('.title').getAttribute('readonly'), '');
@@ -543,7 +544,7 @@ try {
         continue;
       }
       if (graphFile) {
-        await editor.locator('[data-app-toolbar] #status').filter({ hasText: '只读预览' }).waitFor({ timeout: 90000 });
+        await readOnlyIndicator.waitFor({ timeout: 90000 });
         const viewer = editor.locator('perspective-viewer');
         const grid = panel => viewer.locator(`perspective-viewer-datagrid[slot="${panel}"] regular-table`);
         const tab = panel => viewer.locator(`perspective-viewer-tab[slot="tab-${panel}"]`);
@@ -618,15 +619,12 @@ try {
         continue;
       }
       if (analysisFile) {
-        await editor
-          .locator('[data-app-toolbar] #status')
-          .filter({ hasText: '只读预览' })
-          .waitFor({ timeout: 90000 });
+        await readOnlyIndicator.waitFor({ timeout: 90000 });
         await editor.locator('.title:not(:disabled)').waitFor();
         assertChunkedRead();
         await page.setViewportSize({ width: 420, height: 790 });
         assert.equal(
-          await editor.locator('[data-app-toolbar] #status').isVisible(),
+          await readOnlyIndicator.isVisible(),
           true,
           'Read-only state must remain visible in narrow layouts',
         );
@@ -798,10 +796,7 @@ try {
         continue;
       }
       if (fileMode) {
-        await editor
-          .locator('[data-app-toolbar] #status')
-          .filter({ hasText: '只读预览' })
-          .waitFor({ timeout: 90000 });
+        await readOnlyIndicator.waitFor({ timeout: 90000 });
         await editor.locator('.title:not(:disabled)').waitFor();
         assertChunkedRead();
         assert.equal(await editor.locator('.title').getAttribute('readonly'), '');
@@ -841,10 +836,7 @@ try {
         });
         await editor.getByRole('button', { name: '重新读取', exact: true }).click();
         await lastReloadChunk;
-        await editor
-          .locator('[data-app-toolbar] #status')
-          .filter({ hasText: '只读预览' })
-          .waitFor();
+        await readOnlyIndicator.waitFor();
         await editor.locator('.title:not(:disabled)').waitFor();
         assertChunkedRead(initialChunks);
         await page.screenshot({

@@ -90,14 +90,6 @@
   border-color: var(--analysis-border);
 }
 .analysis-editor button:disabled { opacity: .48; cursor: default; }
-.analysis-editor button.analysis-primary,
-.analysis-editor button.analysis-primary:hover:enabled {
-  border-color: transparent;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 650;
-}
-.analysis-editor button.analysis-primary:hover:enabled { filter: brightness(.94); }
 .analysis-editor button[aria-expanded='true'],
 .analysis-editor button[aria-pressed='true'] {
   border-color: var(--analysis-border);
@@ -222,22 +214,8 @@
 .analysis-empty button { margin-top: 16px; }
 .analysis-export-viewer { position: fixed; left: -10000px; top: 0; visibility: hidden; }
 
-:root[data-app-kind='perspective'] body > header .toolbar-save {
-  padding-inline-start: 5px;
-  border-inline-start: 1px solid var(--line);
-}
-:root[data-app-kind='perspective'] body > header .toolbar-save:not(:has(button:not([hidden]))) { display: none; }
 :root[data-app-kind='perspective'] body > header button[data-export-menu] { min-height: 0; }
 :root[data-app-kind='perspective'] body > header button[data-export-menu][hidden] { display: none; }
-:root[data-app-kind='perspective'] body > header button[data-action='saveCopy'] {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-:root[data-app-kind='perspective'] body > header button:is([data-action='save'], [data-action='saveCopy']):enabled:hover {
-  border-color: transparent;
-  background: var(--accent);
-  filter: brightness(.94);
-}
 :root[data-app-kind='perspective'] body:has(#library:not([hidden]) > .library-welcome) > header :is(.toolbar-actions, .toolbar-save) { display: none; }
 
 :root[data-app-kind='perspective'] #library {
@@ -269,22 +247,9 @@
 }
 :root[data-app-kind='perspective'] .library-actions { gap: 8px; margin: 22px 0 12px; }
 :root[data-app-kind='perspective'] .library-actions button {
-  display: inline-flex;
   min-height: 38px;
-  align-items: center;
-  gap: 7px;
-  padding-inline: 13px;
   border-radius: 8px;
-  background: Canvas;
 }
-:root[data-app-kind='perspective'] .library-actions button[data-library-action='import'] {
-  border-color: transparent;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 650;
-}
-:root[data-app-kind='perspective'] .library-actions button:enabled:hover { border-color: var(--analysis-border); }
-:root[data-app-kind='perspective'] .library-actions button[data-library-action='import']:enabled:hover { filter: brightness(.94); }
 :root[data-app-kind='perspective'] .library-welcome small { color: var(--analysis-muted); font-size: 11px; }
 
 :root[data-app-kind='perspective'] .library-documents { max-width: 1040px; }
@@ -332,7 +297,7 @@
   .analysis-current { max-width: min(100%, 290px); }
   .analysis-library-search { width: 100%; }
   :root[data-app-kind='perspective'] body > header .analysis-header-caption { display: none; }
-  :root[data-app-kind='perspective'] body > header button:is([data-export-menu], [data-action='save'], [data-action='saveCopy'], [data-action='sourceView']) {
+  :root[data-app-kind='perspective'] body > header button:is([data-export-menu], [data-action='sourceView']) {
     width: 32px;
     min-width: 32px;
     padding-inline: 0;
