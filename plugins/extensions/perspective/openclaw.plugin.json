@@ -1,7 +1,7 @@
 {
   "id": "perspective",
   "name": "Perspective",
-  "version": "0.2.2",
+  "version": "0.2.0",
   "description": "Analyze files and records with pivot tables, filters, and linked charts. Save analysis views and export results.",
   "enabledByDefault": false,
   "activation": { "onStartup": true },

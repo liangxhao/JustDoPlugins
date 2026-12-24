@@ -1,7 +1,7 @@
 {
   "id": "univer",
   "name": "Univer",
-  "version": "0.2.2",
+  "version": "0.2.0",
   "description": "Open workspace spreadsheets, edit formulas and formatting, and export workbooks.",
   "enabledByDefault": false,
   "activation": { "onStartup": true },
