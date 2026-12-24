@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { Worker } from 'node:worker_threads';
@@ -8,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 import { build } from 'esbuild';
 import { renderPng } from 'sculta-3d';
 
-import { buildHistoryWorker, limitHistoryWasmMemory } from '../plugins/extensions/sculta/history-worker-build.mjs';
+import { buildHistoryWorker } from '../plugins/extensions/sculta/history-worker-build.mjs';
 
 const worker = await buildHistoryWorker();
 const portAdapter = `
@@ -47,13 +45,6 @@ function modelWidth(result) {
 }
 
 test('history worker renders an old script with the CLI default unit and preserves explicit script units', { timeout: 15000 }, async () => {
-  const require = createRequire(import.meta.url);
-  const wasm = await readFile(require.resolve('sculta-3d/sculta.wasm'));
-  const { instance } = await WebAssembly.instantiate(limitHistoryWasmMemory(wasm), {});
-  const memory = instance.exports.memory;
-  assert.equal(memory.buffer.byteLength, 19 * 65536);
-  assert.throws(() => memory.grow(2048), RangeError);
-
   assert.ok(Math.abs(modelWidth(await preview('shape = box(4, 3, 2)')) - 0.004) < 0.000001);
   assert.ok(Math.abs(modelWidth(await preview('units("in")\nshape = box(4, 3, 2)')) - 0.1016) < 0.000001);
   const png = await preview('shape = box(4, 3, 2)', 'png');
@@ -61,6 +52,20 @@ test('history worker renders an old script with the CLI default unit and preserv
   assert.equal(png.format, 'png');
   const iso = await renderPng('shape = box(4, 3, 2)', 512, { scene: true, strict: true, unit: 'mm', view: 'iso' });
   assert.ok(Buffer.from(png.bytes).equals(iso), 'History fallback renders one isometric view');
+});
+
+test('history worker renders a long script with a GLB larger than 3 MiB', { timeout: 15000 }, async () => {
+  const code = [
+    '# ' + 'comment '.repeat(4096),
+    ...Array.from({ length: 40 }, (_, index) =>
+      `body${index} = sphere(10, segs=128, rings=32, at=(${index * 30},0,0)) | pivot("base")`),
+  ].join('\n');
+  assert.ok(Buffer.byteLength(code) > 24 * 1024);
+  const result = await preview(code);
+  assert.equal(result.type, 'result', result.message);
+  assert.equal(result.format, 'glb');
+  assert.ok(result.bytes.byteLength > 3 * 1024 * 1024);
+  assert.equal(Buffer.from(result.bytes).toString('ascii', 0, 4), 'glTF');
 });
 
 test('history worker rejects invalid, empty and approximate scenes without producing preview bytes', { timeout: 15000 }, async () => {
@@ -88,8 +93,8 @@ const browserClient = (await build({
   format: 'iife', globalName: 'historyClient', define: { SCULTA_HISTORY_WORKER_SOURCE: '"test worker"' },
 })).outputFiles[0].text;
 
-test('history client terminates a cancelled or timed-out job and revokes its worker URL', async () => {
-  let onTimeout;
+test('history client terminates cancelled and failed jobs and revokes the worker URLs', async () => {
+  let listeners;
   let starts = 0;
   let terminations = 0;
   let revocations = 0;
@@ -100,13 +105,11 @@ test('history client terminates a cancelled or timed-out job and revokes its wor
       revokeObjectURL(url) { assert.equal(url, 'blob:test'); revocations++; },
     },
     Worker: class {
-      constructor() { starts++; }
-      addEventListener() {}
+      constructor() { listeners = new Map(); starts++; }
+      addEventListener(name, callback) { listeners.set(name, callback); }
       postMessage() {}
       terminate() { terminations++; }
     },
-    window: { setTimeout(callback, ms) { assert.equal(ms, 10000); onTimeout = callback; return 1; } },
-    clearTimeout() { onTimeout = undefined; },
   };
   runInNewContext(browserClient, context);
   const { renderHistoryArtifact } = context.historyClient;
@@ -120,11 +123,10 @@ test('history client terminates a cancelled or timed-out job and revokes its wor
   const pending = renderHistoryArtifact('shape = box(2,2,2)', 'glb', controller.signal);
   controller.abort(new Error('Closed during rendering'));
   await assert.rejects(pending, /Closed during rendering/);
-  assert.equal(onTimeout, undefined);
 
-  const stalled = renderHistoryArtifact('shape = box(2,2,2)', 'png', new AbortController().signal);
-  onTimeout();
-  await assert.rejects(stalled, { name: 'HistoryPreviewError', kind: 'runtime' });
+  const failed = renderHistoryArtifact('shape = box(2,2,2)', 'png', new AbortController().signal);
+  listeners.get('messageerror')();
+  await assert.rejects(failed, { name: 'HistoryPreviewError', kind: 'runtime' });
   assert.equal(starts, 2);
   assert.equal(terminations, 2);
   assert.equal(revocations, 2);

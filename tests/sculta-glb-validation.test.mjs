@@ -5,12 +5,15 @@ import { exportMesh } from 'sculta-3d';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const built = await build({
-  entryPoints: ['plugins/extensions/sculta/gltf-file-validation.ts'],
+  stdin: { contents: `
+    export { validateGlbPreview } from './plugins/extensions/sculta/gltf-file-validation';
+    export { loadModelFrame } from './plugins/extensions/sculta/viewer';
+  `, resolveDir: '.' },
   bundle: true,
   write: false,
   format: 'esm',
 });
-const { validateGlbPreview } = await import(
+const { loadModelFrame, validateGlbPreview } = await import(
   `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].contents).toString('base64')}`
 );
 
@@ -128,6 +131,29 @@ test('static GLB preview accepts two-byte index alignment and rejects misaligned
   })), /Misaligned|misaligned/);
 });
 
+test('static GLB preview reuses an embedded byte range referenced by separate views', async () => {
+  const bin = Buffer.alloc(36);
+  bin.writeFloatLE(1, 12);
+  bin.writeFloatLE(1, 28);
+  const view = { buffer: 0, byteLength: bin.length };
+  const accessor = { count: 3, componentType: 5126, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] };
+  const frame = await loadModelFrame(glb({
+    asset: { version: '2.0' },
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [view, view],
+    accessors: [0, 1].map(bufferView => ({ ...accessor, bufferView })),
+    meshes: [0, 1].map(POSITION => ({ primitives: [{ attributes: { POSITION } }] })),
+    nodes: [{ mesh: 0 }, { mesh: 1, translation: [2, 0, 0] }],
+    scenes: [{ nodes: [0, 1] }],
+  }, bin));
+  try {
+    const [first, second] = frame.content.children;
+    assert.equal(first.geometry.getAttribute('position').array.buffer, second.geometry.getAttribute('position').array.buffer);
+  } finally {
+    frame.dispose();
+  }
+});
+
 test('static GLB preview verifies declared position bounds against stored coordinates', () => {
   const position = scultaJson.meshes[0].primitives[0].attributes.POSITION;
   assert.doesNotThrow(() => validateGlbPreview(modified(json => {
@@ -143,27 +169,34 @@ test('static GLB preview verifies declared position bounds against stored coordi
   })), /POSITION bounds/);
 });
 
-test('static GLB preview limits repeated nodes, hierarchy depth, and expanded geometry', () => {
+test('static GLB preview rejects cycles and repeated node placements', () => {
   assert.throws(() => validateGlbPreview(modified(json => { json.nodes[0].children = [0]; })), /hierarchy/);
   assert.throws(() => validateGlbPreview(modified(json => { json.scenes[0].nodes.push(0); })), /hierarchy/);
-  const count = 1200;
+  assert.throws(() => validateGlbPreview(modified(json => {
+    const first = json.nodes.length;
+    json.nodes.push({ children: [first + 1] }, { children: [first] });
+  })), /acyclic hierarchy/);
+});
+
+test('static GLB preview accepts large geometry, many instances and deep trees', () => {
+  const count = 300_000;
   const bin = Buffer.alloc(count * 12);
+  bin.writeFloatLE(1, 0);
   const json = {
     asset: { version: '2.0' },
     buffers: [{ byteLength: bin.length }],
     bufferViews: [{ buffer: 0, byteLength: bin.length }],
-    accessors: [{ bufferView: 0, count, componentType: 5126, type: 'VEC3', min: [0, 0, 0], max: [0, 0, 0] }],
+    accessors: [{ bufferView: 0, count, componentType: 5126, type: 'VEC3', min: [0, 0, 0], max: [1, 0, 0] }],
     meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
-    nodes: Array.from({ length: 300 }, () => ({ mesh: 0 })),
-    scenes: [{ nodes: Array.from({ length: 300 }, (_, i) => i) }],
+    nodes: Array.from({ length: 520 }, () => ({ mesh: 0 })),
+    scenes: [{ nodes: Array.from({ length: 520 }, (_, i) => i) }],
   };
-  assert.throws(() => validateGlbPreview(glb(json, bin)), /instances exceed/);
-  json.nodes = Array.from({ length: 100 }, () => ({ mesh: 0 }));
-  json.scenes = Array.from({ length: 3 }, () => ({ nodes: Array.from({ length: 100 }, (_, i) => i) }));
-  assert.throws(() => validateGlbPreview(glb(json, bin)), /instances exceed/);
+  const bytes = glb(json, bin);
+  assert.ok(bytes.length > 3 * 1024 * 1024);
+  assert.doesNotThrow(() => validateGlbPreview(bytes));
   json.nodes = Array.from({ length: 30 }, (_, i) => i < 29 ? { children: [i + 1] } : { mesh: 0 });
   json.scenes = [{ nodes: [0] }];
-  assert.throws(() => validateGlbPreview(glb(json, bin)), /hierarchy/);
+  assert.doesNotThrow(() => validateGlbPreview(glb(json, bin)));
 });
 
 test('static GLB preview accepts shared roots across scenes and keeps the designated default scene', async () => {
@@ -181,13 +214,21 @@ test('static GLB preview accepts shared roots across scenes and keeps the design
   assert.equal(scene.children.length, 2);
   assert.notEqual(scene.children[0], scenes[0].children[0]);
   assert.equal(scene.children[1].position.x, 0.5);
+  const frame = await loadModelFrame(variants);
+  try {
+    assert.equal(frame.content.name, 'Alternate');
+    assert.equal(frame.content.children.length, 2);
+    assert.equal(frame.content.children[1].position.x, 0.5);
+  } finally {
+    frame.dispose();
+  }
 });
 
-test('static GLB preview bounds the scene placements and requires each node to be reachable', () => {
-  assert.throws(() => validateGlbPreview(modified(json => {
+test('static GLB preview accepts roots shared across many scenes and requires reachable nodes', () => {
+  assert.doesNotThrow(() => validateGlbPreview(modified(json => {
     json.nodes = Array.from({ length: 65 }, (_, index) => index === 0 ? { mesh: 0 } : {});
-    json.scenes = Array.from({ length: 8 }, () => ({ nodes: Array.from({ length: 65 }, (_, i) => i) }));
-  })), /aggregate node budget/);
+    json.scenes = Array.from({ length: 9 }, () => ({ nodes: Array.from({ length: 65 }, (_, i) => i) }));
+  })));
   assert.throws(() => validateGlbPreview(modified(json => { json.nodes.push({ mesh: 0 }); })), /reachable/);
 });
 

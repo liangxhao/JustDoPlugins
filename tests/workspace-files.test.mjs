@@ -202,26 +202,27 @@ function fixture(kind = 'univer') {
   };
 }
 
-test('Sculta grants a bounded read-only script view and rejects oversized and unapproved files', async () => {
+test('Sculta opens long scripts read-only under the common workspace file budget', async () => {
   const f = fixture('sculta');
-  f.content = 'shape = box(40, 30, 12)';
+  const maxBytes = 64 * 1024 * 1024;
+  f.content = `shape = box(40, 30, 12)\n# ${'x'.repeat(30 * 1024)}`;
   const [ok, result] = await f.run();
   assert.equal(ok, true);
-  assert.equal(result.openedFile.maxBytes, 24 * 1024);
+  assert.equal(result.openedFile.maxBytes, maxBytes);
   assert.equal(f.handlers.has('mcp-app-files.resource.sculta'), false);
-  f.sourceSize = result.openedFile.maxBytes + 1;
+  f.sourceSize = maxBytes + 1;
   const [oversized, , error] = await f.run();
   assert.equal(oversized, false);
-  assert.deepEqual(error.details, { type: 'mcp_app_file_too_large', maxBytes: 24 * 1024 });
+  assert.deepEqual(error.details, { type: 'mcp_app_file_too_large', maxBytes });
   assert.equal((await f.run({ filePath: resolve('elsewhere', 'sample.sculta') }))[0], false);
   assert.equal(f.calls.filter(item => item.method === 'mcp.app.launch').length, 1);
   assert.deepEqual(f.access, { opened: 2, closed: 2, read: 0 });
 });
 
-test('Sculta grants GLB and STL previews with the larger mesh budget and no resource writes', async () => {
+test('Sculta opens large GLB and STL files read-only under the common workspace file budget', async () => {
   const f = fixture('sculta');
-  const maxBytes = 3 * 1024 * 1024;
-  f.sourceSize = maxBytes;
+  const maxBytes = 64 * 1024 * 1024;
+  f.sourceSize = 3 * 1024 * 1024 + 1;
   for (const name of ['model.glb', 'model.STL']) {
     const [ok, result] = await f.run({ filePath: resolve('workspace', name) });
     assert.equal(ok, true);

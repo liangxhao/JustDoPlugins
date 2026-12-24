@@ -1,11 +1,9 @@
-import { MAX_MODEL_MESH_BYTES, modelCodeSchema } from './model';
+import { modelCodeSchema } from './model';
 
 declare const SCULTA_HISTORY_WORKER_SOURCE: string;
 
 type HistoryFormat = 'glb' | 'png';
 type HistoryFailure = 'evaluation' | 'runtime' | 'export';
-
-const HISTORY_PREVIEW_TIMEOUT_MS = 10_000;
 
 export class HistoryPreviewError extends Error {
   constructor(readonly kind: HistoryFailure, message: string) {
@@ -19,18 +17,16 @@ export async function renderHistoryArtifact(
 ): Promise<Uint8Array<ArrayBuffer>> {
   signal.throwIfAborted();
   if (!modelCodeSchema.safeParse(code).success)
-    throw new HistoryPreviewError('evaluation', 'The saved script is invalid or exceeds 24 KiB.');
+    throw new HistoryPreviewError('evaluation', 'The saved script is invalid.');
 
   // Run exactly one job in a disposable realm. Historical views do not need an
   // MCP connection, file grant, or access to the live model editor to do this.
   return new Promise((resolve, reject) => {
     let worker: Worker | undefined;
-    let timer: number | undefined;
     let settled = false;
     const dispose = () => {
       if (settled) return false;
       settled = true;
-      clearTimeout(timer);
       signal.removeEventListener('abort', abort);
       worker?.terminate();
       return true;
@@ -49,7 +45,7 @@ export async function renderHistoryArtifact(
       worker.addEventListener('message', ({ data }) => {
         if (signal.aborted) { abort(); return; }
         if (data?.type === 'result' && data.format === format && data.bytes instanceof ArrayBuffer &&
-            data.bytes.byteLength > 0 && data.bytes.byteLength <= MAX_MODEL_MESH_BYTES) {
+            data.bytes.byteLength > 0) {
           if (dispose()) resolve(new Uint8Array(data.bytes));
         } else if (data?.type === 'error' && typeof data.message === 'string' && data.message.length <= 400 &&
             (data.kind === 'evaluation' || data.kind === 'runtime' || data.kind === 'export')) {
@@ -67,9 +63,6 @@ export async function renderHistoryArtifact(
       });
       signal.addEventListener('abort', abort, { once: true });
       if (signal.aborted) { abort(); return; }
-      timer = window.setTimeout(() => {
-        fail(new HistoryPreviewError('runtime', 'Generating the history preview took too long.'));
-      }, HISTORY_PREVIEW_TIMEOUT_MS);
       worker.postMessage({ code, format });
     } catch {
       fail(signal.aborted ? signal.reason : new HistoryPreviewError('runtime', 'The history worker could not start.'));

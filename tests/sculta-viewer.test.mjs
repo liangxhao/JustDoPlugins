@@ -69,3 +69,20 @@ test('Sculta loads whole binary STL buffers and views limited to the STL payload
     assert.equal(geometryDisposals, 1);
   }
 });
+
+test('Sculta loads a valid STL larger than 3 MiB', () => {
+  const facet = Buffer.alloc(50);
+  [0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 4, 0].forEach((value, index) => facet.writeFloatLE(value, index * 4));
+  const faces = 63_000;
+  const bytes = Buffer.alloc(84 + faces * facet.length);
+  bytes.writeUInt32LE(faces, 80);
+  bytes.fill(facet, 84);
+  assert.ok(bytes.length > 3 * 1024 * 1024);
+  const frame = loadStlFrame(bytes);
+  try {
+    assert.equal(frame.content.children[0].geometry.getAttribute('position').count, faces * 3);
+    assert.equal(frame.bounds.radius, 2.5);
+  } finally {
+    frame.dispose();
+  }
+});

@@ -268,7 +268,7 @@ export function mountApp(
     requestContext: () => void,
     runAction: (operation: () => Promise<void>) => Promise<void>,
     signal: AbortSignal,
-    prepareDocumentData: (data: unknown) => Promise<unknown>,
+    prepareDocumentData: (data: unknown, signal?: AbortSignal) => Promise<unknown>,
     openImport: () => void,
   ) => Promise<Editor>,
   options: {
@@ -610,9 +610,11 @@ export function mountApp(
       cancel.focus();
     });
   };
-  async function requestTool(name: string, args: Record<string, unknown>) {
+  async function requestTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (disposed) throw new Error('App is closed.');
-    const response = await app.callServerTool({ name, arguments: args });
+    const response = await app.callServerTool({ name, arguments: args }, { signal });
+    signal?.throwIfAborted();
     if (disposed) throw new Error('App is closed.');
     if (response.isError)
       throw new ToolResultError(
@@ -656,7 +658,7 @@ export function mountApp(
       return read(current);
     }
   }
-  async function prepareDocumentData(data: unknown) {
+  async function prepareDocumentData(data: unknown, signal?: AbortSignal) {
     const json = JSON.stringify(data);
     // A UTF-16 code unit needs at most three UTF-8 bytes.
     if (json.length <= DOCUMENT_CHUNK_BYTES / 3) return data;
@@ -669,7 +671,7 @@ export function mountApp(
       const end = Math.min(bytes.length, offset + DOCUMENT_CHUNK_BYTES);
       const result = await requestTool('stage_document_chunk', {
         uploadId, offset, size: bytes.length, blob: base64FromBytes(bytes.subarray(offset, end)),
-      });
+      }, signal);
       if (readOnlyView() || generation !== own) throw new Error(t('readOnly'));
       if (typeof result?.uploadId !== 'string' || result.offset !== end ||
           (uploadId && result.uploadId !== uploadId)) throw new Error(t('error'));

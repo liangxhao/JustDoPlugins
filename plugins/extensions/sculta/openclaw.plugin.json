@@ -1,7 +1,7 @@
 {
   "id": "sculta",
   "name": "Sculta",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "description": "Create, preview, and export parametric 3D models from Sculta-Pipe scripts.",
   "enabledByDefault": false,
   "activation": { "onStartup": true },

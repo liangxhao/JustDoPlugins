@@ -9,7 +9,6 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 
 import { validateGlbPreview } from './gltf-file-validation';
-import { MAX_MODEL_MESH_BYTES } from './model';
 
 const verticalFov = 45;
 const frameFill = 0.82;
@@ -68,19 +67,22 @@ function exactBuffer(bytes: Uint8Array<ArrayBuffer>) {
     : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 }
 
-function disposeModel(scenes: Object3D[]) {
+function disposeModel(scene: Object3D) {
   const geometry = new Set<Mesh['geometry']>();
   const materials = new Set<Material>();
   const textures = new Set<Texture>();
-  for (const scene of scenes) scene.traverse(object => {
-    if (!(object instanceof Mesh || object instanceof Line || object instanceof Points)) return;
+  const pending = [scene];
+  while (pending.length) {
+    const object = pending.pop()!;
+    for (const child of object.children) pending.push(child);
+    if (!(object instanceof Mesh || object instanceof Line || object instanceof Points)) continue;
     geometry.add(object.geometry);
     for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
       if (materials.has(material)) continue;
       materials.add(material);
       for (const value of Object.values(material)) if (value instanceof Texture) textures.add(value);
     }
-  });
+  }
   for (const item of geometry) item.dispose();
   for (const item of materials) item.dispose();
   const images = new Set<ImageBitmap>();
@@ -98,21 +100,25 @@ export interface ModelFrame {
   dispose(): void;
 }
 
-function frameForScene(scene: Group, scenes = [scene]): ModelFrame {
-  const box = new Box3().setFromObject(scene);
-  const bounds = box.getBoundingSphere(new Sphere());
+function frameForScene(scene: Group): ModelFrame {
   let disposed = false;
   function dispose() {
     if (disposed) return;
     disposed = true;
-    disposeModel(scenes);
+    disposeModel(scene);
   }
-  if (!(bounds.radius > 0) || !Number.isFinite(bounds.radius) ||
-      !bounds.center.toArray().every(Number.isFinite)) {
+  try {
+    const box = new Box3().setFromObject(scene);
+    const bounds = box.getBoundingSphere(new Sphere());
+    if (!(bounds.radius > 0) || !Number.isFinite(bounds.radius) ||
+        !bounds.center.toArray().every(Number.isFinite)) {
+      throw new Error('The model has no visible geometry.');
+    }
+    return { content: scene, bounds, halfSize: box.getSize(new Vector3()).multiplyScalar(0.5), dispose };
+  } catch (error) {
     dispose();
-    throw new Error('The model has no visible geometry.');
+    throw error;
   }
-  return { content: scene, bounds, halfSize: box.getSize(new Vector3()).multiplyScalar(0.5), dispose };
 }
 
 export async function loadModelFrame(bytes: Uint8Array<ArrayBuffer>): Promise<ModelFrame> {
@@ -121,14 +127,37 @@ export async function loadModelFrame(bytes: Uint8Array<ArrayBuffer>): Promise<Mo
     if (!url.startsWith('blob:')) throw new Error('The 3D preview cannot load external files.');
     return url;
   });
-  const { scene, scenes } = await new GLTFLoader(manager).parseAsync(exactBuffer(bytes), '');
-  return frameForScene(scene, scenes);
+  const loader = new GLTFLoader(manager).register(parser => {
+    const buffers = new Map<string, Promise<ArrayBuffer>>();
+    return {
+      name: 'ScultaPreviewScene',
+      beforeRoot() {
+        // Three.js eagerly clones trees shared by scenes. Only the designated scene is displayed.
+        const json = parser.json;
+        json.scenes = [json.scenes[json.scene ?? 0]];
+        json.scene = 0;
+        return null;
+      },
+      loadBufferView(index) {
+        // All views reference the same embedded BIN chunk. Reuse copies of identical byte ranges.
+        const view = parser.json.bufferViews[index];
+        const key = `${view.byteOffset ?? 0}:${view.byteLength}`;
+        let buffer = buffers.get(key);
+        if (!buffer) {
+          buffer = parser.loadBufferView(index);
+          buffers.set(key, buffer);
+        }
+        return buffer;
+      },
+    };
+  });
+  const { scene } = await loader.parseAsync(exactBuffer(bytes), '');
+  return frameForScene(scene);
 }
 
 const stlHeaderBytes = 84;
 const stlFaceBytes = 50;
-const maxStlFaces = Math.floor((MAX_MODEL_MESH_BYTES - stlHeaderBytes) / stlFaceBytes);
-const stlFloat = '[+-]?(?:\\d{1,24}(?:\\.\\d{0,24})?|\\.\\d{1,24})(?:[eE][+-]?\\d{1,4})?';
+const stlFloat = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?';
 const stlVector = `${stlFloat}\\s+${stlFloat}\\s+${stlFloat}`;
 
 function asciiStl(bytes: Uint8Array<ArrayBuffer>) {
@@ -141,17 +170,15 @@ function asciiStl(bytes: Uint8Array<ArrayBuffer>) {
     'y',
   );
   const body = source.slice(header[0].length, footer.index).trimEnd();
-  let faces = 0;
+  if (!body.length) throw new Error('The STL file has no triangles.');
   while (facet.lastIndex < body.length) {
-    if (!facet.test(body) || ++faces > maxStlFaces) throw new Error('Invalid or oversized STL mesh.');
+    if (!facet.test(body)) throw new Error('Invalid STL mesh.');
   }
-  if (!faces) throw new Error('The STL file has no triangles.');
   return new TextEncoder().encode(source).buffer;
 }
 
 export function loadStlFrame(bytes: Uint8Array<ArrayBuffer>): ModelFrame {
-  if (bytes.byteLength <= stlHeaderBytes || bytes.byteLength > MAX_MODEL_MESH_BYTES)
-    throw new Error('Invalid or oversized STL file.');
+  if (bytes.byteLength <= stlHeaderBytes) throw new Error('Invalid STL file.');
   const header = new DataView(bytes.buffer, bytes.byteOffset, stlHeaderBytes);
   const faces = header.getUint32(80, true);
   const binary = faces > 0 && stlHeaderBytes + faces * stlFaceBytes === bytes.byteLength;
@@ -159,7 +186,7 @@ export function loadStlFrame(bytes: Uint8Array<ArrayBuffer>): ModelFrame {
   const vertices = geometry.getAttribute('position');
   const normals = geometry.getAttribute('normal');
   if (!vertices || vertices.count === 0 || vertices.count % 3 !== 0 ||
-      vertices.count > maxStlFaces * 3 || !vertices.array.every(Number.isFinite) ||
+      !vertices.array.every(Number.isFinite) ||
       !normals || !normals.array.every(Number.isFinite)) {
     geometry.dispose();
     throw new Error('The STL file has invalid triangle coordinates.');

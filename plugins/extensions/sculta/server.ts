@@ -2,18 +2,31 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 
-import { idSchema, titleSchema } from '../../../shared/contracts';
+import { DOCUMENT_CHUNK_BYTES, idSchema, titleSchema } from '../../../shared/contracts';
 import { appIcons } from '../../../shared/icons';
 import { startServer } from '../../../shared/server';
 import { createModelEngine } from './engine';
+import { ModelExportTransfers } from './export-transfer';
 import lightIcon from './icons/light.svg';
 import darkIcon from './icons/dark.svg';
 import { DEFAULT_MODEL_CODE, MODEL_FILE_EXTENSIONS, modelCodeSchema, modelDataSchema, modelExportFormatSchema } from './model';
 
 const engine = createModelEngine(__dirname);
+const exportTransfers = new ModelExportTransfers();
 const inspectInputSchema = z.object({ code: modelCodeSchema.optional(), id: idSchema.optional() });
 const languageTopicSchema = z.enum(['overview', 'deform', 'curves', 'uv', 'remesh', 'scene']);
-const pngPreviewViewSchema = z.literal('iso').optional();
+const exportInputSchema = z.object({
+  code: modelCodeSchema.optional(),
+  uploadId: idSchema.optional(),
+  format: modelExportFormatSchema,
+  view: z.literal('iso').optional(),
+}).refine(
+  input => (input.code === undefined) !== (input.uploadId === undefined),
+  { message: 'Provide exactly one of code or uploadId.' },
+).refine(
+  input => input.view === undefined || input.format === 'png',
+  { message: 'Only PNG exports support a preview view.', path: ['view'] },
+);
 
 void startServer('sculta', 'Sculta', () => ({ code: DEFAULT_MODEL_CODE }), [
   {
@@ -56,17 +69,27 @@ void startServer('sculta', 'Sculta', () => ({ code: DEFAULT_MODEL_CODE }), [
   },
   {
     name: 'export_model',
-    description: 'Return a GLB scene, binary STL mesh in millimetres, STEP CAD model, 3MF print model, or PNG preview. A PNG defaults to four views; set view to iso for a single isometric preview. STEP and 3MF preserve the script unit. The export is limited to 3 MiB and carries no filesystem path.',
-    schema: modelDataSchema.extend({ format: modelExportFormatSchema, view: pngPreviewViewSchema }).refine(
-      input => input.view === undefined || input.format === 'png',
-      { message: 'Only PNG exports support a preview view.', path: ['view'] },
-    ),
+    description: 'Return a GLB scene, binary STL mesh in millimetres, STEP CAD model, 3MF print model, or PNG preview. A PNG defaults to four views; set view to iso for an isometric preview. STEP and 3MF preserve the script unit. Supply code or a completed document upload. A large export returns an export ID and byte size for read_model_export_chunk.',
+    schema: exportInputSchema,
     appOnly: true,
     structuredOnly: true,
     readOnly: true,
-    run: (input, _store, { signal }) => engine.export(
-      String(input.code), modelExportFormatSchema.parse(input.format), signal, pngPreviewViewSchema.parse(input.view),
-    ),
+    run: async (input, _store, { consumeDocumentData, signal }) => {
+      const { code, uploadId, format, view } = exportInputSchema.parse(input);
+      const script = code ?? modelDataSchema.parse(consumeDocumentData(uploadId)).code;
+      const artifact = await engine.export(script, format, signal, view);
+      signal.throwIfAborted();
+      return exportTransfers.prepare(artifact);
+    },
+  },
+  {
+    name: 'read_model_export_chunk',
+    description: 'Read the next Base64 chunk of a large model export. Start at byte offset zero and advance by the decoded length. Each export ID expires when read in full.',
+    schema: z.object({ exportId: idSchema, offset: z.number().int().nonnegative().multipleOf(DOCUMENT_CHUNK_BYTES) }),
+    appOnly: true,
+    structuredOnly: true,
+    readOnly: true,
+    run: input => exportTransfers.read(String(input.exportId), Number(input.offset)),
   },
   {
     name: 'preview_file',
@@ -93,7 +116,10 @@ void startServer('sculta', 'Sculta', () => ({ code: DEFAULT_MODEL_CODE }), [
     'If a write result is uncertain, read the current state before attempting another change.',
   ].join(' '),
   validateDocument: (data, signal) => engine.validate(modelDataSchema.parse(data).code, signal),
-  close: () => engine.close(),
+  close: () => {
+    exportTransfers.close();
+    engine.close();
+  },
 }).catch(error => {
   console.error('[sculta] Failed to start the local MCP service.', error instanceof Error ? error.message : '');
   process.exitCode = 1;

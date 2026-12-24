@@ -37,6 +37,7 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
   const directory = await mkdtemp(join(tmpdir(), 'sculta-ui-'));
   const client = new Client({ name: 'Sculta browser fixture', version: '1' });
   const delayedCode = 'delayed = box(3, 7, 9)';
+  const fileChunkBytes = 1024 * 1024;
   const delayedGlbStarted = Promise.withResolvers();
   const finishDelayedGlb = Promise.withResolvers();
   let browser, server;
@@ -57,7 +58,7 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const pngFallbackCode = 'body = box(8, 2, 3)';
     const fallbackAttempts = [];
     let rejectFallbackGlb = true;
-    let oversizedPng = true;
+    let invalidPng = true;
     let readOnlyContext = false;
     let savedHistory;
     let theme = 'light';
@@ -80,7 +81,7 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
           response.setHeader('Content-Type', 'application/json');
           const fileContext = openedFile ? {
             'openai/deepLink': { url: '/workspace-file/' + 'a'.repeat(64) },
-            openedFile: { name: openedFile.name, byteLength: openedFile.bytes.length, maxChunkBytes: 300 },
+            openedFile: { name: openedFile.name, byteLength: openedFile.bytes.length, maxChunkBytes: fileChunkBytes },
           } : {};
           response.end(JSON.stringify(request.url === '/context'
             ? { locale: 'en', theme, 'ui/view-read-only': readOnlyContext, historyDocuments: Boolean(savedHistory), ...fileContext }
@@ -107,7 +108,7 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
           for await (const chunk of request) chunks.push(chunk);
           const { offset, length } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           assert.ok(Number.isInteger(offset) && offset >= 0);
-          assert.ok(Number.isInteger(length) && length > 0 && length <= 300);
+          assert.ok(Number.isInteger(length) && length > 0 && length <= fileChunkBytes);
           assert.ok(offset + length <= openedFile.bytes.length);
           chunksRead.push({ offset, length });
           response.setHeader('Content-Type', 'application/octet-stream');
@@ -123,12 +124,11 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
           const fallback = input.name === 'export_model' && input.arguments?.code === pngFallbackCode;
           if (fallback) fallbackAttempts.push(input.arguments.format);
           const result = fallback && input.arguments.format === 'glb' && rejectFallbackGlb
-            ? { isError: true, content: [{ type: 'text', text: 'Model export exceeds 3 MiB.' }] }
+            ? { isError: true, content: [{ type: 'text', text: 'The engine could not export a GLB.' }] }
             : await client.callTool(input);
-          if (fallback && input.arguments.format === 'png' && oversizedPng) {
+          if (fallback && input.arguments.format === 'png' && invalidPng) {
             const bytes = Buffer.from(result.structuredContent.blob, 'base64');
-            bytes.writeUInt32BE(4096, 16);
-            bytes.writeUInt32BE(4096, 20);
+            bytes.writeUInt32BE(0, 16);
             result.structuredContent.blob = bytes.toString('base64');
           }
           response.setHeader('Content-Type', 'application/json');
@@ -379,7 +379,9 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     const emptyDraft = await appTool('model_query');
     assert.ok(!emptyDraft.isError, JSON.stringify(emptyDraft));
     assert.equal(emptyDraft.structuredContent.code, '');
-    const longCode = code + '\n' + '# Keep the current scripted model dimensions.\n'.repeat(400);
+    const scriptComments = '# Keep the current scripted model dimensions.\n'.repeat(600);
+    const longCode = `${code}\n${scriptComments}`;
+    assert.ok(Buffer.byteLength(longCode) > 24 * 1024);
     await editor.fill(longCode);
     const snapshot = (await appTool('model_snapshot')).structuredContent;
     assert.equal(snapshot.documentId, initial.structuredContent.id);
@@ -390,7 +392,7 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     assert.equal(query.structuredContent.documentId, snapshot.documentId);
     assert.equal(query.structuredContent.contentStamp, snapshot.contentStamp);
     assert.equal(query.structuredContent.code, longCode);
-    const nextCode = 'body = box(6, 3, 2)';
+    const nextCode = `body = box(6, 3, 2)\n${scriptComments}`;
     const applied = await appTool('model_apply', {
       documentId: snapshot.documentId,
       baseContentStamp: query.structuredContent.contentStamp,
@@ -426,6 +428,20 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     assert.equal(step.mimeType, 'model/step');
     assert.match(Buffer.from(step.blob, 'base64').toString('utf8'), /^ISO-10303-21;/);
 
+    const assembly = Array.from({ length: 28 }, (_, index) =>
+      `body${index} = sphere(10, segs=128, rings=32, at=(${index * 30},0,0))`).join('\n');
+    await editor.fill(assembly);
+    await view.locator('[data-export-format]').selectOption('stl');
+    await view.locator('button[data-action="export"]').click();
+    const stlFile = await page.waitForFunction(() => {
+      const resource = globalThis.download?.contents?.[0]?.resource;
+      return resource?.uri.endsWith('.stl') && resource;
+    }).then(handle => handle.jsonValue());
+    const stl = Buffer.from(stlFile.blob, 'base64');
+    assert.ok(stlFile.blob.length > 10 * 1024 * 1024);
+    assert.ok(stl.byteLength > 3 * 1024 * 1024);
+    assert.equal(stl.byteLength, 84 + 50 * stl.readUInt32LE(80));
+
     await editor.fill(pngFallbackCode);
     await mesh.evaluate(canvas => {
       const win = canvas.ownerDocument.defaultView;
@@ -439,8 +455,8 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     await editor.press('Control+Enter');
     await view.locator('.sculta-status[data-error]').waitFor();
     assert.equal(await mesh.evaluate(canvas => canvas.ownerDocument.defaultView.scultaDecodeCalls), 0,
-      'Rejects oversized PNG dimensions before decoding and keeps the current mesh');
-    oversizedPng = false;
+      'Rejects invalid PNG dimensions before decoding and keeps the current mesh');
+    invalidPng = false;
     await editor.press('Control+Enter');
     const png = view.locator('[data-preview="image"] img');
     await png.waitFor();
@@ -573,8 +589,9 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     await history.close();
     theme = 'light';
 
-    const historyComments = '# 保留已保存的模型脚本\n'.repeat(330);
+    const historyComments = '# 保留已保存的模型脚本\n'.repeat(800);
     const originalCode = `plate = box(2, 3, 4)\n${historyComments}`;
+    assert.ok(Buffer.byteLength(originalCode) > 24 * 1024);
     const largeSnapshot = await client.callTool({
       name: 'create_model', arguments: { code: originalCode, title: 'Archived model' },
     });
@@ -725,9 +742,6 @@ test('Sculta renders and updates a model through the App bridge', { timeout: 900
     readOnlyContext = false;
 
     const glb = Buffer.from(artifact.blob, 'base64');
-    const binaryStl = await client.callTool({ name: 'export_model', arguments: { code, format: 'stl' } });
-    assert.ok(!binaryStl.isError, JSON.stringify(binaryStl));
-    const stl = Buffer.from(binaryStl.structuredContent.blob, 'base64');
     const ascii = Buffer.from('solid triangle\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 3 0 0\nvertex 0 4 0\nendloop\nendfacet\nendsolid triangle\n');
     const filePage = await context.newPage();
     filePage.on('pageerror', error => errors.push(error.message));

@@ -39,6 +39,7 @@ test('Sculta opens a saved model, validates revisions and exports from the isola
       readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false,
     });
     assert.deepEqual(tools.find(tool => tool.name === 'export_model')._meta.ui.visibility, ['app']);
+    assert.deepEqual(tools.find(tool => tool.name === 'read_model_export_chunk')._meta.ui.visibility, ['app']);
     assert.deepEqual(tools.find(tool => tool.name === 'preview_file')._meta['openai/ui'].entrypoints, [
       { type: 'file', extensions: ['.sculta', '.glb', '.stl'] },
     ]);
@@ -66,6 +67,11 @@ test('Sculta opens a saved model, validates revisions and exports from the isola
     assert.equal(created.historySnapshot, 1);
     assert.deepEqual(created.data, { code });
     assert.equal((await call('list_documents', {})).documents.length, 1);
+    const longCode = `${code}\n# ${'山'.repeat(10_000)}`;
+    assert.ok(Buffer.byteLength(longCode) > 24 * 1024);
+    const longModel = await call('create_model', { title: 'Tray with notes', code: longCode });
+    assert.equal(longModel.historySnapshot, 1);
+    assert.equal(longModel.data, undefined, 'The view receipt references large scripts without embedding them');
 
     const { id } = created;
     const inspected = await call('inspect_model', { id });
@@ -88,6 +94,7 @@ test('Sculta opens a saved model, validates revisions and exports from the isola
     await client.close();
     client = await connect();
     assert.deepEqual((await call('read_document', { id })).data, { code: edited });
+    assert.deepEqual((await call('read_document', { id: longModel.id })).data, { code: longCode });
     const opened = await call('open_document', { id });
     assert.equal(opened.historySnapshot, 1);
     assert.equal(opened.revision, 2);
@@ -160,6 +167,53 @@ test('Sculta opens a saved model, validates revisions and exports from the isola
     const assembly = await call('export_model', { code: instances, format: 'glb' });
     assert.equal(Buffer.from(assembly.blob, 'base64').toString('ascii', 0, 4), 'glTF');
     await call('export_model', { code, format: 'glb', path: 'unexpected.glb' }, /unrecognized|unknown/i);
+
+    const denseScene = Array.from({ length: 12 }, (_, index) =>
+      `part${index} = sphere(10, segs=128, rings=32, at=(${index * 30},0,0))`).join('\n');
+    const [denseExport, draftInspection, savedInspection] = await Promise.all([
+      call('export_model', { code: denseScene, format: 'stl' }),
+      call('inspect_model', { code: longCode }),
+      call('inspect_model', { id: longModel.id }),
+    ]);
+    const denseStl = Buffer.from(denseExport.blob, 'base64');
+    assert.ok(denseStl.byteLength > 3 * 1024 * 1024);
+    assert.equal(denseStl.byteLength, 84 + 50 * denseStl.readUInt32LE(80));
+    assert.deepEqual(draftInspection, savedInspection);
+
+    const chunkBytes = 3 * 1024 * 1024;
+    const largerScene = Array.from({ length: 28 }, (_, index) =>
+      `part${index} = sphere(10, segs=128, rings=32, at=(${index * 30},0,0))`).join('\n');
+    const payload = Buffer.from(JSON.stringify({ code: `${largerScene}\n# ${'x'.repeat(chunkBytes)}` }));
+    let uploadId;
+    for (let offset = 0; offset < payload.length; offset += chunkBytes) {
+      const chunk = payload.subarray(offset, offset + chunkBytes);
+      const stage = await call('stage_document_chunk', {
+        ...(uploadId ? { uploadId } : {}), offset, size: payload.length, blob: chunk.toString('base64'),
+      });
+      uploadId = stage.uploadId;
+      assert.equal(stage.offset, offset + chunk.length);
+    }
+    await call('export_model', { code, uploadId, format: 'stl' }, /exactly one/i);
+    const { exportId, size, extension, mimeType, blob } = await call('export_model', { uploadId, format: 'stl' });
+    assert.equal(extension, 'stl');
+    assert.equal(mimeType, 'model/stl');
+    assert.equal(blob, undefined);
+    assert.ok(Math.ceil(size / 3) * 4 > 10 * 1024 * 1024, 'An inline Base64 result would exceed the MCP frame size');
+    await call('export_model', { uploadId, format: 'stl' }, /expired/i);
+    await call('read_model_export_chunk', { exportId: '00000000-0000-4000-8000-000000000000', offset: 0 }, /expired/i);
+    await call('read_model_export_chunk', { exportId, offset: chunkBytes }, /out of order/i);
+    const parts = [];
+    for (let offset = 0; offset < size; offset += chunkBytes) {
+      const part = await call('read_model_export_chunk', { exportId, offset });
+      assert.equal(part.offset, offset);
+      const bytes = Buffer.from(part.blob, 'base64');
+      assert.equal(bytes.length, Math.min(chunkBytes, size - offset));
+      parts.push(bytes);
+    }
+    const largerStl = Buffer.concat(parts);
+    assert.equal(largerStl.length, size);
+    assert.equal(largerStl.length, 84 + 50 * largerStl.readUInt32LE(80));
+    await call('read_model_export_chunk', { exportId, offset: 0 }, /expired/i);
   } finally {
     await client?.close();
     await rm(directory, { recursive: true, force: true });

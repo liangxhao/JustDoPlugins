@@ -42,13 +42,15 @@ export interface AppDocument {
 }
 
 export function validateData(kind: Kind, data: unknown): Record<string, unknown> {
-  if (kind === 'sculta') return modelDataSchema.parse(data);
-  const record = z.record(z.string(), z.unknown()).parse(data);
+  const record: Record<string, unknown> = kind === 'sculta'
+    ? modelDataSchema.parse(data)
+    : z.record(z.string(), z.unknown()).parse(data);
   const maxBytes = kind === 'univer' ? MAX_SPREADSHEET_BYTES : MAX_DOCUMENT_BYTES;
   if (new TextEncoder().encode(JSON.stringify(record)).byteLength > maxBytes)
     throw new Error(
       `Document exceeds ${maxBytes / 1024 / 1024} MiB. Split it into smaller documents.`,
     );
+  if (kind === 'sculta') return record;
   if (kind === 'perspective') {
     const { rows, schema } = normalizeAnalysisRows(rowsSchema.parse(record.rows), record.schema);
     const workspace = record.workspace === undefined

@@ -9,9 +9,6 @@ import { modelExportFormatSchema, modelExportMimeTypes } from './model';
 
 type Format = z.infer<typeof modelExportFormatSchema>;
 
-const MAX_EXPORT_BYTES = 3 * 1024 * 1024;
-const ENGINE_TIMEOUT_MS = 10_000;
-const MAX_CONCURRENT_RUNS = 2;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const STEP_HEADER = Buffer.from('ISO-10303-21;\n');
 const STEP_FOOTER = Buffer.from('END-ISO-10303-21;\n');
@@ -88,13 +85,10 @@ function scaleStlToMillimeters(bytes: Buffer, unit: z.infer<typeof unitSchema>) 
 /** One independent CLI invocation per script, with no inherited session, environment or work directory. */
 export function createModelEngine(directory: string) {
   const shutdown = new AbortController();
-  let running = 0;
 
   async function evaluate(code: string, format?: Format, requestSignal?: AbortSignal, view?: 'iso') {
     const signal = requestSignal ? AbortSignal.any([shutdown.signal, requestSignal]) : shutdown.signal;
     signal.throwIfAborted();
-    if (running >= MAX_CONCURRENT_RUNS) throw new Error('BUSY: Sculta is already processing two operations.');
-    running += 1;
     let temp: string | undefined;
     try {
       const engineDirectory = permissionPath(await realpath(join(directory, 'sculta-3d')));
@@ -120,9 +114,8 @@ export function createModelEngine(directory: string) {
             ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
           },
           windowsHide: true,
-          timeout: ENGINE_TIMEOUT_MS,
           killSignal: 'SIGKILL',
-          maxBuffer: 256 * 1024,
+          maxBuffer: Infinity,
           signal,
         }, (error, output) => {
           if (signal.aborted) {
@@ -134,11 +127,7 @@ export function createModelEngine(directory: string) {
             const result = observation(output);
             const message = result?.ok === false ? result.error ?? result.text : undefined;
             reject(new Error(message ? engineMessage(message, temp) : 'Sculta could not evaluate or export the modeling script.'));
-          } else {
-            reject(new Error(error.killed || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-              ? 'Sculta exceeded its time or diagnostic output limit.'
-              : 'The bundled Sculta engine could not complete this operation.'));
-          }
+          } else reject(new Error('The bundled Sculta engine could not complete this operation.'));
         });
         // A parse/start failure can close the pipe before Node finishes writing the input.
         child.stdin?.on('error', () => {});
@@ -156,7 +145,6 @@ export function createModelEngine(directory: string) {
       let bytes: Buffer | undefined;
       if (file && format) {
         const { size } = await stat(file);
-        if (size > MAX_EXPORT_BYTES) throw new Error('Model export exceeds 3 MiB. Simplify the scene and try again.');
         bytes = await readFile(file, { signal });
         if (bytes.length !== size || !validExports[format](bytes))
           throw new Error('Sculta did not produce a valid export.');
@@ -165,11 +153,7 @@ export function createModelEngine(directory: string) {
       signal.throwIfAborted();
       return { bytes, instanceCount, parts, unit, warnings: result.warnings ?? [] };
     } finally {
-      try {
-        if (temp) await rm(temp, { recursive: true, force: true, maxRetries: 2 });
-      } finally {
-        running -= 1;
-      }
+      if (temp) await rm(temp, { recursive: true, force: true, maxRetries: 2 });
     }
   }
 
@@ -195,7 +179,7 @@ export function createModelEngine(directory: string) {
     async export(code: string, format: Format, signal?: AbortSignal, view?: 'iso') {
       const { bytes } = await evaluate(code, format, signal, view);
       if (!bytes) throw new Error('Sculta export is unavailable.');
-      return { blob: bytes.toString('base64'), extension: format, mimeType: modelExportMimeTypes[format] };
+      return { bytes, extension: format, mimeType: modelExportMimeTypes[format] };
     },
     close() {
       shutdown.abort(new Error('Sculta is closed.'));

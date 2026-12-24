@@ -5,26 +5,28 @@ import type { App } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 
 import { isReadOnlyAppView } from '../../../shared/app-presentation';
+import { DOCUMENT_CHUNK_BYTES } from '../../../shared/contracts';
 import { bytesFromBinaryString } from '../../../shared/file-contracts';
 import { iconMarkup, mountApp, type InteractiveFilePreview } from '../../../shared/ui';
 import { HistoryPreviewError, renderHistoryArtifact } from './history-preview';
 import {
-  MAX_MODEL_CODE_BYTES, MAX_MODEL_MESH_BYTES, MODEL_FILE_EXTENSIONS, modelApplySchema, modelDataSchema,
-  modelDraftSchema, modelExportFormatSchema, modelExportMimeTypes,
+  MODEL_FILE_EXTENSIONS, modelApplySchema, modelDataSchema, modelDraftSchema, modelExportFormatSchema, modelExportMimeTypes,
 } from './model';
 import { bindScriptEditor } from './script-editor';
 import { createModelViewer, loadModelFrame, loadStlFrame, type ModelFrame, type ModelView } from './viewer';
 
-const maxMeshBase64 = MAX_MODEL_MESH_BYTES / 3 * 4;
-const maxPngPreviewEdge = 1024;
 const base64Decoder = Uint8Array as typeof Uint8Array & {
   fromBase64?(value: string): Uint8Array<ArrayBuffer>;
 };
-const artifactSchema = z.object({
-  blob: z.string().min(4).max(maxMeshBase64),
+const artifactMetadata = z.object({
   extension: modelExportFormatSchema,
   mimeType: z.string(),
 });
+const artifactSchema = z.union([
+  artifactMetadata.extend({ blob: z.string().min(4) }),
+  artifactMetadata.extend({ exportId: z.uuid(), size: z.int().positive() }),
+]);
+const artifactChunkSchema = z.object({ offset: z.int().nonnegative(), blob: z.string().min(4) });
 const strings = {
   zh: {
     preview: '3D 预览', staticTitle: '静态预览', script: '建模脚本', build: '生成预览', fit: '适应视图',
@@ -45,9 +47,8 @@ const strings = {
     contextLostRetry: '3D 渲染暂时中断。可以等待恢复、点击「3D」重试，或切换到静态图。',
     historyWaiting: '正在恢复 3D 预览…', historyFailed: '无法恢复 3D 预览。',
     historyEmpty: '暂无可显示的历史模型。', historyExport: '历史预览支持导出建模脚本。',
-    empty: '使用建模脚本生成预览。', size: '建模脚本不能超过 24 KiB。',
+    empty: '使用建模脚本生成预览。',
     supported: '请选择 .sculta、.glb 或 .stl 文件。', invalidEncoding: '脚本须使用 UTF-8 编码。',
-    meshSize: 'GLB 和 STL 预览文件不能超过 3 MiB。',
     invalidGlb: '无法预览这个 GLB。文件须使用未压缩的自包含网格，且不带贴图。',
     invalidStl: '无法预览这个 STL。请检查文件格式和三角面坐标。',
     webglUnavailable: '当前环境无法启动 WebGL 2。',
@@ -71,9 +72,8 @@ const strings = {
     contextLostRetry: '3D rendering paused. Wait for recovery, click 3D to retry, or switch to the static image.',
     historyWaiting: 'Restoring the 3D preview…', historyFailed: 'Could not restore the 3D preview.',
     historyEmpty: 'No historical model to display.', historyExport: 'History previews can export the model script.',
-    empty: 'Generate a preview from the model script.', size: 'Model scripts are limited to 24 KiB.',
+    empty: 'Generate a preview from the model script.',
     supported: 'Choose a .sculta, .glb, or .stl file.', invalidEncoding: 'Model scripts must use UTF-8.',
-    meshSize: 'GLB and STL preview files are limited to 3 MiB.',
     invalidGlb: 'Unable to preview this GLB. Use a self-contained, uncompressed mesh without textures.',
     invalidStl: 'Unable to preview this STL. Check the STL format and triangle coordinates.',
     webglUnavailable: 'WebGL 2 is unavailable in this environment.',
@@ -105,22 +105,22 @@ const viewportIcons = {
 const viewportIcon = (name: keyof typeof viewportIcons) =>
   `<svg viewBox="0 0 16 16" aria-hidden="true">${viewportIcons[name]}</svg>`;
 
-function isArtifactBase64(blob: string) {
-  if (blob.length % 4 !== 0) return false;
+function artifactByteLength(blob: string) {
+  if (blob.length % 4 !== 0) return -1;
   const padding = blob.endsWith('==') ? 2 : blob.endsWith('=') ? 1 : 0;
   // Validate the shape without decoding a second copy of the artifact.
   const firstNonAlphabet = /[^A-Za-z0-9+/]/.exec(blob)?.index ?? blob.length;
-  return firstNonAlphabet === blob.length - padding;
+  return firstNonAlphabet === blob.length - padding ? blob.length / 4 * 3 - padding : -1;
 }
 
-function isBoundedPreviewPng(bytes: Uint8Array<ArrayBuffer>) {
+function isPreviewPng(bytes: Uint8Array<ArrayBuffer>) {
   if (bytes.byteLength < 33) return false;
   const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
       header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452) return false;
   const width = header.getUint32(16);
   const height = header.getUint32(20);
-  return width > 0 && width <= maxPngPreviewEdge && height > 0 && height <= maxPngPreviewEdge;
+  return width > 0 && height > 0;
 }
 
 function discardImage({ url, element }: PreviewImage) {
@@ -399,25 +399,45 @@ function meshFilePreview(bytes: Uint8Array<ArrayBuffer>, isGlb: boolean): Intera
   };
 }
 
-async function exportArtifact(app: App, code: string, format: Format, signal: AbortSignal, iso = false) {
-  const response = await app.callServerTool({
-    name: 'export_model',
-    arguments: { code, format, ...(iso ? { view: 'iso' } : {}) },
-  }, { signal });
-  signal.throwIfAborted();
-  if (response.isError) {
-    const detail = response.content.find(item => item.type === 'text');
-    if (detail?.text) throw new ModelExportError(detail.text);
-    throw new Error(translate(app, 'previewError'));
+async function exportArtifact(
+  app: App, code: string, format: Format, signal: AbortSignal,
+  prepareDocumentData: (data: unknown, signal?: AbortSignal) => Promise<unknown>, iso = false,
+) {
+  const invalid = () => new Error(translate(app, 'previewError'));
+  const call = async (name: string, args: Record<string, unknown>) => {
+    signal.throwIfAborted();
+    const response = await app.callServerTool({ name, arguments: args }, { signal });
+    signal.throwIfAborted();
+    if (response.isError) {
+      const detail = response.content.find(item => item.type === 'text');
+      if (detail?.text) throw new ModelExportError(detail.text);
+      throw invalid();
+    }
+    return response.structuredContent;
+  };
+  const data = await prepareDocumentData({ code }, signal);
+  const result = artifactSchema.safeParse(await call('export_model', {
+    ...(typeof data === 'string' ? { uploadId: data } : { code }),
+    format, ...(iso ? { view: 'iso' } : {}),
+  }));
+  if (!result.success || result.data.extension !== format || result.data.mimeType !== modelExportMimeTypes[format])
+    throw invalid();
+  if ('blob' in result.data) {
+    if (artifactByteLength(result.data.blob) <= 0) throw invalid();
+    return result.data;
   }
-  const result = artifactSchema.safeParse(response.structuredContent);
-  if (!result.success || result.data.extension !== format || result.data.mimeType !== modelExportMimeTypes[format] ||
-      !isArtifactBase64(result.data.blob))
-    throw new Error(translate(app, 'previewError'));
-  return result.data;
+  const { exportId, size, extension, mimeType } = result.data;
+  const chunks: string[] = [];
+  for (let offset = 0; offset < size; offset += DOCUMENT_CHUNK_BYTES) {
+    const part = artifactChunkSchema.safeParse(await call('read_model_export_chunk', { exportId, offset }));
+    if (!part.success || part.data.offset !== offset ||
+        artifactByteLength(part.data.blob) !== Math.min(DOCUMENT_CHUNK_BYTES, size - offset)) throw invalid();
+    chunks.push(part.data.blob);
+  }
+  return { extension, mimeType, blob: chunks.join('') };
 }
 
-mountApp('Sculta', async (container, changed, app, _initialDocument, _requestContext, runAction, signal) => {
+mountApp('Sculta', async (container, changed, app, _initialDocument, _requestContext, runAction, signal, prepareDocumentData) => {
   const t = (key: Message) => translate(app, key);
   const events = new AbortController();
   const lifetime = AbortSignal.any([signal, events.signal]);
@@ -438,7 +458,7 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
       </header>
       <div class="sculta-script-editor">
         <pre class="sculta-script-highlight" aria-hidden="true"></pre>
-        <textarea id="${id}" rows="8" wrap="off" maxlength="${MAX_MODEL_CODE_BYTES}" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        <textarea id="${id}" rows="8" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
       </div>
       <footer class="sculta-source-footer">
         <span>Sculta-Pipe</span>
@@ -530,7 +550,7 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
     async function readArtifact(format: 'glb' | 'png') {
       assertCurrent();
       if (readOnly) return renderHistoryArtifact(code, format, requestSignal);
-      const output = await exportArtifact(app, code, format, requestSignal, format === 'png');
+      const output = await exportArtifact(app, code, format, requestSignal, prepareDocumentData, format === 'png');
       return base64Decoder.fromBase64?.(output.blob) ?? bytesFromBinaryString(atob(output.blob));
     }
     let glbFailure: unknown;
@@ -578,7 +598,7 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
     try {
       const bytes = await readArtifact('png');
       assertCurrent();
-      if (!isBoundedPreviewPng(bytes)) throw new Error(t('previewError'));
+      if (!isPreviewPng(bytes)) throw new Error(t('previewError'));
       const url = URL.createObjectURL(new Blob([bytes], { type: modelExportMimeTypes.png }));
       const element = document.createElement('img');
       element.src = url;
@@ -777,7 +797,8 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
       const code = input.value;
       if (format === 'sculta') return { text: code, extension: 'sculta', mimeType: 'text/plain' };
       if (isReadOnlyAppView(app)) throw new Error(t('historyExport'));
-      return exportArtifact(app, modelDataSchema.parse({ code }).code, modelExportFormatSchema.parse(format), lifetime);
+      return exportArtifact(app, modelDataSchema.parse({ code }).code, modelExportFormatSchema.parse(format), lifetime,
+        prepareDocumentData);
     },
     async dispose() {
       events.abort();
@@ -790,7 +811,6 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
 }, {
   kind: 'sculta',
   accept: MODEL_FILE_EXTENSIONS.join(','),
-  maxFileBytes: name => name.toLowerCase().endsWith('.sculta') ? MAX_MODEL_CODE_BYTES : MAX_MODEL_MESH_BYTES,
   applySchema: modelApplySchema,
   querySchema: z.strictObject({}),
   async importFile(file, signal) {
@@ -798,10 +818,6 @@ mountApp('Sculta', async (container, changed, app, _initialDocument, _requestCon
     const extension = MODEL_FILE_EXTENSIONS.find(item => name.endsWith(item));
     if (!extension)
       throw new Error(`${strings.zh.supported} ${strings.en.supported}`);
-    if (extension === '.sculta' && file.size > MAX_MODEL_CODE_BYTES)
-      throw new Error(`${strings.zh.size} ${strings.en.size}`);
-    if (extension !== '.sculta' && file.size > MAX_MODEL_MESH_BYTES)
-      throw new Error(`${strings.zh.meshSize} ${strings.en.meshSize}`);
     const buffer = await file.arrayBuffer();
     signal.throwIfAborted();
     if (extension !== '.sculta') return { preview: meshFilePreview(new Uint8Array(buffer), extension === '.glb') };
