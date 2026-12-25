@@ -552,17 +552,19 @@ try {
         await grid('nodes').getByText('Graph Beta', { exact: true }).waitFor();
         assertChunkedRead();
         await page.setViewportSize({ width: 420, height: 790 });
-        const chartTools = editor.getByRole('toolbar', { name: '图表面板' });
-        const addChart = chartTools.getByRole('button', { name: '新增图表', exact: true });
+        const addChart = editor.getByRole('button', { name: '新增图表', exact: true });
         await addChart.focus();
         assert.equal(await addChart.evaluate(element => {
           const bounds = element.getBoundingClientRect();
           return element === document.activeElement && bounds.right <= innerWidth;
         }), true);
         assert.equal(await addChart.locator('svg[aria-hidden="true"]').count(), 1);
-        assert.equal(await chartTools.getByRole('combobox', { name: '面板布局' }).inputValue(), 'tabs');
+        const more = editor.getByRole('button', { name: '更多', exact: true });
+        await more.click();
+        assert.equal(await editor.getByRole('combobox', { name: '多视图布局', exact: true }).inputValue(), 'tabs');
+        await more.click();
         await page.setViewportSize({ width: 1360, height: 790 });
-        await chartTools.getByRole('combobox', { name: '当前面板' }).selectOption('edges');
+        await editor.getByRole('combobox', { name: '当前视图', exact: true }).selectOption('edges');
         await grid('edges').getByText('Graph Link', { exact: true }).waitFor();
         await viewer.evaluate(element => { globalThis.graphFileViewer = element; });
         const tool = name => page.evaluate(name => globalThis.bridge.callTool({ name, arguments: {} }), name);
@@ -996,8 +998,11 @@ try {
       );
       await page.evaluate(() => globalThis.bridge.setHostContext({ theme: 'light' }));
       await editor.locator('html[data-theme="light"]').waitFor();
-      if (name === 'perspective')
+      if (name === 'perspective') {
         await editor.locator('perspective-viewer').evaluate(element => element.flush());
+        await editor.getByRole('button', { name: '导出', exact: true }).click();
+        await editor.getByRole('combobox', { name: '文件格式', exact: true }).selectOption('csv');
+      }
       await editor
         .getByRole('button', {
           name: name === 'univer' ? '导出 XLSX' : '导出 CSV',

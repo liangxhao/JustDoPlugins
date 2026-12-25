@@ -397,10 +397,11 @@ export function mountApp(
   });
   file.accept = options.accept ?? file.accept;
   function renderHistoryDisplay() {
-    historyPanel.hidden = !readOnlyView() || !historyDisplay;
-    if (historyPanel.hidden || !historyDisplay) return;
-    historyMessage.textContent = t(historyDisplay.message);
-    historyAction.hidden = !historyDisplay.retry;
+    const display = readOnlyView() ? historyDisplay : undefined;
+    historyPanel.hidden = !display;
+    if (!display) return;
+    historyMessage.textContent = t(display.message);
+    historyAction.hidden = !display.retry;
     historyAction.disabled = busy;
     historyAction.textContent = t('reload');
   }
@@ -892,7 +893,6 @@ export function mountApp(
     saveUncertain = false;
     dirty = false;
     title.value = value.title;
-    title.readOnly = Boolean(value.sourceFile);
     fileError.hidden = true;
     labels();
     notice(readOnlyView() || (value.sourceFile && !value.sourceFile.writable) ? t('readOnly') : t('saved'));

@@ -16,9 +16,9 @@ import { DOCUMENT_CHUNK_BYTES, type Kind } from './contracts';
 import {
   HISTORY_DOCUMENT_GATEWAY_PREFIX,
   historyDocumentIdentitySchema,
+  historyDocumentMetadataSchema,
   historyDocumentReferenceSchema,
   historyDocumentRequestSchema,
-  historyDocumentSizeSchema,
   historySnapshotReferenceSchema,
   type HistoryDocumentReference,
   type HistorySnapshotReference,
@@ -36,16 +36,15 @@ const savedResultTools = {
 } satisfies Record<Kind, ReadonlySet<string>>;
 
 type HistoryDocumentIdentity = z.infer<typeof historyDocumentIdentitySchema>;
-const libraryDocumentSchema = historyDocumentReferenceSchema.extend({ dataBytes: historyDocumentSizeSchema });
 const unavailable = { status: 'unavailable' } as const;
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined;
 
-function hasEarlierToolCall(messages: readonly unknown[], before: number, id: string, name: string) {
+function hasEarlierToolCall(entries: readonly { message: unknown }[], before: number, id: string, name: string) {
   for (let index = before - 1; index >= 0; index--) {
-    const message = record(messages[index]);
+    const message = record(entries[index].message);
     if (message?.role !== 'assistant' || !Array.isArray(message.content)) continue;
     for (const value of message.content) {
       const block = record(value);
@@ -59,10 +58,10 @@ function hasEarlierToolCall(messages: readonly unknown[], before: number, id: st
 }
 
 /** Select the persisted plugin result. Model text and tool input cannot provide a document ID. */
-function savedDocument(messages: readonly unknown[], kind: Kind, sessionKey: string, viewId: string) {
+function savedDocument(entries: readonly { message: unknown }[], kind: Kind, sessionKey: string, viewId: string) {
   let reference: Record<string, unknown> | undefined;
-  for (const [index, raw] of messages.entries()) {
-    const message = record(raw);
+  for (const [index, entry] of entries.entries()) {
+    const message = record(entry.message);
     const nested = message?.role === 'custom' && message.customType === 'openclaw.nested-tool.v1';
     const activity = nested ? record(message?.details) : undefined;
     const result = nested ? record(activity?.result) : message?.role === 'toolResult' ? message : undefined;
@@ -89,7 +88,7 @@ function savedDocument(messages: readonly unknown[], kind: Kind, sessionKey: str
           typeof activity.parentToolCallId !== 'string' || !activity.parentToolCallId ||
           activity.toolCallId !== callId || activity.toolName !== modelToolName) return;
     } else if (message?.toolCallId !== callId || (message.toolName ?? message.tool_name) !== modelToolName ||
-        !hasEarlierToolCall(messages, index, callId, modelToolName)) return;
+        !hasEarlierToolCall(entries, index, callId, modelToolName)) return;
 
     const structured = record(details.structuredContent);
     if (structured?.kind !== kind ||
@@ -124,7 +123,7 @@ function readLibraryDocument(
       octet_length(data) AS dataBytes FROM ${table} WHERE id = ? AND kind = ?${revisionFilter}`)
       .get(reference.id, reference.kind, ...revisionBinding);
     if (!row) return unavailable;
-    const document = libraryDocumentSchema.parse(row);
+    const document = historyDocumentMetadataSchema.parse(row);
     if ('revision' in reference) {
       if (document.revision > reference.revision) return { status: 'changed' } as const;
       if (document.revision !== reference.revision || document.title !== reference.title ||
@@ -182,7 +181,7 @@ export function registerHistoryDocument(api: OpenClawPluginApi, kind: Kind) {
       const initial = source.entry;
       if (initial?.sessionId !== scope.sessionId || initial.execNode || initial.repositoryWorkspaceId)
         throw new Error('Historical App session changed.');
-      const assertCurrent = () => { assertRequest(); source.source(); };
+      const assertCurrent = source.source;
       const dispatch = async (method: string, params: Record<string, unknown>) => {
         assertCurrent();
         const result = await dispatchGatewayMethod(method, params);
@@ -208,7 +207,7 @@ export function registerHistoryDocument(api: OpenClawPluginApi, kind: Kind) {
       };
       const entries = await readVisibleSessionTranscriptMessageEntries(scope);
       await assertWorkspace();
-      const receipt = savedDocument(entries.map((entry: { message: unknown }) => entry.message), kind, scope.sessionKey, viewId);
+      const receipt = savedDocument(entries, kind, scope.sessionKey, viewId);
       const snapshot = kind === 'sculta' && receipt && Object.hasOwn(receipt, 'historySnapshot');
       if (snapshot && input.mode !== 'original') throw new Error('Historical App view is pinned to its original revision.');
       const referenceSchema = snapshot ? historySnapshotReferenceSchema : input.mode === 'original'

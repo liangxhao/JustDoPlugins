@@ -34,10 +34,13 @@ export const historySnapshotReferenceSchema = historyDocumentReferenceSchema.ext
 export type HistorySnapshotReference = z.infer<typeof historySnapshotReferenceSchema>;
 
 export const historyDocumentSizeSchema = z.number().int().positive().max(MAX_DOCUMENT_BYTES);
+export const historyDocumentMetadataSchema = historyDocumentReferenceSchema.extend({
+  dataBytes: historyDocumentSizeSchema,
+});
 export const historyDocumentDescriptionSchema = z.discriminatedUnion('status', [
   z.object({
     status: z.literal('available'),
-    document: historyDocumentReferenceSchema.extend({ dataBytes: historyDocumentSizeSchema }),
+    document: historyDocumentMetadataSchema,
   }),
   z.object({ status: z.literal('changed') }),
   z.object({ status: z.literal('unavailable') }),
