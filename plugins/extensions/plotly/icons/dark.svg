@@ -1,7 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="7" fill="#9aaaff"/>
-  <g fill="none" stroke="#152352" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M6 6v20h20M10 19l7-7 7 3M10 15v8m7-15v8m7-5v8"/>
-    <path d="M8 15h4m-4 8h4m3-15h4m-4 8h4m3-5h4m-4 8h4"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="43.87 21.46 64 64">
+  <defs>
+    <linearGradient id="g" x1="-100.13" y1="276.9" x2="-42.13" y2="276.9" gradientTransform="translate(147 -240)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff2c6d"/>
+      <stop offset="1" stop-color="#7fe4ff"/>
+    </linearGradient>
+    <g id="dots">
+      <circle cx="84.16" cy="45.19" r="4.14"/>
+      <circle cx="100.73" cy="28.61" r="4.14"/>
+      <circle cx="84.16" cy="28.61" r="4.14"/>
+      <circle cx="67.59" cy="28.61" r="4.14"/>
+      <circle cx="51.02" cy="28.61" r="4.14"/>
+      <circle cx="51.02" cy="45.19" r="4.14"/>
+    </g>
+  </defs>
+  <use href="#dots" fill="#8c99cd"/>
+  <use href="#dots" fill="url(#g)"/>
+  <path fill="#fff" d="M51.02,57.61c-2.29,0-4.14,1.85-4.14,4.14v16.57c0,2.29,1.85,4.14,4.14,4.14s4.14-1.85,4.14-4.14v-16.57c0-2.29-1.85-4.14-4.14-4.14ZM84.16,57.61c-2.29,0-4.14,1.85-4.14,4.14v16.57c0,2.29,1.85,4.14,4.14,4.14s4.14-1.85,4.14-4.14v-16.57c0-2.29-1.85-4.14-4.14-4.14ZM67.59,41.04c-2.29,0-4.14,1.85-4.14,4.14v33.14c0,2.29,1.85,4.14,4.14,4.14s4.14-1.85,4.14-4.14v-33.14c0-2.29-1.85-4.14-4.14-4.14ZM100.73,41.04c-2.29,0-4.14,1.85-4.14,4.14v33.14c0,2.29,1.85,4.14,4.14,4.14s4.14-1.85,4.14-4.14v-33.14c0-2.29-1.85-4.14-4.14-4.14Z"/>
 </svg>

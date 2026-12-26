@@ -80,6 +80,8 @@
 
 ## 运行边界与许可
 
+扩展图标取自 [Plotly 官方品牌素材](https://plotly.com/brand-guidelines/)中黑、白两版横向标识的图形部分。标识归 Plotly 所有。本扩展由第三方开发。
+
 - 使用 [Plotly.js strict 发行包](https://github.com/plotly/plotly.js/tree/v4.4.0/dist) 和本地中文语言包，提供 48 种系列的示例和编辑入口。可查阅[原生属性](https://plotly.com/javascript/reference/)和[导出格式](https://plotly.com/javascript/static-image-export/)。图表本身不会自动执行脚本或打开链接。原生绘图引擎可能忽略不适用的属性，结构校验无法保证所有组合均可绘制。
 - 单文档及输入文件各限 64 MiB，最多 256 个系列、500 帧、32 层嵌套，单个数组最多 200 万项。宽高各 10–4096 px，网格每边最多 32，显式分箱数、等值线数和刻度数最多 1000。三维及部分大数据图需要 WebGL，渲染成本取决于点数、图层及显卡；密集散点可选择 `scattergl`。建议先聚合或抽样再绘制大数据。
 - 文档和历史版本保存在宿主分配的插件数据目录。备份前请停止服务并复制完整数据目录。源文件访问仅接受宿主授权，浏览器资源由本地回环服务提供，运行不依赖公共 CDN。
