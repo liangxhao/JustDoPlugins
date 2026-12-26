@@ -1,6 +1,6 @@
 # 安装与使用
 
-Univer 用于编辑工作簿，Perspective 用于数据透视与联动图表，Sculta 用于脚本建模与三维预览。三个插件共用原生扩展安装流程。支持的文件格式和工具见[原生扩展列表](../plugins/extensions/README.md)。
+Univer 用于编辑工作簿，Perspective 用于数据透视与联动图表，Sculta 用于脚本建模与三维预览，Plotly 用于科研与工程制图。各插件共用原生扩展安装流程。支持的文件格式和工具见[原生扩展列表](../plugins/extensions/README.md)。
 
 ## 安装准备
 
@@ -14,16 +14,16 @@ Univer 用于编辑工作簿，Perspective 用于数据透视与联动图表，S
 2. 导入完成后，按宿主支持的流程启用父扩展。
 3. 确认扩展声明的 MCP 服务已发现，再从应用入口或模型创建工具打开。
 
-可导入生成的 `dist/plugins/extensions/univer/`、`dist/plugins/extensions/perspective/`、`dist/plugins/extensions/sculta/` 或 `dist/archives/extensions/` 下对应的压缩包。以上路径均以仓库根目录为基准。
+可导入生成的 `dist/plugins/extensions/univer/`、`dist/plugins/extensions/perspective/`、`dist/plugins/extensions/sculta/`、`dist/plugins/extensions/plotly/` 或 `dist/archives/extensions/` 下对应的压缩包。以上路径均以仓库根目录为基准。
 
-各扩展的 ID 与 MCP 服务名一致，分别为 `univer`、`perspective`、`sculta`。对应的 npm 包名为 `@local-mcp/univer`、`@local-mcp/perspective`、`@local-mcp/sculta`，提供的 stdio 命令为 `local-mcp-univer`、`local-mcp-perspective`、`local-mcp-sculta`。宿主按各自清单启动随包服务。
+各扩展的 ID 与 MCP 服务名一致，分别为 `univer`、`perspective`、`sculta`、`plotly`。对应的 npm 包名为 `@local-mcp/univer`、`@local-mcp/perspective`、`@local-mcp/sculta`、`@local-mcp/plotly`，提供的 stdio 命令为 `local-mcp-univer`、`local-mcp-perspective`、`local-mcp-sculta`、`local-mcp-plotly`。宿主按各自清单启动随包服务。
 
 插件随包包含静态资源与服务代码。运行使用宿主的 Node 24，不需要手工安装依赖、设置 API Key 或下载浏览器资源；附带的 MCP 服务由 OpenClaw 自动管理。
 已经导入原生扩展时，不要重复手工配置同名 MCP 服务，以免覆盖原生服务。
 
 ## 打开与保存
 
-1. 从首页导入文件或选择已有文档，也可以让模型创建并打开文档。Univer 可在编辑器中创建空白工作簿，Sculta 可从首页新建脚本模型。
+1. 从首页导入文件或选择已有文档，也可以让模型创建并打开文档。Univer 可在编辑器中创建空白工作簿，Sculta 可从首页新建脚本模型，Plotly 可新建空白图或载入标定示例。
 2. 编辑库里的文档时，点击“保存”更新当前版本。用“导出”将可下载文件写入你选择的位置。
 3. 直接打开工作区文件时，Univer 的“保存”可将支持的改动写回获授权的源文件。Perspective 的“保存副本”将源数据和当前分析配置存入文档库。Univer 的文件预览也支持保存副本。
 

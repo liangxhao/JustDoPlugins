@@ -1,0 +1,37 @@
+{
+  "name": "@local-mcp/plotly",
+  "version": "0.2.1",
+  "mcpApp": {
+    "contractVersion": 1
+  },
+  "description": "Interactive scientific and engineering figures with offline Plotly.js.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24.16.0 <25"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "openclaw.plugin.json",
+    "skills"
+  ],
+  "openclaw": {
+    "extensions": [
+      "./dist/extension.cjs"
+    ]
+  },
+  "bin": {
+    "local-mcp-plotly": "dist/server.cjs"
+  },
+  "scripts": {
+    "start": "node dist/server.cjs"
+  },
+  "devDependencies": {
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "mathjax": "3.2.2",
+    "plotly.js-locales": "4.4.0",
+    "plotly.js-strict-dist-min": "4.4.0",
+    "quickjs-emscripten-core": "0.32.0"
+  }
+}

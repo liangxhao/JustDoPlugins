@@ -7,6 +7,7 @@
 | [Univer](univer/README.md)           | `univer`      | `univer`      | [包信息](../../../plugins/extensions/univer/package.json) | 编辑工作簿、计算公式、预览并保存获授权的工作区文件 |
 | [Perspective](perspective/README.md) | `perspective` | `perspective` | [包信息](../../../plugins/extensions/perspective/package.json) | 筛选、分组和透视数据，支持 15 种视图和多面板联动 |
 | [Sculta](sculta/README.md)           | `sculta`      | `sculta`      | [包信息](../../../plugins/extensions/sculta/package.json) | 脚本建模、三维预览及 GLB、STL、STEP、3MF、PNG 导出 |
+| [Plotly](plotly/README.md) | `plotly` | `plotly` | [包信息](../../../plugins/extensions/plotly/package.json) | 科研图表编辑、三维绘图及 SVG、PNG、JPEG、WebP 和 JSON 导出 |
 
 ## 能力对比
 
@@ -26,6 +27,8 @@
 | 持久化文档上限                 | 8 MiB                       | 2 MiB                        |
 
 Sculta 支持从工作区打开 `.sculta`、`.glb` 和 `.stl`，提供单视图和正交四视图、可展开的语法高亮脚本编辑器、固定版本的历史预览、脚本保存副本、当前草稿修改和版本冲突检查。详细容量、格式、引擎限制与工具见各插件说明。
+Plotly 支持从空白图、标定示例、Plotly JSON 或 CSV、TSV 开始，按路径分页查询和修改系列与布局。工作区文件可另存为文档副本。
+
 两层接口及补齐范围见[能力审查](../../development/app-capabilities.md)。
 
 ## 后续开发方向
@@ -39,6 +42,7 @@ Sculta 支持从工作区打开 `.sculta`、`.glb` 和 `.stl`，提供单视图�
 | Univer      | `plugins/extensions/univer/`      | `dist/plugins/extensions/univer/`               |
 | Perspective | `plugins/extensions/perspective/` | `dist/plugins/extensions/perspective/`          |
 | Sculta      | `plugins/extensions/sculta/`      | `dist/plugins/extensions/sculta/`                |
+| Plotly | `plugins/extensions/plotly/` | `dist/plugins/extensions/plotly/` |
 
 压缩包与 `SHA256SUMS` 位于 `dist/archives/extensions/`，版本来自插件包信息。
 安装方式见[安装与使用](../../guides/install-and-use.md)，交付流程见[构建与交付](../../development/delivery.md)。全部类型见[插件分类与列表](../README.md)。

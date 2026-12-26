@@ -24,6 +24,7 @@ openclaw-plugins/
 │   ├── extensions/          # OpenClaw 原生扩展
 │   │   ├── univer/          # 表格编辑、文件预览与写回
 │   │   ├── perspective/     # 数据透视与图表
+│   │   ├── plotly/          # 科研与工程制图
 │   │   └── sculta/          # 脚本建模和三维预览
 │   ├── skills/              # 独立技能，当前暂无实现
 │   ├── mcp-servers/         # 独立 MCP 服务，当前暂无实现

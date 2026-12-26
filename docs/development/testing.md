@@ -8,6 +8,8 @@ MCP App 发布使用[接入 checklist](mcp-app-checklist.md)记录必需项和�
 
 ## 自动验证
 
+设置 `PLOTLY_GALLERY=1` 后运行 `node --test tests/plotly-ui.test.mjs`，可逐一检查图种选择器、绘制像素、当前实例内容和撤销。图集写入 `test-results/ui/plotly-gallery/`。另设 `PLOTLY_CASE=scattermap` 等图种名可单独排查并检查窄屏布局。
+
 ```sh
 npm run check
 npm run build
@@ -28,6 +30,11 @@ npm run pack:apps
 测试和打包依赖已构建产物；App 检查会比较源码指纹和产物哈希，拒绝源码变化后未重新构建的结果。
 `npm test`、`npm run test:apps` 和 `npm run pack:apps` 均需已安装 Chrome；测试不会自动下载浏览器，缺失时直接失败，不跳过规范检查。
 单独排查时可运行 `node --test tests/xlsx-writeback.test.mjs`，或用 `npm run test:ui -- univer-write` 验证指定浏览器场景。
+
+Plotly 的 stdio 和 Chrome 专项回归在 `npm test` 内运行，也可以用 `node --test tests/plotly*.test.mjs` 单独执行。浏览器验证覆盖不透明沙箱、曲面图像素、误差棒、导出、面板输入、当前实例读写、历史只读与授权文件副本。将 `PLOTLY_PACKAGE_DIR` 指向解压后的插件根目录，再运行 `node --test tests/plotly-ui.test.mjs`，可从交付包复制运行资源到新临时目录，使用空数据目录和新浏览器上下文复查离线启动。该测试限制浏览器请求并阻止 stdio 服务主动建立套接字连接。网络资源分支通过浏览器拦截合成 HTTPS 请求，验证瓦片、数据导入和脚本预览与执行，不请求真实公共服务。原生权限和审批仍需在匹配的 OpenClaw 环境中验证。
+
+单独运行上述 Plotly 界面测试时，设置 `PLOTLY_GALLERY=1` 可遍历全部图表示例，结果写入 `test-results/ui/plotly-gallery/report.json`。另起一次测试并仅启用 `PLOTLY_BENCHMARK=1`，可记录十万点图表的打开、分页读取、快照、标题修改、缩放和反复关闭后的资源占用，结果写入 `test-results/ui/plotly/benchmark.json`。比较时保持 Chrome 版本和渲染后端一致，避免与其他浏览器测试并行。
+
 浏览器模式还包括 `univer`、`perspective`、`univer-file`、`perspective-file`、`perspective-graph-file` 和 `perspective-json-file`。
 `univer-history` 验证无需实时工具权限即可显示创建时的工作簿和导出，且键盘输入无法更改历史单元格。
 `univer-history-saved` 和 `perspective-history-saved` 从工具实际保存的超预算结果开始，验证共用只读通道、

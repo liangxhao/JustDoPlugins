@@ -1,0 +1,24 @@
+{
+  "id": "plotly",
+  "name": "Plotly",
+  "version": "0.2.1",
+  "description": "Create, edit and export scientific and engineering plots with offline Plotly.js.",
+  "enabledByDefault": false,
+  "activation": { "onStartup": true },
+  "contracts": { "gatewayMethodDispatch": ["authenticated-request"] },
+  "categories": ["productivity"],
+  "skills": ["./skills/plotly-charting"],
+  "mcpServers": {
+    "plotly": { "command": "node", "args": ["./dist/server.cjs"], "env": { "PLUGIN_DATA": "${PLUGIN_DATA}" } }
+  },
+  "configSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "dataDirectory": {
+        "type": "string", "minLength": 1, "maxLength": 4096,
+        "pattern": "^(?:[A-Za-z]:[\\\\/]|/|\\\\\\\\)",
+        "description": "Absolute persistent directory supplied by the host plugin data SDK."
+      }
+    }
+  }
+}

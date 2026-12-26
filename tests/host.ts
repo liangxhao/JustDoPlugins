@@ -9,6 +9,9 @@ const readOnly = hostContext['ui/view-read-only'] === true;
 const mode = new URLSearchParams(window.location.search).get('liveEditor');
 const liveEditor = mode === 'snapshot' ? { version: 1, preparation: 'snapshot' }
   : mode === 'unknown' ? { version: 2, preparation: 'snapshot' } : undefined;
+const browserGet = (window as unknown as {
+  testBrowserGet?: (url: string, authorizeOnly?: boolean) => Promise<{ contentType: string; bytes: number[] }>;
+}).testBrowserGet;
 const bridge = new AppBridge(
   null,
   { name: 'Offline test host', version: '1.0.0' },
@@ -18,6 +21,7 @@ const bridge = new AppBridge(
     ...(readOnly || mode === 'missing-context' ? {} : { updateModelContext: { text: {} } }),
     downloadFile: {},
     experimental: { 'ui/shared-header': { version: 1 },
+      ...(browserGet && !readOnly ? { 'ui/browser-get': { version: 1 } } : {}),
       ...(liveEditor ? { 'workspace/live-editor': liveEditor } : {}),
       ...(openedFile && !readOnly ? { 'ui/read-opened-file': { version: 1, ...openedFile } } : {}),
       ...(historyDocuments && readOnly ? { [HISTORY_DOCUMENT_METHOD]: { version: 1 } } : {}),
@@ -61,6 +65,16 @@ bridge.onreadresource = async params => {
   if (!response.ok) throw new Error('Unknown fixture file');
   return response.json();
 };
+if (browserGet && !readOnly) {
+  bridge.setRequestHandler(
+    z.object({ method: z.literal('ui/browser-get'), params: z.object({ url: z.string(), authorizeOnly: z.boolean().optional() }).strict() }),
+    async ({ params }) => {
+      const { contentType, bytes } = await browserGet(params.url, params.authorizeOnly);
+      if (params.authorizeOnly) return { authorized: true };
+      return { contentType, bytes: new Uint8Array(bytes) };
+    },
+  );
+}
 if (openedFile && !readOnly) {
   bridge.setRequestHandler(
     z.object({

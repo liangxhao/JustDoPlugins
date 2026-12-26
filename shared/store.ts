@@ -5,13 +5,14 @@ import { DatabaseSync } from 'node:sqlite';
 
 import {
   type AppDocument,
+  type DocumentParser,
   idSchema,
   type Kind,
   revisionSchema,
   titleSchema,
   validateData,
 } from './contracts';
-import { HISTORY_SNAPSHOT_VERSION } from './history-document-contract';
+import { HISTORY_SNAPSHOT_VERSION, historySnapshotKind } from './history-document-contract';
 
 export const DOCUMENT_SAVE_CONFLICT = 'CONFLICT: Document changed. Read the latest revision before saving.';
 
@@ -25,6 +26,7 @@ export class DocumentStore {
       data: Record<string, unknown>,
       signal?: AbortSignal,
     ) => Promise<void>,
+    private readonly parseDocument?: DocumentParser,
   ) {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
@@ -35,7 +37,7 @@ export class DocumentStore {
       );
       CREATE INDEX IF NOT EXISTS documents_listing_order
         ON documents (kind, updated_at DESC, id DESC)`);
-    if (kind === 'sculta') this.db.exec(`CREATE TABLE IF NOT EXISTS document_history_snapshots (
+    if (historySnapshotKind.safeParse(kind).success) this.db.exec(`CREATE TABLE IF NOT EXISTS document_history_snapshots (
       id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
       revision INTEGER NOT NULL, updated_at TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY (id, revision)
@@ -53,7 +55,7 @@ export class DocumentStore {
       title: titleSchema.parse(title),
       revision: 1,
       updatedAt: new Date().toISOString(),
-      data: validateData(this.kind, data),
+      data: validateData(this.kind, data, this.parseDocument),
     };
     await this.validateDocument?.(document.data, signal);
     this.assertOpen();
@@ -154,7 +156,7 @@ export class DocumentStore {
     const parsedId = idSchema.parse(id),
       parsedRevision = revisionSchema.parse(expectedRevision);
     const parsedTitle = titleSchema.parse(title);
-    const validated = validateData(this.kind, data);
+    const validated = validateData(this.kind, data, this.parseDocument);
     await this.validateDocument?.(validated, signal);
     this.assertOpen();
     signal?.throwIfAborted();

@@ -5,9 +5,18 @@ export function parseCsv(
   maxBytes = MAX_FILE_BYTES,
   separator = csvDelimiter(text),
 ): string[][] {
+  const rows: string[][] = [];
+  for (const row of csvRows(text, maxBytes, separator)) {
+    rows.push(row);
+    if (rows.length > 5001) throw new Error('At most 5000 data rows are supported.');
+  }
+  return rows;
+}
+
+/** Yield complete logical rows so chart imports can build column arrays directly. */
+export function* csvRows(text: string, maxBytes: number, separator: ',' | '\t') {
   if (new TextEncoder().encode(text).byteLength > maxBytes)
     throw new Error(`CSV exceeds ${maxBytes / 1024 / 1024} MiB.`);
-  const rows: string[][] = [];
   let row: string[] = [],
     value = '',
     quoted = false,
@@ -21,9 +30,9 @@ export function parseCsv(
   };
   const end = () => {
     cell();
-    rows.push(row);
+    const complete = row;
     row = [];
-    if (rows.length > 5001) throw new Error('At most 5000 data rows are supported.');
+    return complete;
   };
   for (let i = 0; i < source.length; i++) {
     const c = source[i];
@@ -44,7 +53,7 @@ export function parseCsv(
       }
     } else if (c === '\n' || c === '\r') {
       if (c === '\r' && source[i + 1] === '\n') i++;
-      end();
+      yield end();
     } else if (c === '"' && value === '' && !afterQuote) quoted = true;
     else {
       if (afterQuote) throw new Error('Unexpected characters after a quoted CSV field.');
@@ -52,8 +61,7 @@ export function parseCsv(
     }
   }
   if (quoted) throw new Error('Unclosed CSV quote.');
-  if (value || row.length || afterQuote) end();
-  return rows;
+  if (value || row.length || afterQuote) yield end();
 }
 export function csvDelimiter(text: string): ',' | '\t' {
   let quoted = false;

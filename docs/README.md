@@ -15,6 +15,7 @@
 | [Univer](plugins/extensions/univer/README.md) | 表格编辑、文件预览、源文件保存、MCP 工具与限制 |
 | [Perspective](plugins/extensions/perspective/README.md) | 数据导入、分析视图、MCP 工具与限制 |
 | [Sculta](plugins/extensions/sculta/README.md) | 参数化建模、脚本编辑、三维预览和导出 |
+| [Plotly](plugins/extensions/plotly/README.md) | 科研与工程制图、误差棒、置信带、三维图和矢量导出 |
 
 ## 开发与交付
 

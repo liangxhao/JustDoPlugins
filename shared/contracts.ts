@@ -29,7 +29,7 @@ export const revisionSchema = z.number().int().positive();
 export const rowsSchema = z.array(z.record(z.string().min(1).max(120), scalar)).max(MAX_ROWS);
 export const matrixSchema = z.array(z.array(scalar).max(MAX_COLUMNS)).max(MAX_ROWS);
 export type Scalar = z.infer<typeof scalar>;
-export const appKinds = ['univer', 'perspective', 'sculta'] as const;
+export const appKinds = ['univer', 'perspective', 'sculta', 'plotly'] as const;
 export type Kind = (typeof appKinds)[number];
 export interface AppDocument {
   id: string;
@@ -41,7 +41,12 @@ export interface AppDocument {
   sourceFile?: { name: string; resourceUri: string; writable?: boolean; etag?: string };
 }
 
-export function validateData(kind: Kind, data: unknown): Record<string, unknown> {
+export type DocumentParser = (data: unknown) => Record<string, unknown>;
+
+export function validateData(kind: Kind, data: unknown, parse?: DocumentParser): Record<string, unknown> {
+  // App-specific parsers stay in the owning App's build graph.
+  if (parse) return parse(data);
+  if (kind === 'plotly') throw new Error('Missing plot document parser.');
   const record: Record<string, unknown> = kind === 'sculta'
     ? modelDataSchema.parse(data)
     : z.record(z.string(), z.unknown()).parse(data);

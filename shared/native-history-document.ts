@@ -19,6 +19,7 @@ import {
   historyDocumentMetadataSchema,
   historyDocumentReferenceSchema,
   historyDocumentRequestSchema,
+  historySnapshotKind,
   historySnapshotReferenceSchema,
   type HistoryDocumentReference,
   type HistorySnapshotReference,
@@ -33,6 +34,7 @@ const savedResultTools = {
     'append_data', 'open_document',
   ]),
   sculta: new Set(['create_model', 'open_document', 'new_document']),
+  plotly: new Set(['create_plot', 'open_document', 'new_document']),
 } satisfies Record<Kind, ReadonlySet<string>>;
 
 type HistoryDocumentIdentity = z.infer<typeof historyDocumentIdentitySchema>;
@@ -208,7 +210,7 @@ export function registerHistoryDocument(api: OpenClawPluginApi, kind: Kind) {
       const entries = await readVisibleSessionTranscriptMessageEntries(scope);
       await assertWorkspace();
       const receipt = savedDocument(entries, kind, scope.sessionKey, viewId);
-      const snapshot = kind === 'sculta' && receipt && Object.hasOwn(receipt, 'historySnapshot');
+      const snapshot = historySnapshotKind.safeParse(kind).success && receipt && Object.hasOwn(receipt, 'historySnapshot');
       if (snapshot && input.mode !== 'original') throw new Error('Historical App view is pinned to its original revision.');
       const referenceSchema = snapshot ? historySnapshotReferenceSchema : input.mode === 'original'
         ? historyDocumentReferenceSchema : historyDocumentIdentitySchema;

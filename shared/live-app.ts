@@ -34,12 +34,14 @@ export const liveEditorPrefixes = {
   univer: 'spreadsheet',
   perspective: 'analysis',
   sculta: 'model',
+  plotly: 'plot',
 } as const satisfies Record<Kind, string>;
 
 const queryDescriptions = {
   univer: 'Read cell values and formulas from a range in the current workbook, including unsaved edits. Select the sheet and a row and column window.',
   perspective: 'Read a row and column window from the current analysis result with its active filters, groups and aggregations. Choose a panel or use the active panel.',
   sculta: 'Read the full current Sculta-Pipe script, including unsaved edits. Use its contentStamp when replacing the script with model_apply.',
+  plotly: 'Read a page of the current Plotly figure, including unsaved edits. Choose a path such as ["data",0,"x"] and use offset and limit for large arrays. Compare documentId, generation, revision and editVersion across pages.',
 } satisfies Record<Kind, string>;
 
 /** Size-bounded, valid JSON; data previews can never expand the model context without limit. */
@@ -89,6 +91,7 @@ export function registerLiveTools(
   app: App,
   options: {
     kind: Kind;
+    immutableSnapshot?: (data: unknown) => boolean;
     applySchema: z.ZodObject;
     querySchema?: z.ZodObject;
     inspectSchema?: z.ZodObject;
@@ -106,7 +109,7 @@ export function registerLiveTools(
   const profile = createLiveEditorProfile(prefix, {
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: Boolean(options.save),
   });
-  let stamp: { token: string; generation: number; editVersion: number; json: string } | undefined;
+  let stamp: { token: string; generation: number; editVersion: number; title: string; data: string | object } | undefined;
   const operations = new Set<string>();
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const same = (state: LiveState) => {
@@ -122,8 +125,9 @@ export function registerLiveTools(
       return false;
     }
   };
-  const json = (state: LiveState, data: Record<string, unknown>) =>
-    JSON.stringify({ title: state.title, data });
+  // Only use identity for snapshots certified as deeply immutable by their owner.
+  const contentOf = (data: Record<string, unknown>) =>
+    options.immutableSnapshot?.(data) ? data : JSON.stringify(data);
   const result = (value: Record<string, unknown>) => ({ content: [], structuredContent: value });
   async function syncContext(value: Record<string, unknown> | null, unchanged: () => boolean, signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -141,14 +145,16 @@ export function registerLiveTools(
     const data = await state.editor.snapshot();
     const description = await state.editor.describe(data);
     if (!same(state)) throw new Error('CONFLICT: The editor changed while reading. Read again.');
-    const content = json(state, data);
+    const content = contentOf(data);
     // Repeated reads and send preparations of the same editor state share one stamp.
-    if (!stamp || stamp.generation !== state.generation || stamp.editVersion !== state.editVersion || stamp.json !== content) {
+    if (!stamp || stamp.generation !== state.generation || stamp.editVersion !== state.editVersion ||
+        stamp.title !== state.title || stamp.data !== content) {
       stamp = {
         token: crypto.randomUUID(),
         generation: state.generation,
         editVersion: state.editVersion,
-        json: content,
+        title: state.title,
+        data: content,
       };
     }
     const value = JSON.parse(
@@ -260,7 +266,7 @@ export function registerLiveTools(
     if (operations.has(input.operationId))
       throw new Error('Repeated operation. Read the current editor; do not replay.');
     const data = await state.editor.snapshot();
-    if (!same(state) || base.editVersion !== state.editVersion || base.json !== json(state, data))
+    if (!same(state) || base.editVersion !== state.editVersion || base.title !== state.title || base.data !== contentOf(data))
       throw new Error('CONFLICT: The document has local edits. Read a fresh snapshot.');
     // Reserve before mutation or persistence. A lost response never authorizes replay.
     operations.add(input.operationId);
@@ -364,6 +370,7 @@ export function registerLiveTools(
             revision: state.document.revision,
             dirty: state.dirty,
             ...value,
+            ...(options.kind === 'plotly' ? { generation: state.generation, editVersion: state.editVersion } : {}),
             ...(current ? { contentStamp: current.value.contentStamp } : {}),
           }),
         );

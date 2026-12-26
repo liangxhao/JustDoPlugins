@@ -12,8 +12,9 @@ import {
 import { z } from 'zod';
 
 import { createAppUiResource } from './assets';
-import { type AppDocument, DOCUMENT_CHUNK_BYTES, idSchema, type Kind, MAX_DOCUMENT_BYTES, revisionSchema, titleSchema } from './contracts';
+import { type AppDocument, type DocumentParser, DOCUMENT_CHUNK_BYTES, idSchema, type Kind, MAX_DOCUMENT_BYTES, revisionSchema, titleSchema } from './contracts';
 import { DocumentUploads } from './document-uploads';
+import { historySnapshotKind } from './history-document-contract';
 import { DOCUMENT_SAVE_CONFLICT, DocumentStore } from './store';
 import { prepareAppDataDirectory } from './data-directory';
 
@@ -96,6 +97,8 @@ export async function startServer(
   domainTools: DomainTool[],
   options: {
     icons: Icon[];
+    browserScripts?: readonly string[];
+    parseDocument?: DocumentParser;
     instructions?: string;
     validateDocument?: (data: Record<string, unknown>, signal?: AbortSignal) => Promise<void>;
     close?: () => void;
@@ -108,11 +111,12 @@ export async function startServer(
   }
   const uri = `ui://${kind}/app.html`;
   const dataDir = await prepareAppDataDirectory(kind);
-  const assets = await createAppUiResource(__dirname, uri);
+  const assets = await createAppUiResource(__dirname, uri, options.browserScripts, kind === 'plotly');
   const store = new DocumentStore(
     join(dataDir, 'documents.sqlite'),
     kind,
     options.validateDocument,
+    options.parseDocument,
   );
   const { icons } = options;
   const metadata = (manual = false) => ({
@@ -120,7 +124,7 @@ export async function startServer(
     ...(manual ? { 'openai/ui': { entrypoints: [{ type: 'global' }] } } : {}),
   });
   const uploads = new DocumentUploads();
-  const captureHistory = kind === 'sculta';
+  const captureHistory = historySnapshotKind.safeParse(kind).success;
   const consumeDocumentData = (data: unknown) => uploads.consume(data);
   const byteOffset = z.number().int().nonnegative().lt(MAX_DOCUMENT_BYTES);
   const tools: DomainTool[] = [
@@ -192,10 +196,12 @@ export async function startServer(
     },
     {
       name: 'read_document',
-      description: 'Read the latest saved title and revision by document ID. Large documents return dataBytes in place of data. Use the range or analysis tools to query them. Use the editor snapshot for unsaved work.',
+      description: kind === 'plotly'
+        ? 'Read the saved title and revision. Figures above 16 KiB return dataBytes instead of data. Use read_plot for bounded queries, plot_snapshot for an open draft.'
+        : 'Read the latest saved title and revision by document ID. Large documents return dataBytes in place of data. Use the range or analysis tools to query them. Use the editor snapshot for unsaved work.',
       schema: z.object({ id: idSchema }),
       readOnly: true,
-      run: input => store.readForApp(String(input.id), DOCUMENT_CHUNK_BYTES),
+      run: input => store.readForApp(String(input.id), kind === 'plotly' ? 16 * 1024 : DOCUMENT_CHUNK_BYTES),
     },
     {
       name: 'save_document',

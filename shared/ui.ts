@@ -4,7 +4,7 @@ import { openedFile, readOpenedFile } from './opened-file';
 import type { App } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 
-import { type AppDocument, DOCUMENT_CHUNK_BYTES, type Kind, MAX_DOCUMENT_BYTES, validateData } from './contracts';
+import { type AppDocument, type DocumentParser, DOCUMENT_CHUNK_BYTES, type Kind, MAX_DOCUMENT_BYTES, validateData } from './contracts';
 import { applySharedHeader, createApp, isReadOnlyAppView } from './app-presentation';
 import { createAppContextPublisher } from './app-context';
 import {
@@ -13,6 +13,7 @@ import {
   historyDocumentDescriptionSchema,
   historyDocumentIdentitySchema,
   historyDocumentSizeSchema,
+  historySnapshotKind,
   historySnapshotReferenceSchema,
   type HistoryDocumentReference,
   type HistorySnapshotReference,
@@ -141,6 +142,10 @@ const strings = {
     analysisExport: '导出',
     analysisExportFormat: '文件格式',
     welcomeModel: '新建脚本模型，或打开 Sculta-Pipe 脚本和网格文件。',
+    welcomePlot: '从空白图开始，打开 Plotly JSON，或导入带表头的 CSV、TSV。首列用作横轴，其余各列分别绘制成曲线。',
+    plotTitle: '科研与工程制图',
+    plotSample: '误差棒与置信带示例',
+    plotSampleOpenFailed: '示例已保存，可以从文档库重新打开。',
     importModel: '打开文件',
     agentHelp: '也可以让 Agent 用你的数据创建内容，再一起修改当前文档。',
     recentDocuments: '已保存的文档',
@@ -218,6 +223,10 @@ const strings = {
     analysisExport: 'Export',
     analysisExportFormat: 'File format',
     welcomeModel: 'Start a scripted model or open a Sculta-Pipe script or mesh file.',
+    welcomePlot: 'Start a blank figure, open Plotly JSON, or import CSV or TSV with headers. The first column sets the x-axis. Each remaining column becomes a series.',
+    plotTitle: 'Scientific and engineering plots',
+    plotSample: 'Error bars and confidence bands',
+    plotSampleOpenFailed: 'The sample was saved. You can reopen it from Documents.',
     importModel: 'Open file',
     agentHelp: 'You can also ask your agent to create content from your data and refine the current document with you.',
     recentDocuments: 'Saved documents',
@@ -262,7 +271,7 @@ export function mountApp(
   label: string,
   factory: (
     container: HTMLElement,
-    changed: () => void,
+    changed: (phase?: 'draft' | 'cancel') => void,
     app: App,
     initialDocument: AppDocument,
     requestContext: () => void,
@@ -274,6 +283,9 @@ export function mountApp(
   options: {
     kind: Kind;
     allowEmptyDocument?: boolean;
+    browserProxy?: boolean;
+    parseDocument?: DocumentParser;
+    immutableSnapshot?: (data: unknown) => boolean;
     importFile(file: File, signal: AbortSignal): Promise<ImportedFile>;
     applySchema: z.ZodObject;
     querySchema?: z.ZodObject;
@@ -321,7 +333,10 @@ export function mountApp(
     query: Boolean(options.querySchema), inspect: Boolean(options.inspectSchema), save: true,
   });
   const app = createApp({ name: label, version: __APP_VERSION__ }, {
-    tools: {}, experimental: { [LIVE_EDITOR_CAPABILITY]: profile },
+    tools: {}, experimental: {
+      [LIVE_EDITOR_CAPABILITY]: profile,
+      ...(options.browserProxy ? { 'ui/browser-get': { version: 1 } } : {}),
+    },
   }, { autoResize: false });
   const readOnlyView = () => isReadOnlyAppView(app);
   const contextPublisher = createAppContextPublisher(app);
@@ -331,6 +346,8 @@ export function mountApp(
   const t = (key: keyof typeof strings.zh) => strings[locale][key];
   const analysisLibrary = options.kind === 'perspective';
   const modelLibrary = options.kind === 'sculta';
+  const plotLibrary = options.kind === 'plotly';
+  const snapshotHistory = historySnapshotKind.safeParse(options.kind).success;
   const importLabel = () => t(options.spreadsheet ? 'importSpreadsheet' : modelLibrary ? 'importModel' : 'import');
   const fileByteLimit = (name: string) => typeof options.maxFileBytes === 'function'
     ? options.maxFileBytes(name) : options.maxFileBytes ?? MAX_FILE_BYTES;
@@ -369,7 +386,7 @@ export function mountApp(
   const sourceToggle = toolbarSave.querySelector<HTMLButtonElement>('[data-action="sourceView"]')!;
   const saveCopy = toolbarActions.querySelector<HTMLButtonElement>('[data-action="saveCopy"]')!;
   const exportFormat = options.exportFormats ? document.createElement('select') : undefined;
-  const exportTrigger = analysisLibrary && exportFormat ? document.createElement('button') : undefined;
+  const exportTrigger = (analysisLibrary || plotLibrary) && exportFormat ? document.createElement('button') : undefined;
   const exportPopover = exportTrigger ? document.createElement('div') : undefined;
   const exportLabel = exportPopover ? document.createElement('span') : undefined;
   if (exportFormat) {
@@ -758,7 +775,7 @@ export function mountApp(
       await load(document);
       const original = document.revision === reference.revision && document.updatedAt === reference.updatedAt;
       if (!disposed && readOnlyView()) {
-        const showingLatest = !snapshot && (reference.kind === 'sculta' || !original);
+        const showingLatest = !snapshot && (snapshotHistory || !original);
         showHistory(showingLatest ? { message: 'historyShowingLatest' } : undefined);
       }
     } catch {
@@ -831,7 +848,7 @@ export function mountApp(
       value = await call('read_document', { id: value.id });
     }
     if (value.kind !== options.kind) throw new Error('Wrong document kind.');
-    value.data = validateData(options.kind, value.data);
+    value.data = validateData(options.kind, value.data, options.parseDocument);
     const own = ++generation;
     const previous = editor;
     const previousHidden = container.hidden;
@@ -842,12 +859,28 @@ export function mountApp(
     container.append(stage);
     container.hidden = false;
     let next: Editor | undefined;
+    let draft: { version: number; dirty: boolean } | undefined;
     let baseline: Record<string, unknown> | undefined;
     try {
       next = await factory(
         stage,
-        () => {
-          if (editor === next) changed();
+        phase => {
+          if (!next || editor !== next || disposed || readOnlyView()) return;
+          // Cancel only this panel's tentative inputs. A concurrent rename or
+          // successful edit owns its own version and must remain dirty.
+          if (phase === 'cancel') {
+            if (draft?.version === editVersion) {
+              dirty = draft.dirty;
+              editVersion++;
+              notice(t(dirty ? 'dirty' : current?.sourceFile ? 'readOnly' : 'saved'));
+              requestContext();
+            }
+            draft = undefined;
+            return;
+          }
+          const previousDirty = draft?.version === editVersion ? draft.dirty : dirty;
+          changed();
+          draft = phase === 'draft' ? { version: editVersion, dirty: previousDirty } : undefined;
         },
         app,
         value,
@@ -1119,9 +1152,10 @@ export function mountApp(
     const welcome = document.createElement('section');
     welcome.className = 'library-welcome';
     const heading = document.createElement('h1');
-    heading.textContent = analysisLibrary ? t('analysisTitle') : `${label} · ${t('welcome')}`;
+    heading.textContent = plotLibrary ? t('plotTitle') : analysisLibrary ? t('analysisTitle') : `${label} · ${t('welcome')}`;
     const description = document.createElement('p');
-    description.textContent = t(options.spreadsheet ? 'welcomeSpreadsheet' : modelLibrary ? 'welcomeModel' : 'welcomeAnalysis');
+    description.textContent = t(options.spreadsheet ? 'welcomeSpreadsheet' : modelLibrary ? 'welcomeModel' :
+      plotLibrary ? 'welcomePlot' : 'welcomeAnalysis');
     const actions = document.createElement('div');
     actions.className = 'library-actions';
     const importButton = document.createElement('button');
@@ -1130,13 +1164,13 @@ export function mountApp(
     importButton.append(importLabel());
     importButton.addEventListener('click', () => dispatchAction('import'));
     actions.append(importButton);
-    const sample = analysisLibrary ? options.sample : undefined;
+    const sample = options.sample;
     if (sample) {
       const sampleButton = document.createElement('button');
       sampleButton.type = 'button';
       sampleButton.dataset.libraryAction = 'sample';
       sampleButton.innerHTML = iconMarkup('analysis');
-      sampleButton.append(t('analysisSample'));
+      sampleButton.append(t(plotLibrary ? 'plotSample' : 'analysisSample'));
       sampleButton.addEventListener('click', () => void run(async () => {
         if (readOnlyView() || !inLibrary()) return;
         const saved = await call('import_document', sample(locale));
@@ -1144,12 +1178,12 @@ export function mountApp(
         try {
           await load(saved);
         } catch (error) {
-          if (!disposed) throw new Error([t('analysisSampleOpenFailed'), errorDetail(error)].filter(Boolean).join(' '));
+          if (!disposed) throw new Error([t(plotLibrary ? 'plotSampleOpenFailed' : 'analysisSampleOpenFailed'), errorDetail(error)].filter(Boolean).join(' '));
         }
       }));
       actions.append(sampleButton);
     }
-    if (modelLibrary && allowEmptyDocument) {
+    if ((modelLibrary || plotLibrary) && allowEmptyDocument) {
       const newButton = document.createElement('button');
       newButton.dataset.libraryAction = 'new';
       newButton.innerHTML = iconMarkup('new');
@@ -1202,7 +1236,7 @@ export function mountApp(
           button.innerHTML = `<span class="analysis-document-icon">${iconMarkup('analysis')}</span><span class="analysis-document-open">${iconMarkup('open')}</span>`;
           button.insertBefore(summary, button.lastElementChild);
         } else button.append(name, time);
-        const openTool = options.kind === 'sculta' ? 'read_document' : 'open_document';
+        const openTool = snapshotHistory ? 'read_document' : 'open_document';
         button.addEventListener('click', () => void run(async () => load(await call(openTool, { id: item.id }))));
         grid.append(button);
       }
@@ -1446,6 +1480,7 @@ export function mountApp(
   const live = registerLiveTools(app, {
     kind: options.kind,
     applySchema: options.applySchema,
+    immutableSnapshot: options.immutableSnapshot,
     querySchema: options.querySchema,
     inspectSchema: options.inspectSchema,
     target() {
@@ -1508,7 +1543,9 @@ export function mountApp(
           await editor.commitEdit?.();
           const output = await editor.exportFile(exportFormat?.value);
           const exportSuffix = `.${output.extension.toLowerCase()}`;
-          const baseName = title.value.toLowerCase().endsWith(exportSuffix)
+          const baseName = plotLibrary && title.value.toLowerCase().endsWith('.plotly')
+            ? title.value.slice(0, -'.plotly'.length)
+            : title.value.toLowerCase().endsWith(exportSuffix)
             ? title.value.slice(0, -exportSuffix.length)
             : title.value.replace(/\.(xlsx|csv|tsv|json|html|png|arrow|ndjson|txt|sculta|glb|stl)$/i, '');
           let name = baseName
@@ -1557,7 +1594,7 @@ export function mountApp(
       if ((options.spreadsheet || options.maxFileBytes !== undefined) && selected.size > limit)
         throw fileSizeError(limit);
       const imported = await options.importFile(selected, events.signal);
-      if ('data' in imported) validateData(options.kind, imported.data);
+      if ('data' in imported) validateData(options.kind, imported.data, options.parseDocument);
       if (!(await canLeave()) || disposed || readOnlyView()) return;
       if ('preview' in imported) {
         await showFilePreview(selected.name, imported.preview);
@@ -1626,9 +1663,9 @@ export function mountApp(
               else if (value.id && value.data !== undefined) {
                 await load(value);
                 showHistory(undefined);
-              } else if (options.kind === 'sculta' && Object.hasOwn(value, 'historySnapshot')) {
+              } else if (snapshotHistory && Object.hasOwn(value, 'historySnapshot')) {
                 const snapshot = historySnapshotReferenceSchema.safeParse(value);
-                if (snapshot.success) await restoreHistory(snapshot.data);
+                if (snapshot.success && snapshot.data.kind === options.kind) await restoreHistory(snapshot.data);
                 else showHistory({ message: 'historyNoResult' });
               } else {
                 const identity = historyDocumentIdentitySchema.safeParse(value);

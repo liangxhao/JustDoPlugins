@@ -27,8 +27,9 @@ export const historyDocumentReferenceSchema = historyDocumentIdentitySchema.exte
   updatedAt: z.iso.datetime(),
 });
 export type HistoryDocumentReference = z.infer<typeof historyDocumentReferenceSchema>;
+export const historySnapshotKind = z.enum(['sculta', 'plotly']);
 export const historySnapshotReferenceSchema = historyDocumentReferenceSchema.extend({
-  kind: z.literal('sculta'),
+  kind: historySnapshotKind,
   historySnapshot: z.literal(HISTORY_SNAPSHOT_VERSION),
 });
 export type HistorySnapshotReference = z.infer<typeof historySnapshotReferenceSchema>;

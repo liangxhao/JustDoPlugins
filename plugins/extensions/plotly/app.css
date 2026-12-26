@@ -1,0 +1,165 @@
+.plot-editor {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
+  height: 100%;
+  position: relative;
+  container-type: inline-size;
+  --plot-label: color-mix(in srgb, var(--muted) 52%, CanvasText);
+  --plot-tint: color-mix(in srgb, var(--accent) 12%, Canvas);
+  --plot-panel: color-mix(in srgb, var(--surface) 30%, Canvas);
+}
+.plot-editor [hidden] { display: none; }
+.plot-tools, .plot-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  grid-column: 1 / -1;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  background: var(--surface);
+}
+.plot-editor :is(.plot-tools, aside, .plot-workbench) :is(button, input, select, textarea) {
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: Canvas;
+  min-width: 0;
+  padding: 5px 8px;
+}
+.plot-editor :is(.plot-tools, aside, .plot-workbench) button {
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+.plot-editor .plot-tools button { background: transparent; border-color: transparent; }
+.plot-editor :is(.plot-tools, aside, .plot-workbench) button:disabled { opacity: .45; cursor: default; }
+.plot-editor :is(.plot-tools, aside, .plot-workbench) button:enabled:hover, .plot-editor .plot-tools button[aria-pressed=true] {
+  background: var(--plot-tint);
+  color: var(--accent);
+}
+.plot-editor .plot-tools button[aria-pressed=true] { border-color: color-mix(in srgb, var(--accent) 30%, Canvas); }
+.plot-editor :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.plot-undo { margin-inline-start: auto; }
+.plot-view {
+  grid-area: 2 / 1;
+  overflow: auto;
+  background: white;
+  color: #202633;
+  color-scheme: light;
+}
+.plot-canvas { width: 100%; height: 100%; }
+.plot-editor aside {
+  width: clamp(278px, 32cqw, 394px);
+  grid-area: 2 / 2;
+  border-left: 1px solid var(--line);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  background: var(--plot-panel);
+}
+.plot-editor aside:has(.plot-source) { width: clamp(280px, 44cqw, 640px); }
+.plot-editor aside > div:first-child { overflow: auto; overscroll-behavior: contain; }
+.plot-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  min-height: 100%;
+}
+.plot-fields:has(.plot-source) { height: 100%; }
+.plot-fields > * { flex: none; }
+.plot-fields p { color: var(--plot-label); line-height: 1.6; margin: 0; }
+.plot-fields details { border-top: 1px solid var(--line); }
+.plot-fields summary {
+  cursor: pointer;
+  padding: 9px 0 2px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--plot-label);
+}
+.plot-fields summary::marker { color: var(--accent); }
+.plot-fields details[open] > div { display: grid; gap: 8px; padding: 9px 0 3px; grid-template-columns: minmax(0, 1fr); }
+.plot-fields label { display: grid; align-items: center; gap: 6px; grid-template-columns: 38% minmax(0,1fr); }
+.plot-fields label > span { font-size: 12px; overflow-wrap: anywhere; }
+.plot-fields select { text-overflow: ellipsis; }
+.plot-fields .plot-color-row { display: grid; grid-template-columns: minmax(0,1fr) 32px; gap: 5px; }
+.plot-editor aside input[type=color] { width: 100%; height: 100%; padding: 2px; cursor: pointer; }
+.plot-editor aside input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+.plot-editor aside input[type=color]::-webkit-color-swatch { border: none; border-radius: 4px; }
+.plot-layers { display: flex; flex-wrap: wrap; gap: 4px; }
+.plot-editor aside .plot-layers button { padding: 4px 6px; font-size: 12px; }
+.plot-editor aside .plot-layers .plot-remove { margin-inline-start: auto; color: light-dark(#a82732, #ff939b); }
+.plot-editor aside .plot-add { color: var(--accent); background: var(--plot-tint); }
+.plot-array { display: grid; gap: 5px; min-width: 0; }
+.plot-array > div { display: flex; align-items: center; gap: 4px; color: var(--plot-label); font-size: 12px; }
+.plot-array > div > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plot-editor aside .plot-array button { padding: 1px 7px; font-size: 16px; }
+.plot-editor aside .plot-array input { width: 58px; padding: 3px; }
+.plot-editor aside textarea { font: 12px/1.55 Consolas, monospace; resize: vertical; overflow-wrap: anywhere; }
+.plot-fields .plot-source { flex: 1; resize: none; }
+.plot-actions { justify-content: flex-end; border-top: 1px solid var(--line); border-bottom: 0; }
+.plot-editor aside .plot-actions .plot-apply { background: #445acb; color: white; min-width: 74px; }
+.plot-editor aside .plot-actions .plot-apply:enabled:hover { color: white; background: #3549ad; }
+.plot-message:not(:empty) {
+  position: absolute;
+  z-index: 5;
+  inset: auto 8px 48px;
+  border: 1px solid currentColor;
+  color: #b33e22;
+  background: #fff4ec;
+  border-radius: 6px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+  max-height: 25%;
+  overflow: auto;
+}
+[data-theme=dark] .plot-message:not(:empty) { background: #382624; color: #ffb99f; }
+@container (max-width: 620px) {
+  .plot-editor aside, .plot-editor aside:has(.plot-source) {
+    grid-area: 2 / 1;
+    justify-self: end;
+    z-index: 3;
+    width: min(100%, 360px);
+    box-shadow: -6px 0 20px #0001;
+  }
+  .plot-tools { gap: 0; padding-inline: 4px; }
+  .plot-tools button { padding-inline: 5px; }
+}
+@container (max-width: 400px) {
+  .plot-editor aside, .plot-editor aside:has(.plot-source) { width: 100%; border-left: none; }
+  .plot-fields { padding: 10px; }
+  .plot-tools { scrollbar-width: thin; }
+  .plot-editor .plot-tools button { padding-inline: 5px; font-size: 12px; }
+}
+
+.plot-workbench {
+  width: min(92%, 560px);
+  box-sizing: border-box;
+  border-radius: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  color: inherit;
+  background: var(--plot-panel);
+  box-shadow: 0 16px 42px #0002;
+}
+.plot-workbench::backdrop { background: #18233b44; }
+.plot-workbench strong { line-height: 30px; }
+.plot-workbench .plot-dismiss { float: right; }
+.plot-workbench p { color: var(--plot-label); line-height: 1.6; }
+.plot-workbench :is(select, input, textarea, output, pre) {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-block: 10px;
+  overflow-wrap: anywhere;
+}
+.plot-editor .plot-workbench :is(textarea, pre) {
+  font: 13px/1.55 Consolas, monospace;
+  white-space: pre-wrap;
+  max-height: 36vh;
+  overflow: auto;
+}
+.plot-workbench textarea { height: 36vh; resize: vertical; }
+.plot-workbench div { display: flex; gap: 8px; justify-content: end; flex-wrap: wrap; }
+.plot-editor .plot-workbench .plot-execute { color: white; background: #445acb; }

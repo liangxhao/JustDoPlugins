@@ -7,6 +7,8 @@
 准备机使用 Node 24.16.0 及以上的 24.x 版本。依赖精确版本、下载地址与完整性由根目录 `package-lock.json` 锁定。
 下载使用 npm registry `https://registry.npmjs.org/`，内网环境可使用已经准备好对应版本的镜像或缓存。
 
+Plotly 构建还需要匹配版本的 [Plotly.js 上游仓库](https://github.com/plotly/plotly.js) 中的 `dist/plot-schema.json` 和 `topojson/dist/` 下的 18 个地图 JSON。构建脚本按锁定的 strict 包版本从对应标签获取缺失文件，按 `plugins/extensions/plotly/build.mjs` 和 `plugins/extensions/plotly/topology.json` 核对 SHA-256。离线准备时将这些文件按原文件名平铺到 `dist/sources/plotly/<version>/`，或从联网准备机复制整个缓存目录。浏览器只在需要时加载随包脚本、公式和对应地图。属性索引仅供 MCP 查询。
+
 类型检查需要匹配各插件所选能力的 OpenClaw 公开 SDK 声明，具体兼容约束见各插件说明。默认读取 `node_modules/openclaw/dist/plugin-sdk`；
 如果 SDK 在其他位置，在执行命令前设置 `OPENCLAW_SDK_ROOT` 指向实际的 `dist/plugin-sdk` 目录。
 脚本不会自动下载 OpenClaw。App 规范测试、界面验证及打包前检查均需要准备机已安装 Chrome，不会在测试时下载或因缺失而跳过。
